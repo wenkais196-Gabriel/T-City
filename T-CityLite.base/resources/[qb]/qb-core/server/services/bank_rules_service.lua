@@ -340,14 +340,19 @@ local function writePairDirect(amount, reason, ref, cb)
     local outRef = ref .. ':out'
     local inRef = ref .. ':in'
     local reasonText = truncateUtf8(reason or 'bank transfer', 96) or 'bank transfer'
+    -- 两侧各自归属：out 行属于付款人、in 行属于收款人。
+    -- 之前两行都写 NULL，导致玩家用 Recent(citizenid) 查自己的流水时**看不到自己的转账**（#457）。
+    local fromCid = truncateUtf8(fromCitizenId, 11)
+    local toCid = truncateUtf8(toCitizenId, 11)
     local sql = [[
         INSERT INTO economy_ledger
             (layer, citizenid, org_id, amount, direction, balance_after, reason, source_resource, ref)
         VALUES
-            ('bank', NULL, NULL, ?, 'out', NULL, ?, 'qb-core', ?),
-            ('bank', NULL, NULL, ?, 'in', NULL, ?, 'qb-core', ?)
+            ('bank', ?, NULL, ?, 'out', NULL, ?, 'qb-core', ?),
+            ('bank', ?, NULL, ?, 'in', NULL, ?, 'qb-core', ?)
     ]]
-    local values = { wholeAmount, reasonText, outRef, wholeAmount, reasonText, inRef }
+    local values = { fromCid, wholeAmount, reasonText, outRef,
+                     toCid, wholeAmount, reasonText, inRef }
 
     local ok, callErr = pcall(inserter, sql, values, function(result, err)
         if err then
