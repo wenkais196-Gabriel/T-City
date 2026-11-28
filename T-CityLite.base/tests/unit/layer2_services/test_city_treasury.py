@@ -573,6 +573,37 @@ def test_city_deposit_is_idempotent_by_ref():
     assert out["audit_rows"] == "1"
 
 
+def test_city_deposit_works_when_mysql_is_a_callable_table():
+    """真机 oxmysql 的 MySQL.* 是可调用 table（lib/MySQL.lua:90），不是 function。
+
+    #455：`dbFn` 只认 `type(fn) == 'function'` → 真机上市政入账一律 db_unavailable，
+    税款只扣了 20%（销毁部分），80% 原路退回，`city_treasury` 永远是 0。
+    """
+    out = run_lua(
+        """
+        local function asCallable(fn)
+            return setmetatable({ await = fn }, {
+                __call = function(_, ...) return fn(...) end,
+            })
+        end
+        MySQL.insert = asCallable(MySQL.insert)
+        MySQL.query = asCallable(MySQL.query)
+        MySQL.update = asCallable(MySQL.update)
+
+        __set_city_balance(1000)
+        local City = _G.Bus.CityTreasury
+        local ok, err
+        City.Deposit(400, 'transaction_tax', 'callable-1', function(o, e) ok, err = o, e end)
+        __say('ok=' .. tostring(ok))
+        __say('err=' .. tostring(err))
+        __say('city=' .. __city_balance())
+        """
+    )
+    assert out["ok"] == "true", out
+    assert out["err"] == "nil", out
+    assert out["city"] == "1400", "可调用 table 形状下市政必须入账"
+
+
 # ---------------------------------------------------------------------------
 # 快照：一行/周，同周 upsert
 # ---------------------------------------------------------------------------
