@@ -2,9 +2,9 @@
 
 > 由 `python tools/docs_lifecycle.py --index` 生成。规范：[`standards/doc-lifecycle.md`](standards/doc-lifecycle.md)。
 
-**文档总数**：351 ｜ **已登记**：351 ｜ **未登记**：0
+**文档总数**：352 ｜ **已登记**：352 ｜ **未登记**：0
 
-**状态分布**：✅ active 196 ・ 🟡 draft 24 ・ 🔍 review 0 ・ 📌 final 77 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 197 ・ 🟡 draft 24 ・ 🔍 review 0 ・ 📌 final 77 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
@@ -14,7 +14,7 @@
 |---|---|---|---|---|---|---|
 | [角色与出生 · UX 设计](client/ux/modules/identity.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/identity.md` |
 
-### economy（23）
+### economy（24）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
@@ -22,6 +22,7 @@
 | [core_economy + economy-dashboard — 经济网关与仪表盘](02_script_index/economy-systems.md) | manual | 📦 archived | 2026-06-21 | 2027-01-30 |  | `docs/02_script_index/economy-systems.md` |
 | [计划：经济系统摸底收口与统一账本（Hermes × CC）](plan/economy/01-plan.md) | plan | ✅ active | 2026-11-28 | 2027-03-31 |  | `docs/plan/economy/01-plan.md` |
 | [计划：经济系统统一账本 —— 施工分片（S1–S6）](plan/economy/02-build-plan.md) | plan | ✅ active | 2026-11-28 | 2027-03-31 |  | `docs/plan/economy/02-build-plan.md` |
+| [记录：经济系统统一账本 S1–S6 交付与验收](plan/economy/03-delivery.md) | plan | ✅ active | 2026-11-28 | 2027-03-31 |  | `docs/plan/economy/03-delivery.md` |
 | [计划：S1 组织金库地基（industry treasury）](plan/industry-ops/01-plan.md) | plan | 🟡 draft | 2026-11-25 | 2027-02-28 |  | `docs/plan/industry-ops/01-plan.md` |
 | [计划：S2 设施 / 工位 / 库存（industry facility）](plan/industry-ops/02-plan.md) | plan | 🟡 draft | 2026-11-25 | 2027-02-28 |  | `docs/plan/industry-ops/02-plan.md` |
 | [计划：S3 离线生产（惰性结算 + 库存上限）](plan/industry-ops/03-plan.md) | plan | 🟡 draft | 2026-11-26 | 2027-03-31 |  | `docs/plan/industry-ops/03-plan.md` |
