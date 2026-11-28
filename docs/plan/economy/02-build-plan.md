@@ -77,7 +77,7 @@ S6 (#437) 测试与闸门 ── 与 S1 并行，不阻塞
 | 项 | 内容 |
 |---|---|
 | 前序核验 | S2 已合并；手机转账后 `bank_statements` 不新增；`dailyLimit` 无读者 |
-| 文件白名单 | `custom-phone/server/banking.lua`、`qb-banking/server.lua`（仅改调用）、共享规则模块、手机测试、`CHANGELOG.md` |
+| 文件白名单 | `T-CityLite.base/resources/[custom]/custom-phone/server/banking.lua`、`T-CityLite.base/resources/[qb]/qb-banking/server.lua`（仅改调用）、共享规则模块、手机测试、`CHANGELOG.md` |
 | 核心改动 | 单笔/累计上限、冷却、手续费、ref 统一到一个共享模块；手机写流水；离线查询加索引/虚拟列 |
 | 验收 | 同笔转账两侧流水形状一致；冷却一致；同 ref 不重复 |
 
