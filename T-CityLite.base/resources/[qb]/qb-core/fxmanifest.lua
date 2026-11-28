@@ -35,6 +35,7 @@ server_scripts {
     'server/services/security_service.lua',
     'server/services/economy_service.lua',
     'server/services/ledger_service.lua',
+    'server/services/bank_rules_service.lua',
     'server/services/metadata_service.lua',
     'server/services/qualification_service.lua',
     'server/services/persistence_manager.lua',

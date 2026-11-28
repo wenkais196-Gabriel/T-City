@@ -7,6 +7,12 @@ Config = {
     atmModels = { 'prop_atm_01', 'prop_atm_02', 'prop_atm_03', 'prop_fleeca_atm' },
     useDailyLimit = true,
     dailyLimit = 5000,
+    -- S4 / #435：手机与柜台共用同一套规则。读者是 qb-core 的
+    -- server/services/bank_rules_service.lua（qb-banking 启动时调用
+    -- BankRulesConfigure 推送）；这里仍是业务参数的唯一来源。
+    maxPerTransfer = 100000, -- 单笔上限
+    cooldownSeconds = 2,     -- 同一玩家同一类操作的最小间隔
+    maxPerDay = 0,           -- 每日笔数上限；0 = 不限（dailyLimit 金额上限仍生效）
     maxAccounts = 2,
     blipInfo = {
         name = 'Bank',
