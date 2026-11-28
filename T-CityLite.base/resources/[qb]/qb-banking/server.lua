@@ -53,6 +53,97 @@ local function GetNumberOfAccounts(citizenid)
     return numberOfAccounts
 end
 
+-- ── 账户级授权（唯一判定）──────────────────────────────────────────────
+-- withdraw / deposit / internalTransfer / externalTransfer 全部走这里，UI 的
+-- hasAccess 只影响展示，不能当权限。规则：
+--   shared：owner（account.citizenid）或 users 名单成员；
+--   job   ：job.name == account_name 且 job.isboss == true；
+--   gang  ：gang.name == account_name 且 gang.isboss == true；
+--   其它 / 字段缺失：fail closed（拒绝）。
+local function CanUseAccount(Player, account)
+    if type(Player) ~= 'table' or type(Player.PlayerData) ~= 'table' then return false end
+    if type(account) ~= 'table' then return false end
+
+    local data = Player.PlayerData
+    local citizenid = data.citizenid
+    if type(citizenid) ~= 'string' or citizenid == '' then return false end
+
+    local accountType = account.account_type
+    if accountType == 'shared' then
+        if account.citizenid == citizenid then return true end
+        local users = account.users
+        if type(users) == 'string' then
+            local ok, decoded = pcall(json.decode, users)
+            users = ok and decoded or nil
+        end
+        if type(users) == 'table' then
+            for _, userCitizenId in ipairs(users) do
+                if userCitizenId == citizenid then return true end
+            end
+        end
+        return false
+    end
+
+    if accountType == 'job' then
+        local job = data.job
+        return type(job) == 'table' and job.name == account.account_name and job.isboss == true
+    end
+
+    if accountType == 'gang' then
+        local gang = data.gang
+        return type(gang) == 'table' and gang.name == account.account_name and gang.isboss == true
+    end
+
+    return false
+end
+
+-- ── 金额校验（唯一实现：qb-core SecurityService.ValidateAmount）─────────
+-- qb-banking 是独立资源，FiveM 跨资源 _G 不共享（见 docs/engineering/
+-- 2026-11-abstraction-convergence-plan.md §2）；同进程装配（单元测试 / 单资源加载）
+-- 时直接把 SecurityService 注入 _G.Security，这里优先调用唯一实现。
+--
+-- 跨资源线上路径暂时取不到 qb-core 的 SecurityService（qb-core 没有导出
+-- ValidateAmount；新增外部导出调用要先过 tests/architecture/test_service_contracts.py
+-- 的登记表，不在本片文件白名单内）。兜底只做同规则的**传输层复刻**，不 clamp：
+-- 非数字 / NaN / ±inf / 负数 / 0（除非 allowZero）/ 超 5,000,000 一律拒绝。
+-- follow-up（S2 统一账本时）：由 qb-core 导出 ValidateAmount，删掉这段兜底。
+local Security = _G.Security or (_G.Bus and (_G.Bus.SecurityService or _G.Bus.security))
+local MAX_ACCOUNT_AMOUNT = 5000000 -- 与 qb-core SecurityService.MONEY_MAX_SINGLE_TRANSACTION 对齐
+
+local function ValidateAmountFallback(amount, allowZero)
+    local cleaned = tonumber(amount)
+    if not cleaned then return false, nil end
+    if cleaned ~= cleaned then return false, nil end                     -- NaN
+    if cleaned == math.huge or cleaned == -math.huge then return false, nil end
+    if cleaned < 0 then return false, nil end
+    if cleaned == 0 and not allowZero then return false, nil end
+    if cleaned > MAX_ACCOUNT_AMOUNT then return false, nil end
+    return true, cleaned
+end
+
+local function ValidateAmount(amount, opts)
+    opts = opts or {}
+    local allowZero = opts.allowZero == true
+
+    if type(Security) == 'table' and type(Security.ValidateAmount) == 'function' then
+        return Security.ValidateAmount(amount, { allowZero = allowZero })
+    end
+
+    return ValidateAmountFallback(amount, allowZero)
+end
+
+local function AuditBankAction(title, color, message)
+    TriggerEvent('qb-log:server:CreateLog', 'banking', title, color, message)
+end
+
+local function AuditAccessDenied(src, Player, action, accountName)
+    local citizenid = (Player and Player.PlayerData and Player.PlayerData.citizenid) or 'unknown'
+    AuditBankAction('Access Denied', 'red', string.format(
+        '**%s** (%s) tried **%s** on account **%s**',
+        tostring(GetPlayerName(src) or ('src:' .. tostring(src))),
+        tostring(citizenid), tostring(action), tostring(accountName)))
+end
+
 -- Exported Functions
 
 local function CreatePlayerAccount(playerId, accountName, accountBalance, accountUsers)
@@ -63,6 +154,12 @@ local function CreatePlayerAccount(playerId, accountName, accountBalance, accoun
         return false
     end
 
+    -- 先落库、后进内存：insert 失败时不能留下一个“内存里有、库里没有”的账户。
+    local insertOk, insertSuccess = pcall(MySQL.insert.await,
+        'INSERT INTO bank_accounts (citizenid, account_name, account_balance, account_type, users) VALUES (?, ?, ?, ?, ?)',
+        { citizenid, accountName, accountBalance, 'shared', accountUsers })
+    if not insertOk or not insertSuccess then return false end
+
     Accounts[accountName] = {
         citizenid = citizenid,
         account_name = accountName,
@@ -70,8 +167,6 @@ local function CreatePlayerAccount(playerId, accountName, accountBalance, accoun
         account_type = 'shared',
         users = accountUsers
     }
-
-    local insertSuccess = MySQL.insert.await('INSERT INTO bank_accounts (citizenid, account_name, account_balance, account_type, users) VALUES (?, ?, ?, ?, ?)', { citizenid, accountName, accountBalance, 'shared', accountUsers })
     return insertSuccess
 end
 exports('CreatePlayerAccount', CreatePlayerAccount)
@@ -126,49 +221,127 @@ local function CreateBankStatement(playerId, account, amount, reason, statementT
 end
 exports('CreateBankStatement', CreateBankStatement)
 
-local function AddMoney(accountName, amount, reason)
-    if not reason then reason = 'External Deposit' end
-    local newStatement = {
+-- 账户侧余额写入：先改库、后改内存。DB 失败 / 余额守卫不通过时内存保持原值，
+-- 避免出现「内存已扣、库里没扣」或「余额不足仍扣成负数」。
+local function AppendAccountStatement(accountName, amount, reason, statementType)
+    if not Statements[accountName] then Statements[accountName] = {} end
+    Statements[accountName][#Statements[accountName] + 1] = {
         amount = amount,
         reason = reason,
         date = os.time() * 1000,
-        statement_type = 'deposit'
+        statement_type = statementType,
     }
-    if Accounts[accountName] then
-        local accountToUpdate = Accounts[accountName]
-        accountToUpdate.account_balance = accountToUpdate.account_balance + amount
-        if not Statements[accountName] then Statements[accountName] = {} end
-        Statements[accountName][#Statements[accountName] + 1] = newStatement
-        MySQL.insert.await('INSERT INTO bank_statements (account_name, amount, reason, statement_type) VALUES (?, ?, ?, ?)', { accountName, amount, reason, 'deposit' })
-        local updateSuccess = MySQL.update.await('UPDATE bank_accounts SET account_balance = account_balance + ? WHERE account_name = ?', { amount, accountName })
-        return updateSuccess
+    local insertOk = pcall(MySQL.insert.await,
+        'INSERT INTO bank_statements (account_name, amount, reason, statement_type) VALUES (?, ?, ?, ?)',
+        { accountName, amount, reason, statementType })
+    if not insertOk then
+        print(("[qb-banking] statement insert failed: account=%s type=%s"):format(tostring(accountName), tostring(statementType)))
     end
-    return false
+end
+
+local function AddMoney(accountName, amount, reason)
+    local amountOk, cleanedAmount = ValidateAmount(amount, { allowZero = false })
+    if not amountOk then return false end
+    amount = cleanedAmount
+    reason = reason or 'External Deposit'
+
+    local accountToUpdate = Accounts[accountName]
+    if not accountToUpdate then return false end
+
+    local updateOk, affected = pcall(MySQL.update.await,
+        'UPDATE bank_accounts SET account_balance = account_balance + ? WHERE account_name = ?',
+        { amount, accountName })
+    if not updateOk or type(affected) ~= 'number' or affected < 1 then
+        print(("[qb-banking] AddMoney failed: account=%s amount=%s affected=%s"):format(
+            tostring(accountName), tostring(amount), tostring(affected)))
+        return false
+    end
+
+    accountToUpdate.account_balance = accountToUpdate.account_balance + amount
+    AppendAccountStatement(accountName, amount, reason, 'deposit')
+    return true
 end
 exports('AddMoney', AddMoney)
 exports('AddGangMoney', AddMoney)
 
 local function RemoveMoney(accountName, amount, reason)
-    if not reason then reason = 'External Withdrawal' end
-    local newStatement = {
-        amount = amount,
-        reason = reason,
-        date = os.time() * 1000,
-        statement_type = 'withdraw'
-    }
-    if Accounts[accountName] then
-        local accountToUpdate = Accounts[accountName]
-        accountToUpdate.account_balance = accountToUpdate.account_balance - amount
-        if not Statements[accountName] then Statements[accountName] = {} end
-        Statements[accountName][#Statements[accountName] + 1] = newStatement
-        MySQL.insert.await('INSERT INTO bank_statements (account_name, amount, reason, statement_type) VALUES (?, ?, ?, ?)', { accountName, amount, reason, 'withdraw' })
-        local updateSuccess = MySQL.update.await('UPDATE bank_accounts SET account_balance = account_balance - ? WHERE account_name = ?', { amount, accountName })
-        return updateSuccess
+    local amountOk, cleanedAmount = ValidateAmount(amount, { allowZero = false })
+    if not amountOk then return false end
+    amount = cleanedAmount
+    reason = reason or 'External Withdrawal'
+
+    local accountToUpdate = Accounts[accountName]
+    if not accountToUpdate then return false end
+
+    -- 条件更新：余额守卫与扣款在同一条 SQL 里，affected rows = 0 表示
+    -- 账户不存在或余额不足（含并发扣款），内存不能跟着改。
+    local updateOk, affected = pcall(MySQL.update.await,
+        'UPDATE bank_accounts SET account_balance = account_balance - ? WHERE account_name = ? AND account_balance >= ?',
+        { amount, accountName, amount })
+    if not updateOk or type(affected) ~= 'number' or affected < 1 then
+        print(("[qb-banking] RemoveMoney failed: account=%s amount=%s affected=%s"):format(
+            tostring(accountName), tostring(amount), tostring(affected)))
+        return false
     end
-    return false
+
+    accountToUpdate.account_balance = accountToUpdate.account_balance - amount
+    AppendAccountStatement(accountName, amount, reason, 'withdraw')
+    return true
 end
 exports('RemoveMoney', RemoveMoney)
 exports('RemoveGangMoney', RemoveMoney)
+
+-- ── 原子划转：先扣成功 → 再入账；入账失败补偿已扣金额并写审计 ──────────
+-- 端点：{ kind = 'player', player = Player, moneyType = 'bank'|'cash' }
+--       { kind = 'account', account = accountName }
+local function EndpointLabel(endpoint)
+    if endpoint.kind == 'account' then
+        return 'account:' .. tostring(endpoint.account)
+    end
+    local citizenid = endpoint.player and endpoint.player.PlayerData and endpoint.player.PlayerData.citizenid
+    return ('player:%s:%s'):format(tostring(citizenid), tostring(endpoint.moneyType))
+end
+
+local function DebitEndpoint(endpoint, amount, reason)
+    if endpoint.kind == 'account' then
+        local ok, result = pcall(RemoveMoney, endpoint.account, amount, reason)
+        return ok and result == true
+    end
+    local ok, result = pcall(endpoint.player.Functions.RemoveMoney, endpoint.moneyType, amount, reason)
+    return ok and result == true
+end
+
+local function CreditEndpoint(endpoint, amount, reason)
+    if endpoint.kind == 'account' then
+        local ok, result = pcall(AddMoney, endpoint.account, amount, reason)
+        return ok and result == true
+    end
+    local ok, result = pcall(endpoint.player.Functions.AddMoney, endpoint.moneyType, amount, reason)
+    return ok and result == true
+end
+
+local function transferAtomic(from, to, amount, reason)
+    local amountOk, cleanedAmount = ValidateAmount(amount, { allowZero = false })
+    if not amountOk then return false, 'invalid_amount' end
+    amount = cleanedAmount
+
+    if not DebitEndpoint(from, amount, reason) then
+        return false, 'debit_failed'
+    end
+
+    if CreditEndpoint(to, amount, reason) then
+        return true
+    end
+
+    -- 入账失败：补偿来源；补偿失败也必须留痕，不能静默。
+    local rollbackOk = CreditEndpoint(from, amount, 'rollback: ' .. tostring(reason))
+    local message = string.format('rollback=%s %s -> %s amount=%s reason=%s actor=%s',
+        tostring(rollbackOk), EndpointLabel(from), EndpointLabel(to),
+        tostring(amount), tostring(reason), tostring(from.actorSrc))
+    AuditBankAction('Transfer Rollback', 'red', message)
+    print('[qb-banking] transfer credit failed; ' .. message)
+    return false, 'credit_failed'
+end
 
 local function GetAccount(accountName)
     if Accounts[accountName] then
@@ -184,6 +357,18 @@ local function GetAccountBalance(accountName)
     return account and account.account_balance or 0
 end
 exports('GetAccountBalance', GetAccountBalance)
+
+-- 流水是账本的旁路记录：钱已经动过之后，写流水失败不能把回调改成“失败”
+-- （否则玩家重试会二次扣款）。失败只留日志。
+local function TryCreateBankStatement(playerId, account, amount, reason, statementType, accountType)
+    local callOk, created = pcall(CreateBankStatement, playerId, account, amount, reason, statementType, accountType)
+    if not callOk or not created then
+        print(("[qb-banking] statement failed: account=%s type=%s err=%s"):format(
+            tostring(account), tostring(statementType), tostring(created)))
+        return false
+    end
+    return true
+end
 
 -- Callbacks
 
@@ -354,32 +539,42 @@ QBCore.Functions.CreateCallback('qb-banking:server:withdraw', function(source, c
     local accountName = data.accountName
     local withdrawAmount = tonumber(data.amount)
     if not withdrawAmount or withdrawAmount <= 0 then return cb({ success = false, message = "请输入有效的提现正数金额！" }) end
+
+    local amountOk, cleanedAmount = ValidateAmount(withdrawAmount, { allowZero = false })
+    if not amountOk then return cb({ success = false, message = Lang:t('error.amount') }) end
+    withdrawAmount = cleanedAmount
     local reason = (data.reason ~= '' and data.reason) or 'Bank Withdrawal'
+
     if accountName == 'checking' then
-        local accountBalance = Player.PlayerData.money.bank
-        if accountBalance < withdrawAmount then return cb({ success = false, message = Lang:t('error.money') }) end
-        Player.Functions.RemoveMoney('bank', withdrawAmount, 'bank withdrawal')
-        Player.Functions.AddMoney('cash', withdrawAmount, 'bank withdrawal')
-        if not CreateBankStatement(src, 'checking', withdrawAmount, reason, 'withdraw', 'player') then return cb({ success = false, message = Lang:t('error.error') }) end
-        cb({ success = true, message = Lang:t('success.withdraw') })
+        if Player.PlayerData.money.bank < withdrawAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+        local moved = transferAtomic(
+            { kind = 'player', player = Player, moneyType = 'bank', actorSrc = src },
+            { kind = 'player', player = Player, moneyType = 'cash' },
+            withdrawAmount, 'bank withdrawal')
+        if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+        TryCreateBankStatement(src, 'checking', withdrawAmount, reason, 'withdraw', 'player')
+        return cb({ success = true, message = Lang:t('success.withdraw') })
     end
-    if Accounts[accountName] then
-        local job = Player.PlayerData.job
-        local gang = Player.PlayerData.gang
-        if Accounts[accountName].account_type == 'job' and job.name ~= accountName and not job.isboss then return cb({ success = false, message = Lang:t('error.access') }) end
-        if Accounts[accountName].account_type == 'gang' and gang.name ~= accountName and not gang.isboss then return cb({ success = false, message = Lang:t('error.access') }) end
-        local accountBalance = GetAccountBalance(accountName)
-        if accountBalance < withdrawAmount then return cb({ success = false, message = Lang:t('error.money') }) end
-        
-        -- Enrich Ledger Reason for public/shared account audit tracking
-        local charName = Player.PlayerData.charinfo.firstname .. " " .. Player.PlayerData.charinfo.lastname
-        local enrichedReason = string.format("[取款] %s (%s): %s", charName, citizenid, reason)
-        
-        if not RemoveMoney(accountName, withdrawAmount, enrichedReason) then return cb({ success = false, message = Lang:t('error.error') }) end
-        Player.Functions.AddMoney('cash', withdrawAmount, 'bank account: ' .. accountName .. ' withdrawal')
-        if not CreateBankStatement(src, accountName, withdrawAmount, enrichedReason, 'withdraw', Accounts[accountName].account_type) then return cb({ success = false, message = Lang:t('error.error') }) end
-        cb({ success = true, message = Lang:t('success.withdraw') })
+
+    local account = Accounts[accountName]
+    if not account then return cb({ success = false, message = Lang:t('error.account') }) end
+    if not CanUseAccount(Player, account) then
+        AuditAccessDenied(src, Player, 'withdraw', accountName)
+        return cb({ success = false, message = 'access_denied' })
     end
+    if GetAccountBalance(accountName) < withdrawAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+
+    -- Enrich Ledger Reason for public/shared account audit tracking
+    local charName = Player.PlayerData.charinfo.firstname .. " " .. Player.PlayerData.charinfo.lastname
+    local enrichedReason = string.format("[取款] %s (%s): %s", charName, citizenid, reason)
+
+    local moved = transferAtomic(
+        { kind = 'account', account = accountName, actorSrc = src },
+        { kind = 'player', player = Player, moneyType = 'cash' },
+        withdrawAmount, enrichedReason)
+    if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+    TryCreateBankStatement(src, accountName, withdrawAmount, enrichedReason, 'withdraw', account.account_type)
+    cb({ success = true, message = Lang:t('success.withdraw') })
 end)
 
 QBCore.Functions.CreateCallback('qb-banking:server:deposit', function(source, cb, data)
@@ -391,30 +586,41 @@ QBCore.Functions.CreateCallback('qb-banking:server:deposit', function(source, cb
     local accountName = data.accountName
     local depositAmount = tonumber(data.amount)
     if not depositAmount or depositAmount <= 0 then return cb({ success = false, message = "请输入有效的存款正数金额！" }) end
+
+    local amountOk, cleanedAmount = ValidateAmount(depositAmount, { allowZero = false })
+    if not amountOk then return cb({ success = false, message = Lang:t('error.amount') }) end
+    depositAmount = cleanedAmount
     local reason = (data.reason ~= '' and data.reason) or 'Bank Deposit'
+
     if accountName == 'checking' then
-        local accountBalance = Player.PlayerData.money.cash
-        if accountBalance < depositAmount then return cb({ success = false, message = Lang:t('error.money') }) end
-        Player.Functions.RemoveMoney('cash', depositAmount, 'bank deposit')
-        Player.Functions.AddMoney('bank', depositAmount, 'bank deposit')
-        if not CreateBankStatement(src, 'checking', depositAmount, reason, 'deposit', 'player') then return cb({ success = false, message = Lang:t('error.error') }) end
-        cb({ success = true, message = Lang:t('success.deposit') })
-    end
-    if Accounts[accountName] then
-        local job = Player.PlayerData.job
-        local gang = Player.PlayerData.gang
-        if Accounts[accountName].account_type == 'job' and job.name ~= accountName and not job.isboss then return cb({ success = false, message = Lang:t('error.access') }) end
-        if Accounts[accountName].account_type == 'gang' and gang.name ~= accountName and not gang.isboss then return cb({ success = false, message = Lang:t('error.access') }) end
         if Player.PlayerData.money.cash < depositAmount then return cb({ success = false, message = Lang:t('error.money') }) end
-        
-        -- Enrich Ledger Reason for public/shared account audit tracking
-        local charName = Player.PlayerData.charinfo.firstname .. " " .. Player.PlayerData.charinfo.lastname
-        local enrichedReason = string.format("[存款] %s (%s): %s", charName, citizenid, reason)
-        
-        Player.Functions.RemoveMoney('cash', depositAmount, 'bank account: ' .. accountName .. ' deposit')
-        if not AddMoney(accountName, depositAmount, enrichedReason) then return cb({ success = false, message = Lang:t('error.error') }) end
-        cb({ success = true, message = Lang:t('success.deposit') })
+        local moved = transferAtomic(
+            { kind = 'player', player = Player, moneyType = 'cash', actorSrc = src },
+            { kind = 'player', player = Player, moneyType = 'bank' },
+            depositAmount, 'bank deposit')
+        if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+        TryCreateBankStatement(src, 'checking', depositAmount, reason, 'deposit', 'player')
+        return cb({ success = true, message = Lang:t('success.deposit') })
     end
+
+    local account = Accounts[accountName]
+    if not account then return cb({ success = false, message = Lang:t('error.account') }) end
+    if not CanUseAccount(Player, account) then
+        AuditAccessDenied(src, Player, 'deposit', accountName)
+        return cb({ success = false, message = 'access_denied' })
+    end
+    if Player.PlayerData.money.cash < depositAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+
+    -- Enrich Ledger Reason for public/shared account audit tracking
+    local charName = Player.PlayerData.charinfo.firstname .. " " .. Player.PlayerData.charinfo.lastname
+    local enrichedReason = string.format("[存款] %s (%s): %s", charName, citizenid, reason)
+
+    local moved = transferAtomic(
+        { kind = 'player', player = Player, moneyType = 'cash', actorSrc = src },
+        { kind = 'account', account = accountName },
+        depositAmount, enrichedReason)
+    if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+    cb({ success = true, message = Lang:t('success.deposit') })
 end)
 
 QBCore.Functions.CreateCallback('qb-banking:server:internalTransfer', function(source, cb, data)
@@ -423,12 +629,14 @@ QBCore.Functions.CreateCallback('qb-banking:server:internalTransfer', function(s
     if not CheckBankRateLimit(src, 'transfer') then return cb({ success = false, message = '操作过于频繁，请稍后再试' }) end
     local Player, citizenid = getPlayerAndCitizenId(src)
     if not Player or not citizenid then return cb({ success = false, message = Lang:t('error.error') }) end
-    local job = Player.PlayerData.job
-    local gang = Player.PlayerData.gang
     local fromAccountName = data.fromAccountName
     local toAccountName = data.toAccountName
     local transferAmount = tonumber(data.amount)
     if not transferAmount or transferAmount <= 0 then return cb({ success = false, message = "请输入有效的转账正数金额！" }) end
+
+    local amountOk, cleanedAmount = ValidateAmount(transferAmount, { allowZero = false })
+    if not amountOk then return cb({ success = false, message = Lang:t('error.amount') }) end
+    transferAmount = cleanedAmount
     local reason = (data.reason ~= '' and data.reason) or 'Internal transfer'
     -- Enrich Ledger Reason for internal transfer tracking
     local charName = Player.PlayerData.charinfo.firstname .. " " .. Player.PlayerData.charinfo.lastname
@@ -437,35 +645,63 @@ QBCore.Functions.CreateCallback('qb-banking:server:internalTransfer', function(s
 
     if fromAccountName == 'checking' then
         if Player.PlayerData.money.bank < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
-        Player.Functions.RemoveMoney('bank', transferAmount, reason)
         if toAccountName == 'checking' then
-            Player.Functions.AddMoney('bank', transferAmount, reason)
+            local moved = transferAtomic(
+                { kind = 'player', player = Player, moneyType = 'bank', actorSrc = src },
+                { kind = 'player', player = Player, moneyType = 'bank' },
+                transferAmount, reason)
+            if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
         else
+            local toAccount = Accounts[toAccountName]
+            if not toAccount then return cb({ success = false, message = Lang:t('error.account') }) end
+            if not CanUseAccount(Player, toAccount) then
+                AuditAccessDenied(src, Player, 'internal_transfer_to', toAccountName)
+                return cb({ success = false, message = 'access_denied' })
+            end
             local enrichedReasonDeposit = string.format("[存入] %s (%s) 自 Checking: %s", charName, citizenid, reason)
-            if not AddMoney(toAccountName, transferAmount, enrichedReasonDeposit) then return cb({ success = false, message = Lang:t('error.error') }) end
+            local moved = transferAtomic(
+                { kind = 'player', player = Player, moneyType = 'bank', actorSrc = src },
+                { kind = 'account', account = toAccountName },
+                transferAmount, enrichedReasonDeposit)
+            if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
         end
-        if not CreateBankStatement(src, 'checking', transferAmount, reason, 'withdraw', 'player') then return cb({ success = false, message = Lang:t('error.error') }) end
-        cb({ success = true, message = Lang:t('success.transfer') })
-    elseif toAccountName == 'checking' then
-        if Accounts[fromAccountName].account_type == 'job' and job.name ~= fromAccountName and not job.isboss then return cb({ success = false, message = Lang:t('error.access') }) end
-        if Accounts[fromAccountName].account_type == 'gang' and gang.name ~= fromAccountName and not gang.isboss then return cb({ success = false, message = Lang:t('error.access') }) end
-        local fromAccountBalance = GetAccountBalance(fromAccountName)
-        if fromAccountBalance < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
-        if not RemoveMoney(fromAccountName, transferAmount, enrichedReasonFrom) then return cb({ success = false, message = Lang:t('error.error') }) end
-        Player.Functions.AddMoney('bank', transferAmount, enrichedReasonTo)
-        if not CreateBankStatement(src, 'checking', transferAmount, enrichedReasonTo, 'deposit', 'player') then return cb({ success = false, message = Lang:t('error.error') }) end
-        cb({ success = true, message = Lang:t('success.transfer') })
-    else
-        if Accounts[fromAccountName].account_type == 'job' and job.name ~= fromAccountName and not job.isboss then return cb({ success = false, message = Lang:t('error.access') }) end
-        if Accounts[fromAccountName].account_type == 'gang' and gang.name ~= fromAccountName and not gang.isboss then return cb({ success = false, message = Lang:t('error.access') }) end
-        local fromAccountBalance = GetAccountBalance(fromAccountName)
-        if fromAccountBalance < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
-        
-        local enrichedReasonCross = string.format("[对公划拨] %s (%s) -> %s: %s", charName, citizenid, toAccountName, reason)
-        if not RemoveMoney(fromAccountName, transferAmount, enrichedReasonCross) then return cb({ success = false, message = Lang:t('error.error') }) end
-        if not AddMoney(toAccountName, transferAmount, enrichedReasonCross) then return cb({ success = false, message = Lang:t('error.error') }) end
-        cb({ success = true, message = Lang:t('success.transfer') })
+        TryCreateBankStatement(src, 'checking', transferAmount, reason, 'withdraw', 'player')
+        return cb({ success = true, message = Lang:t('success.transfer') })
     end
+
+    local fromAccount = Accounts[fromAccountName]
+    if not fromAccount then return cb({ success = false, message = Lang:t('error.account') }) end
+    if not CanUseAccount(Player, fromAccount) then
+        AuditAccessDenied(src, Player, 'internal_transfer_from', fromAccountName)
+        return cb({ success = false, message = 'access_denied' })
+    end
+
+    if toAccountName == 'checking' then
+        if GetAccountBalance(fromAccountName) < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+        local moved = transferAtomic(
+            { kind = 'account', account = fromAccountName, actorSrc = src },
+            { kind = 'player', player = Player, moneyType = 'bank' },
+            transferAmount, enrichedReasonFrom)
+        if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+        TryCreateBankStatement(src, 'checking', transferAmount, enrichedReasonTo, 'deposit', 'player')
+        return cb({ success = true, message = Lang:t('success.transfer') })
+    end
+
+    local toAccount = Accounts[toAccountName]
+    if not toAccount then return cb({ success = false, message = Lang:t('error.account') }) end
+    if not CanUseAccount(Player, toAccount) then
+        AuditAccessDenied(src, Player, 'internal_transfer_to', toAccountName)
+        return cb({ success = false, message = 'access_denied' })
+    end
+    if GetAccountBalance(fromAccountName) < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+
+    local enrichedReasonCross = string.format("[对公划拨] %s (%s) -> %s: %s", charName, citizenid, toAccountName, reason)
+    local moved = transferAtomic(
+        { kind = 'account', account = fromAccountName, actorSrc = src },
+        { kind = 'account', account = toAccountName },
+        transferAmount, enrichedReasonCross)
+    if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+    cb({ success = true, message = Lang:t('success.transfer') })
 end)
 
 QBCore.Functions.CreateCallback('qb-banking:server:externalTransfer', function(source, cb, data)
@@ -474,40 +710,52 @@ QBCore.Functions.CreateCallback('qb-banking:server:externalTransfer', function(s
     if not CheckBankRateLimit(src, 'transfer') then return cb({ success = false, message = '操作过于频繁，请稍后再试' }) end
     local Player, citizenid = getPlayerAndCitizenId(src)
     if not Player or not citizenid then return cb({ success = false, message = Lang:t('error.error') }) end
-    local job = Player.PlayerData.job
-    local gang = Player.PlayerData.gang
     local toAccountName = data.toAccountNumber
     local transferAmount = tonumber(data.amount)
     if not transferAmount or transferAmount <= 0 then return cb({ success = false, message = "请输入有效的汇款正数金额！" }) end
+
+    local amountOk, cleanedAmount = ValidateAmount(transferAmount, { allowZero = false })
+    if not amountOk then return cb({ success = false, message = Lang:t('error.amount') }) end
+    transferAmount = cleanedAmount
     local toPlayer = QBCore.Functions.GetPlayerByCitizenId(toAccountName)
     if not toPlayer then return cb({ success = false, message = "汇款失败：无法找到目标公民，或该公民当前已离线！" }) end
     if toPlayer.PlayerData.citizenid == citizenid then return cb({ success = false, message = "汇款失败：您不能向自己的账户进行外部汇款！" }) end
     local fromAccountName = data.fromAccountName
     local reason = (data.reason ~= '' and data.reason) or 'External transfer'
+
     if fromAccountName == 'checking' then
         if Player.PlayerData.money.bank < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
-        Player.Functions.RemoveMoney('bank', transferAmount, reason)
-        toPlayer.Functions.AddMoney('bank', transferAmount, reason)
-        if not CreateBankStatement(src, 'checking', transferAmount, reason, 'withdraw', 'player') then return cb({ success = false, message = Lang:t('error.error') }) end
-        if not CreateBankStatement(toPlayer.PlayerData.source, 'checking', transferAmount, reason, 'deposit', 'player') then return cb({ success = false, message = Lang:t('error.error') }) end
-        cb({ success = true, message = Lang:t('success.transfer') })
-    else
-        if Accounts[fromAccountName].account_type == 'job' and job.name ~= fromAccountName and not job.isboss then return cb({ success = false, message = Lang:t('error.access') }) end
-        if Accounts[fromAccountName].account_type == 'gang' and gang.name ~= fromAccountName and not gang.isboss then return cb({ success = false, message = Lang:t('error.access') }) end
-        local fromAccountBalance = GetAccountBalance(fromAccountName)
-        if fromAccountBalance < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
-        
-        -- Enrich Ledger Reason for public/shared account wire transfer
-        local charName = Player.PlayerData.charinfo.firstname .. " " .. Player.PlayerData.charinfo.lastname
-        local targetName = toPlayer.PlayerData.charinfo.firstname .. " " .. toPlayer.PlayerData.charinfo.lastname
-        local enrichedReasonFrom = string.format("[对公汇出] %s (%s) 汇至 %s (%s): %s", charName, citizenid, targetName, toPlayer.PlayerData.citizenid, reason)
-        local enrichedReasonTo = string.format("[汇入] 从 %s 账户 (%s 经办): %s", fromAccountName, charName, reason)
-        
-        if not RemoveMoney(fromAccountName, transferAmount, enrichedReasonFrom) then return cb({ success = false, message = Lang:t('error.error') }) end
-        toPlayer.Functions.AddMoney('bank', transferAmount, enrichedReasonTo)
-        if not CreateBankStatement(toPlayer.PlayerData.source, 'checking', transferAmount, enrichedReasonTo, 'deposit', 'player') then return cb({ success = false, message = Lang:t('error.error') }) end
-        cb({ success = true, message = Lang:t('success.transfer') })
+        local moved = transferAtomic(
+            { kind = 'player', player = Player, moneyType = 'bank', actorSrc = src },
+            { kind = 'player', player = toPlayer, moneyType = 'bank' },
+            transferAmount, reason)
+        if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+        TryCreateBankStatement(src, 'checking', transferAmount, reason, 'withdraw', 'player')
+        TryCreateBankStatement(toPlayer.PlayerData.source, 'checking', transferAmount, reason, 'deposit', 'player')
+        return cb({ success = true, message = Lang:t('success.transfer') })
     end
+
+    local fromAccount = Accounts[fromAccountName]
+    if not fromAccount then return cb({ success = false, message = Lang:t('error.account') }) end
+    if not CanUseAccount(Player, fromAccount) then
+        AuditAccessDenied(src, Player, 'external_transfer_from', fromAccountName)
+        return cb({ success = false, message = 'access_denied' })
+    end
+    if GetAccountBalance(fromAccountName) < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+
+    -- Enrich Ledger Reason for public/shared account wire transfer
+    local charName = Player.PlayerData.charinfo.firstname .. " " .. Player.PlayerData.charinfo.lastname
+    local targetName = toPlayer.PlayerData.charinfo.firstname .. " " .. toPlayer.PlayerData.charinfo.lastname
+    local enrichedReasonFrom = string.format("[对公汇出] %s (%s) 汇至 %s (%s): %s", charName, citizenid, targetName, toPlayer.PlayerData.citizenid, reason)
+    local enrichedReasonTo = string.format("[汇入] 从 %s 账户 (%s 经办): %s", fromAccountName, charName, reason)
+
+    local moved = transferAtomic(
+        { kind = 'account', account = fromAccountName, actorSrc = src },
+        { kind = 'player', player = toPlayer, moneyType = 'bank' },
+        transferAmount, enrichedReasonFrom)
+    if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+    TryCreateBankStatement(toPlayer.PlayerData.source, 'checking', transferAmount, enrichedReasonTo, 'deposit', 'player')
+    cb({ success = true, message = Lang:t('success.transfer') })
 end)
 
 QBCore.Functions.CreateCallback('qb-banking:server:orderCard', function(source, cb, data)
@@ -521,13 +769,30 @@ QBCore.Functions.CreateCallback('qb-banking:server:openAccount', function(source
     local accountName = data.accountName
     local initialAmount = tonumber(data.amount)
     if not initialAmount or initialAmount < 0 then return cb({ success = false, message = "请输入有效的开户初始存款金额！" }) end
+
+    local amountOk, cleanedAmount = ValidateAmount(initialAmount, { allowZero = true })
+    if not amountOk then return cb({ success = false, message = Lang:t('error.amount') }) end
+    initialAmount = cleanedAmount
+
     if Accounts[accountName] then return cb({ success = false, message = "开户失败：该账户名称已被占用！" }) end
     if GetNumberOfAccounts(citizenid) >= Config.maxAccounts then return cb({ success = false, message = Lang:t('error.accounts') }) end
-    if Player.PlayerData.money.bank < initialAmount then return cb({ success = false, message = Lang:t('error.money') }) end
-    Player.Functions.RemoveMoney('bank', initialAmount, 'Opened account ' .. accountName)
-    if not CreatePlayerAccount(src, accountName, initialAmount, json.encode({})) then return cb({ success = false, message = Lang:t('error.error') }) end
-    if not CreateBankStatement(src, accountName, initialAmount, 'Initial deposit', 'deposit', 'shared') then return cb({ success = false, message = Lang:t('error.error') }) end
-    if not CreateBankStatement(src, 'checking', initialAmount, 'Initial deposit for ' .. accountName, 'withdraw', 'player') then return cb({ success = false, message = Lang:t('error.error') }) end
+    if initialAmount > 0 and Player.PlayerData.money.bank < initialAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+
+    if initialAmount > 0 and not Player.Functions.RemoveMoney('bank', initialAmount, 'Opened account ' .. accountName) then
+        return cb({ success = false, message = Lang:t('error.money') })
+    end
+    if not CreatePlayerAccount(src, accountName, initialAmount, json.encode({})) then
+        if initialAmount > 0 then
+            local rollbackOk = Player.Functions.AddMoney('bank', initialAmount, 'rollback: open account ' .. accountName)
+            AuditBankAction('Account Open Rollback', 'red', string.format(
+                'account=%s amount=%s rollback=%s', tostring(accountName), tostring(initialAmount), tostring(rollbackOk)))
+        end
+        return cb({ success = false, message = Lang:t('error.error') })
+    end
+    if initialAmount > 0 then
+        TryCreateBankStatement(src, accountName, initialAmount, 'Initial deposit', 'deposit', 'shared')
+        TryCreateBankStatement(src, 'checking', initialAmount, 'Initial deposit for ' .. accountName, 'withdraw', 'player')
+    end
     TriggerEvent('qb-log:server:CreateLog', 'banking', 'Account Opened', 'green', string.format('**%s** opened account **%s** with an initial deposit of **$%s**', GetPlayerName(src), accountName, initialAmount))
     cb({ success = true, message = Lang:t('success.account') })
 end)
@@ -574,11 +839,16 @@ QBCore.Functions.CreateCallback('qb-banking:server:deleteAccount', function(sour
     local maskedCid = citizenid:sub(1,4) .. "..." .. citizenid:sub(-4)
     print(("[qb-banking] Deleting account '%s' for citizen '%s'. Refunding $%s to checking."):format(accountName, maskedCid, refundAmount))
     
-    -- Refund the money to the player's primary bank account in QBCore
-    Player.Functions.AddMoney('bank', refundAmount, 'Account closure refund: ' .. accountName)
-    
+    -- Refund the money to the player's primary bank account in QBCore.
+    -- 退款失败就不能删账户；0 余额跳过（qb-core 的 ValidateAmount 拒绝 0）。
+    if refundAmount > 0 and not Player.Functions.AddMoney('bank', refundAmount, 'Account closure refund: ' .. accountName) then
+        return cb({ success = false, message = Lang:t('error.error') })
+    end
+
     -- Create ledger statement for the refund
-    CreateBankStatement(src, 'checking', refundAmount, 'Refund from closure of ' .. accountName, 'deposit', 'player')
+    if refundAmount > 0 then
+        TryCreateBankStatement(src, 'checking', refundAmount, 'Refund from closure of ' .. accountName, 'deposit', 'player')
+    end
     
     -- Clean up statements in server memory and database to prevent ghost records on same-named accounts
     Statements[accountName] = nil
@@ -723,8 +993,16 @@ QBCore.Commands.Add('givecash', 'Give Cash', { { name = 'id', help = 'Player ID'
     if amount <= 0 then return TriggerClientEvent('QBCore:Notify', src, Lang:t('error.amount'), 'error') end
     if #(playerCoords - targetCoords) > 5 then return TriggerClientEvent('QBCore:Notify', src, Lang:t('error.toofar'), 'error') end
     if Player.PlayerData.money.cash < amount then return TriggerClientEvent('QBCore:Notify', src, Lang:t('error.money'), 'error') end
-    Player.Functions.RemoveMoney('cash', amount, 'cash transfer')
-    target.Functions.AddMoney('cash', amount, 'cash transfer')
+    if not Player.Functions.RemoveMoney('cash', amount, 'cash transfer') then
+        return TriggerClientEvent('QBCore:Notify', src, Lang:t('error.money'), 'error')
+    end
+    if not target.Functions.AddMoney('cash', amount, 'cash transfer') then
+        local rollbackOk = Player.Functions.AddMoney('cash', amount, 'rollback: cash transfer')
+        AuditBankAction('Cash Transfer Rollback', 'red', string.format(
+            'from=%s to=%s amount=%s rollback=%s', tostring(Player.PlayerData.citizenid),
+            tostring(target.PlayerData.citizenid), tostring(amount), tostring(rollbackOk)))
+        return TriggerClientEvent('QBCore:Notify', src, Lang:t('error.error'), 'error')
+    end
     TriggerClientEvent('QBCore:Notify', src, string.format(Lang:t('success.give'), amount), 'success')
     TriggerClientEvent('QBCore:Notify', target.PlayerData.source, string.format(Lang:t('success.receive'), amount), 'success')
 end)

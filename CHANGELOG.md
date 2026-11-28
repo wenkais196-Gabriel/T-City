@@ -102,6 +102,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   「生产改回常量 540」/「删掉 Boss 校验」都会让对应用例变红。
 
 ### Fixed
+- **线下银行账户级授权与资金原子性（`qb-banking`，#431 / #432）**：
+  新增唯一授权 `CanUseAccount`：`shared` 仅 owner / `users` 成员，`job` / `gang` 必须
+  `name == account_name` 且 `isboss == true`，其它类型 fail closed；withdraw / deposit /
+  internalTransfer / externalTransfer 全部先过它，失败返回 `access_denied` 并写
+  `qb-log` 审计。资金回调统一走 `transferAtomic`：先扣成功再入账，入账失败补偿来源并写
+  `Transfer Rollback`；`bank_accounts` 扣款改为
+  `... WHERE account_name = ? AND account_balance >= ?` 并检查 affected rows，内存余额只在
+  DB 成功后更新；账户侧所有写入先过 `Security.ValidateAmount`（拒绝语义，不 clamp，
+  5,000,001 不落账）。新增 `tests/unit/layer2_services/test_qb_banking_guards.py`（23 条）：
+  非 Boss / 外职业 Boss / shared 非成员全部拒绝，成员 / Boss 正常；余额不足、扣款返回
+  false、DB 余额守卫、入账抛错回滚、超 500 万全部有会失败的断言；反向注入旧判定时
+  1/2/3 三条同时变红。
 - **产业配额被按「全周期累计」计算，跨阶段卖单一律 `org_cap_reached`（`custom-industry`，#408）**：
   设计口径是**每阶段**单组织上限 = 当阶段 `quota_total × 50%`，但 `readOrgUsed` 只按
   `(org_id, cycle_no, item_name)` 求和，50% 的分母却是当前阶段的配额 —— 扩张期卖满 5,500 后，
