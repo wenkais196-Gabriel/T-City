@@ -197,11 +197,13 @@ def _db_config() -> dict:
 @pytest.fixture
 def scratch_db():
     """独立的临时库；用例结束 DROP，不碰 TCityLite 活库。"""
-    import mysql.connector
-
+    # 先过 _db_config()：没有 mysql-connector-python 或没有口令时**在导入前** skip，
+    # 否则 fixture 里的裸 import 会在 CI（没装 mysql 包）直接 ModuleNotFoundError。
     cfg = _db_config()
+    mysql_connector = pytest.importorskip(
+        "mysql.connector", reason="mysql-connector-python 未安装")
     name = "tcity_s5_" + uuid.uuid4().hex[:10]
-    conn = mysql.connector.connect(**cfg)
+    conn = mysql_connector.connect(**cfg)
     cur = conn.cursor()
     cur.execute(f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
     cur.execute(f"USE `{name}`")
