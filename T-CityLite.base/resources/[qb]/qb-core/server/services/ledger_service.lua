@@ -51,6 +51,11 @@ local VALID_LAYER = {
 -- 因此带这个前缀的 reason 只扣钱、不落采集行（计数进 skipped_taxrouted）。
 local TAX_ROUTED_PREFIX = 'taxrouted:'
 
+-- S4/S5：转账的扣款/入账由调用方**显式**写成 pair（bank→bank 两行 + pair_id）。
+-- 若采集层再按 OnMoneyChange 记一遍，一笔转账会变成 4 行（玩家流水重复、流入流出翻倍）。
+-- 带这个前缀的 reason 只动钱、不落采集行（计数进 skipped_pair）。
+local PAIR_PREFIX = 'pair:'
+
 local QUEUE = {}
 local RETRY = {}
 
@@ -73,6 +78,7 @@ local stats = {
     skipped = 0,
     skipped_set = 0,
     skipped_taxrouted = 0,
+    skipped_pair = 0,
     pair_backfill_failed = 0,
     last_error = nil,
 }
@@ -368,6 +374,12 @@ local function onMoneyChange(src, moneytype, amount, operation, reason, citizeni
     -- S3：改道税款的显式记账在 SinkService；采集层不重复记玩家侧毛额。
     if type(reason) == 'string' and reason:sub(1, #TAX_ROUTED_PREFIX) == TAX_ROUTED_PREFIX then
         stats.skipped_taxrouted = stats.skipped_taxrouted + 1
+        return
+    end
+
+    -- 转账：显式 pair 已经记过，采集层不重复记。
+    if type(reason) == 'string' and reason:sub(1, #PAIR_PREFIX) == PAIR_PREFIX then
+        stats.skipped_pair = stats.skipped_pair + 1
         return
     end
 
@@ -822,6 +834,7 @@ function Ledger.Stats()
         skipped = stats.skipped,
         skipped_set = stats.skipped_set,
         skipped_taxrouted = stats.skipped_taxrouted,
+        skipped_pair = stats.skipped_pair,
         pair_backfill_failed = stats.pair_backfill_failed,
         last_error = stats.last_error,
         queue_depth = #QUEUE,
