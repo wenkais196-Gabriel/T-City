@@ -36,12 +36,14 @@ server_scripts {
     'server/services/economy_service.lua',
     'server/services/ledger_service.lua',
     'server/services/bank_rules_service.lua',
+    'server/services/city_treasury_service.lua',
     'server/services/metadata_service.lua',
     'server/services/qualification_service.lua',
     'server/services/persistence_manager.lua',
     -- 📊 动态经济: 热度追踪 + 资金回收 (统一奖励已迁移至 core_economy)
     'server/services/heat_service.lua',
     'server/services/sink_service.lua',
+    'server/services/economy_snapshot_service.lua',
     -- 核心模块
     'server/main.lua',
     'server/functions.lua',

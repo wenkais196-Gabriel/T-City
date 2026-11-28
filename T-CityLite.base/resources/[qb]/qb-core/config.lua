@@ -304,6 +304,16 @@ QBConfig.Qualifications = {
 
 QBConfig.Economy = {}
 
+-- ── 税收去处（S3 / #434）─────────────────────────────────────────────
+-- 单一配置项：税款的多少比例进市政（city_treasury），余数销毁。
+--   0.80 = 80% 市政 / 20% sink；1.0 = 全进市政；0 = 全销毁。
+-- 只有“税”类 sink 走改道（见 cityTaxSinkTypes）；ATM/维修/保释等费用仍是 100% sink。
+QBConfig.Economy.taxCityRatio = 0.80
+QBConfig.Economy.cityTaxSinkTypes = {
+    transaction_tax = true,   -- 交易税 / 印花税 / 过户税
+    housing_tax = true,       -- 房产税
+}
+
 -- ── 活动热度追踪 (HeatService) ──────────────────────────────────────
 QBConfig.Economy.Heat = {
     sampleWindowMinutes = 30,       -- 采样窗口 (分钟)，每窗口执行一次衰减计算

@@ -32,7 +32,7 @@ CREATE TABLE `bank_accounts` (
   `citizenid` varchar(11) DEFAULT NULL,
   `account_name` varchar(50) DEFAULT NULL,
   `account_balance` int(11) NOT NULL DEFAULT 0,
-  `account_type` enum('shared','job','gang') NOT NULL,
+  `account_type` enum('shared','job','gang','city') NOT NULL,
   `users` longtext DEFAULT '[]',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE KEY `account_name` (`account_name`)
@@ -139,6 +139,7 @@ CREATE TABLE `economy_snapshots` (
   `hot_activities` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`hot_activities`)),
   `generated_at` timestamp NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_week` (`week_start`),
   KEY `idx_week` (`week_start`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
@@ -1299,6 +1300,22 @@ CREATE TABLE IF NOT EXISTS `economy_ledger` (
   UNIQUE KEY `uniq_ref` (`ref`),
   KEY `idx_citizen` (`citizenid`,`id` DESC),
   KEY `idx_layer_ts` (`layer`,`ts`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- v4.8_city_treasury.sql — S3 市政账户 + 税改道 + 宏观快照（#434）
+-- bank_accounts 的 city 枚举值已在原表定义中同步；这里补变更流水表。
+CREATE TABLE IF NOT EXISTS `city_treasury_audit` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `ref` varchar(96) NOT NULL,
+  `direction` enum('in','out') NOT NULL,
+  `amount` bigint(20) NOT NULL,
+  `reason` varchar(96) NOT NULL,
+  `actor` varchar(64) DEFAULT NULL,
+  `balance_after` bigint(20) DEFAULT NULL,
+  `created_at` datetime(3) NOT NULL DEFAULT current_timestamp(3),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_ref` (`ref`),
+  KEY `idx_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;

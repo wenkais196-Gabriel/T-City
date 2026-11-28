@@ -46,6 +46,11 @@ local VALID_LAYER = {
     cash = true, bank = true, org = true, city = true, crypto = true,
 }
 
+-- S3：税改道的扣款由 SinkService **显式**写成 pair（bank→city）+ sink 单行；
+-- 如果采集层再把玩家侧的毛额扣款记一行，同一笔税会出现两份 bank-out。
+-- 因此带这个前缀的 reason 只扣钱、不落采集行（计数进 skipped_taxrouted）。
+local TAX_ROUTED_PREFIX = 'taxrouted:'
+
 local QUEUE = {}
 local RETRY = {}
 
@@ -67,6 +72,7 @@ local stats = {
     dropped = 0,
     skipped = 0,
     skipped_set = 0,
+    skipped_taxrouted = 0,
     pair_backfill_failed = 0,
     last_error = nil,
 }
@@ -359,6 +365,12 @@ end
 -- ── 事件采集 ──────────────────────────────────────────────────────────
 
 local function onMoneyChange(src, moneytype, amount, operation, reason, citizenidArg)
+    -- S3：改道税款的显式记账在 SinkService；采集层不重复记玩家侧毛额。
+    if type(reason) == 'string' and reason:sub(1, #TAX_ROUTED_PREFIX) == TAX_ROUTED_PREFIX then
+        stats.skipped_taxrouted = stats.skipped_taxrouted + 1
+        return
+    end
+
     if type(moneytype) ~= 'string' then
         stats.skipped = stats.skipped + 1
         return
@@ -628,6 +640,134 @@ function Ledger.RecordPair(fromLayer, toLayer, amount, reason, ref, optsOrCb)
     return true
 end
 
+---写**单行**流水：用于没有对手方层的事件（税款的销毁部分、市政支出）。
+---
+---为什么不复用 RecordPair：销毁没有对手方，硬造 `sink` 层会让五层枚举多出一个
+---并不存在的余额层；支出也只从 city 出、没有入账方。单行用 reason 的 `sink:` 前缀
+---标记销毁语义，和采集层的约定一致。
+---
+---@param layer string cash|bank|org|city|crypto
+---@param direction string 'in'|'out'
+---@param amount number 正数
+---@param reason string
+---@param ref string 业务幂等键（必填，单行直接落这个值）
+---@param optsOrCb table|function|nil cb(ok, err, info) 或 { citizenid=, org_id=, source_resource=, cb= }
+---@return boolean dispatched, string|nil err
+function Ledger.RecordEntry(layer, direction, amount, reason, ref, optsOrCb)
+    local opts, cb
+    if type(optsOrCb) == 'function' then
+        opts, cb = {}, optsOrCb
+    elseif type(optsOrCb) == 'table' then
+        opts, cb = optsOrCb, optsOrCb.cb
+    else
+        opts, cb = {}, nil
+    end
+
+    local settledOk, settledErr = nil, nil
+    local function fail(code)
+        settledOk, settledErr = false, code
+        safeCall(cb, false, code)
+        return false, code
+    end
+
+    if not VALID_LAYER[layer] then
+        fail('bad_layer')
+        return false, 'bad_layer'
+    end
+    if direction ~= 'in' and direction ~= 'out' then
+        fail('bad_direction')
+        return false, 'bad_direction'
+    end
+    local whole = roundInt(amount)
+    if not whole or whole <= 0 then
+        fail('bad_amount')
+        return false, 'bad_amount'
+    end
+    if type(ref) ~= 'string' or ref == '' then
+        fail('missing_ref')
+        return false, 'missing_ref'
+    end
+
+    -- 单行没有 `:out` / `:in` 后缀，但仍按列宽 96 截断。
+    local base = truncateUtf8(ref, 96)
+    if not base or base == '' then
+        fail('missing_ref')
+        return false, 'missing_ref'
+    end
+    if not Ledger._ClaimRef(base) then
+        fail('duplicate_ref')
+        return false, 'duplicate_ref'
+    end
+
+    local values = {}
+    local placeholder = rowPlaceholder(values, {
+        layer = layer,
+        citizenid = truncateUtf8(opts.citizenid, 11),
+        org_id = truncateUtf8(opts.org_id, 64),
+        amount = whole,
+        direction = direction,
+        balance_after = nil,
+        reason = truncateUtf8(reason or 'entry', 96) or 'entry',
+        source_resource = truncateUtf8(opts.source_resource, 48) or invokingResource(),
+        ref = base,
+    })
+    local sql = 'INSERT INTO economy_ledger '
+        .. '(layer, citizenid, org_id, amount, direction, balance_after, reason, source_resource, ref) '
+        .. 'VALUES ' .. placeholder
+
+    -- 与 RecordPair 一样走 dbFn：DB 不可用时返回结构化错误，不把 nil 调用抛给交易回调。
+    local insertFn = dbFn('insert')
+    if not insertFn then
+        Ledger._ReleaseRef(base)
+        fail('db_unavailable')
+        return false, 'db_unavailable'
+    end
+
+    local ok, callErr = pcall(insertFn, sql, values, function(result, err)
+        if err then
+            local queryFn = dbFn('query')
+            if not queryFn then
+                Ledger._ReleaseRef(base)
+                stats.last_error = tostring(err)
+                fail('db_error')
+                return
+            end
+            pcall(queryFn, 'SELECT id FROM economy_ledger WHERE ref = ?', { base },
+                function(rows, queryErr)
+                    if not queryErr and type(rows) == 'table' and #rows > 0 then
+                        -- 重启/并发下同 ref 撞上 DB 唯一键 → 幂等重放。
+                        fail('duplicate_ref')
+                    else
+                        Ledger._ReleaseRef(base)
+                        stats.last_error = tostring(queryErr or err)
+                        fail('db_error')
+                    end
+                end)
+            return
+        end
+
+        local id = nil
+        if type(result) == 'table' then
+            id = tonumber(result.insertId)
+        elseif result ~= nil then
+            id = tonumber(result)
+        end
+        settledOk = true
+        safeCall(cb, true, nil, { id = id, ref = base })
+    end)
+
+    if not ok then
+        Ledger._ReleaseRef(base)
+        stats.last_error = tostring(callErr)
+        fail('db_error')
+        return false, 'db_error'
+    end
+    if settledOk ~= nil then
+        return settledOk, settledErr
+    end
+    return true
+end
+
 -- ── 查询接口（S4 手机银行用；本片只提供服务端函数/导出）──────────────
 
 ---最近流水。limit 默认 20、上限 100；服务端与导出都走这一条 SQL。
@@ -681,6 +821,7 @@ function Ledger.Stats()
         dropped = stats.dropped,
         skipped = stats.skipped,
         skipped_set = stats.skipped_set,
+        skipped_taxrouted = stats.skipped_taxrouted,
         pair_backfill_failed = stats.pair_backfill_failed,
         last_error = stats.last_error,
         queue_depth = #QUEUE,

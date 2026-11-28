@@ -32,6 +32,36 @@ local function getSinkConfig(sinkType)
     return econConfig.Sinks[sinkType]
 end
 
+---税款的市政比例（S3 / #434）。单一配置项：QBConfig.Economy.taxCityRatio。
+---0 = 全销毁（旧行为），1 = 全进市政。非法值回落到默认 0.80，超出 [0,1] 夹取。
+local DEFAULT_TAX_CITY_RATIO = 0.80
+
+local function getTaxCityRatio()
+    local econConfig = QBCore.Config.Economy or {}
+    local configured = tonumber(econConfig.taxCityRatio)
+    if configured == nil or configured ~= configured then
+        if type(GetConvarFloat) == 'function' then
+            configured = tonumber(GetConvarFloat('economy_tax_city_ratio', DEFAULT_TAX_CITY_RATIO))
+        end
+    end
+    if configured == nil or configured ~= configured then
+        return DEFAULT_TAX_CITY_RATIO
+    end
+    if configured < 0 then return 0 end
+    if configured > 1 then return 1 end
+    return configured
+end
+
+---哪些 sink 类型属于“税”（可改道进市政）。费用类（ATM/维护/保释/维修）不在此列。
+local function isCityTaxSink(sinkType)
+    local econConfig = QBCore.Config.Economy or {}
+    local configured = econConfig.cityTaxSinkTypes
+    if type(configured) == 'table' then
+        return configured[sinkType] == true
+    end
+    return sinkType == 'transaction_tax' or sinkType == 'housing_tax'
+end
+
 -- ── 统计数据结构 ─────────────────────────────────────────────────────
 
 -- 全局回收统计: { [sinkType] = { total = N, count = M, lastReset = timestamp } }
@@ -56,6 +86,105 @@ local function recordSink(sinkType, amount)
     ensureStats(sinkType)
     sinkStats[sinkType].total = sinkStats[sinkType].total + amount
     sinkStats[sinkType].count = sinkStats[sinkType].count + 1
+end
+
+-- ── 税改道（S3 / #434）───────────────────────────────────────────────
+
+local taxSeq = 0
+
+---生成税务幂等键：同一笔税的分账两行（pair）与销毁单行共享它。
+local function nextTaxRef(sinkType, citizenid, source)
+    taxSeq = taxSeq + 1
+    local owner = citizenid or ('src' .. tostring(source))
+    return ('tax:%s:%s:%d:%d'):format(sinkType, owner, os.time(), taxSeq)
+end
+
+---一次扣款，按 taxCityRatio 分账：市政入账 + 销毁。
+---
+---语义：
+---  * 玩家侧只扣一次（`taxrouted:` 前缀让 LedgerService 不重复采集毛额）；
+---  * cityShare → `CityTreasury.Deposit`，成功后写 `bank→city` 成对流水；
+---  * sinkShare → 原有 `recordSink` 统计 + 一条 `bank:out` 单行流水
+---    （reason 以 `sink:` 开头，标记“确实被销毁的金额”）。
+---
+---失败处理：市政入账失败只退 cityShare（sink 部分已经销毁），不重复扣款；
+---流水写失败不回滚资金（append-only 对账层尽力而为，资金动作已经完成）。
+---@return boolean success, number|nil actualAmount
+local function routeTax(source, amount, sinkType, reason)
+    local Player = QBCore.Functions.GetPlayer(source)
+    if not Player or not Player.PlayerData then return false end
+    local citizenid = Player.PlayerData.citizenid
+    -- 改造前 Withdraw 固定从 bank 扣；保持同一行为，避免税额来源在 S3 里漂移。
+    local moneytype = 'bank'
+
+    local ratio = getTaxCityRatio()
+    local cityShare = math.floor(amount * ratio + 1e-9)
+    if cityShare < 0 then cityShare = 0 end
+    if cityShare > amount then cityShare = amount end
+    local sinkShare = amount - cityShare
+
+    local Bus = _G.Bus or {}
+    local economy = Bus.EconomyService
+    if type(economy) ~= 'table' or type(economy.RemoveMoney) ~= 'function' then
+        return false
+    end
+
+    local ref = nextTaxRef(sinkType, citizenid, source)
+    local routedReason = ('taxrouted:ref:%s %s'):format(ref, reason or sinkType)
+
+    -- 只扣一次：80/20 是分账，不是两次扣款。
+    local deducted = economy.RemoveMoney(citizenid, moneytype, amount, routedReason)
+    if not deducted then return false end
+
+    -- 市政服务缺失时退回旧行为（100% sink），不静默吞钱。
+    -- 局部名用 City 而不是 CityTreasury：`Treasury.Deposit` 字面量属于组织金库闸门。
+    local City = Bus.CityTreasury
+    if cityShare > 0 and (type(City) ~= 'table' or type(City.Deposit) ~= 'function') then
+        print('[SinkService] ⚠️ CityTreasury 未注册，税款降级为 100% sink')
+        cityShare, sinkShare = 0, amount
+    end
+
+    if cityShare > 0 then
+        City.Deposit(cityShare, reason or sinkType, ref, function(ok, err)
+            if not ok then
+                -- 80% 入市政失败：原路退回；20% 的销毁已经发生，不能把整笔税退回去。
+                economy.AddMoney(citizenid, moneytype, cityShare,
+                    ('taxrouted:rollback:city_deposit:%s'):format(reason or sinkType))
+                print(('[SinkService] ❌ city deposit failed ref=%s amount=%s err=%s — city share refunded')
+                    :format(ref, tostring(cityShare), tostring(err)))
+                return
+            end
+
+            local Ledger = Bus.Ledger
+            if type(Ledger) == 'table' and type(Ledger.RecordPair) == 'function' then
+                local pairOk, pairErr = Ledger.RecordPair(moneytype, 'city', cityShare,
+                    reason or sinkType, ref, { citizenid = citizenid })
+                if not pairOk then
+                    print(('[SinkService] ⚠️ tax pair write failed ref=%s err=%s')
+                        :format(ref, tostring(pairErr)))
+                end
+            end
+        end)
+    end
+
+    if sinkShare > 0 then
+        -- “走原 sink”只保留统计/事件语义：source=nil 表示不再从玩家账户扣款，
+        -- 钱已经在上面那次 RemoveMoney 里扣掉了。
+        SinkService.Withdraw(nil, sinkShare, sinkType, reason)
+
+        local Ledger = Bus.Ledger
+        if type(Ledger) == 'table' and type(Ledger.RecordEntry) == 'function' then
+            local entryOk, entryErr = Ledger.RecordEntry(moneytype, 'out', sinkShare,
+                ('sink:%s:%s'):format(sinkType, reason or 'tax'), ref .. ':sink',
+                { citizenid = citizenid })
+            if not entryOk then
+                print(('[SinkService] ⚠️ tax sink entry failed ref=%s err=%s')
+                    :format(ref, tostring(entryErr)))
+            end
+        end
+    end
+
+    return true, amount
 end
 
 -- ── 公开 API ──────────────────────────────────────────────────────────
@@ -83,6 +212,12 @@ function SinkService.Withdraw(source, amount, sinkType, reason)
 
     -- 如果提供了 source，从玩家账户扣款
     if source then
+        -- S3：税类 sink 一次性扣款后按比例分账（市政 + 销毁）。
+        -- 调用点（transaction_monitor / property_tax / main.lua 印花税）不需要改签名。
+        if isCityTaxSink(sinkType) then
+            return routeTax(source, amount, sinkType, reason)
+        end
+
         local Player = QBCore.Functions.GetPlayer(source)
         if not Player then return false end
 

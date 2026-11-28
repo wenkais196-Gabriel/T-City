@@ -2,8 +2,8 @@
   "$comment": "P2-4 静态预算。数字是结构计数（不需要起服），只能往下调；调高必须在 PR 里写 gate-change: 与理由。刷新用 python3 tools/dev/budget_probe.py --update（只允许往下写）。",
   "metrics": {
     "db_call_sites": {
-      "budget": 466,
-      "note": "服务端脚本里 MySQL.* / exports.oxmysql 的调用点总数（趋势指标，跟着业务长）。2026-11-14 +2：conditions.daily_limit 从死字段接上真实现，需要「读一次计数 + 写一次计数」，两处都在 quest_db 里各留一个调用点（quest_daily_limit 自己不碰 SQL）。 2026-11-28 +1：手机与柜台统一转账规则（BankRules）需要把「当日累计额度 / 当日笔数 / 已领取 ref」持久化，新增一处 usage 读写；这是 #435 的语义要求（两渠道共用同一份计数），不是可以省掉的调用。"
+      "budget": 467,
+      "note": "服务端脚本里 MySQL.* / exports.oxmysql 的调用点总数（趋势指标，跟着业务长）。2026-11-14 +2：conditions.daily_limit 从死字段接上真实现，需要「读一次计数 + 写一次计数」，两处都在 quest_db 里各留一个调用点（quest_daily_limit 自己不碰 SQL）。 2026-11-28 +1：手机与柜台统一转账规则（BankRules）需要把「当日累计额度 / 当日笔数 / 已领取 ref」持久化，新增一处 usage 读写；这是 #435 的语义要求（两渠道共用同一份计数），不是可以省掉的调用。 2026-11-28 +1：市政账户（S3 #434）的 Deposit/Spend 需要一处余额守卫更新 + 审计写入，实测落在 1 个调用点；这是「税有去处」的最小实现，没有更省的形状。"
     },
     "fast_polling_loops": {
       "budget": 2,
