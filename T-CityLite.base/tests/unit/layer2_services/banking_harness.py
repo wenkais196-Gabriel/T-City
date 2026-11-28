@@ -29,6 +29,7 @@ BANKING_DIR = RESOURCES / "[qb]" / "qb-banking"
 SERVER_LUA = BANKING_DIR / "server.lua"
 CONFIG_LUA = BANKING_DIR / "config.lua"
 SECURITY_LUA = RESOURCES / "[qb]" / "qb-core" / "server" / "services" / "security_service.lua"
+BANK_RULES_LUA = RESOURCES / "[qb]" / "qb-core" / "server" / "services" / "bank_rules_service.lua"
 
 #: Windows 上裸 ``lua5.4`` 可能被 ShellExecute 当成“.4 文档”弹窗并阻塞；
 #: 优先带扩展名，非 Windows 再退回无扩展名的 lua5.4。
@@ -40,7 +41,7 @@ STUBS = r"""
 -- ══════════════════════════════════════════════════════════════
 local Players, Callbacks, ExportFns, AuditEvents = {}, {}, {}, {}
 local Threads = {}
-DB = { accounts = {}, statements = {}, fail_update = false, fail_insert = false }
+DB = { accounts = {}, statements = {}, ledger = {}, fail_update = false, fail_insert = false }
 
 QBCore = {
     Functions = {
@@ -63,9 +64,21 @@ exports = setmetatable({}, {
     __call = function(_, name, fn) ExportFns[name] = fn end,
     __index = function(_, name)
         if name == 'qb-core' then
-            return { GetCoreObject = function() return QBCore end }
+            -- 真实 BankRules 的导出在 _G.BankRulesExports；这里按方法名转发，
+            -- 与线上 `exports['qb-core']:BankRulesCanTransfer(...)` 同形。
+            return setmetatable({ GetCoreObject = function() return QBCore end }, {
+                __index = function(_, method)
+                    local fns = _G.BankRulesExports
+                    local fn = fns and fns[method]
+                    if type(fn) == 'function' then
+                        return function(_, ...) return fn(...) end
+                    end
+                    return function() return true end
+                end,
+            })
         elseif name == 'core-framework' then
-            return setmetatable({}, { __index = function() return function() return nil end end })
+            -- BankRules 的冷却委派给 owner；现有守卫用例不测冷却，直接放行。
+            return { RateLimitCooldown = function(_, _key, _ms, _now) return true end }
         end
         return function() return true end
     end,
@@ -109,7 +122,7 @@ MySQL = {
             return {}
         end,
     },
-    insert = {
+    insert = setmetatable({
         await = function(sql, params)
             if DB.fail_insert then return nil end
             if sql:find('INTO bank_accounts') then
@@ -124,10 +137,23 @@ MySQL = {
             elseif sql:find('INTO bank_statements') then
                 DB.statements[#DB.statements + 1] = params
                 return #DB.statements
+            elseif sql:find('INTO economy_ledger') then
+                -- BankRules 的兜底两行 INSERT：参数顺序 amount, reason, ref ×2
+                DB.ledger[#DB.ledger + 1] = { amount = params[1], direction = 'out', reason = params[2], ref = params[3] }
+                DB.ledger[#DB.ledger + 1] = { amount = params[4], direction = 'in', reason = params[5], ref = params[6] }
+                return { insertId = #DB.ledger - 1, affectedRows = 2 }
             end
             return 1
         end,
-    },
+    }, {
+        -- 真机 oxmysql 的 MySQL.insert 是可调用 table（lib/MySQL.lua:90）；
+        -- 回调形式必须可用，否则 qb-banking 的异步流水写入只会走 pcall 失败分支。
+        __call = function(self, sql, params, cb)
+            local result = self.await(sql, params)
+            if cb then cb(result, result and nil or 'insert_failed') end
+            return result
+        end,
+    }),
     update = {
         await = function(sql, params)
             if DB.fail_update then return 0 end
@@ -252,6 +278,8 @@ def run_banking(body: str, timeout: int = 60, inject_security: bool = True) -> d
         + SECURITY_LUA.read_text(encoding="utf-8")
         + "\n"
         + security_injection
+        + BANK_RULES_LUA.read_text(encoding="utf-8")
+        + "\n"
         + CONFIG_LUA.read_text(encoding="utf-8")
         + "\n"
         + SERVER_LUA.read_text(encoding="utf-8")

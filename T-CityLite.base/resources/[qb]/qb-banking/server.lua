@@ -1,5 +1,23 @@
 local QBCore = exports['qb-core']:GetCoreObject()
 
+-- ── S4 / #435：规则参数归本资源 config.lua，启动时推给 qb-core 的唯一实现 ──
+-- 手机与柜台共用 BankRules；每天的金额/笔数累计与冷却状态都只在 qb-core 里存一份，
+-- 不存在"手机按手机配置、柜台按柜台配置"的第二套规则。
+local function PushBankRulesConfig()
+    local ok, applied = pcall(function()
+        return exports['qb-core']:BankRulesConfigure({
+            maxPerTransfer = Config.maxPerTransfer,
+            dailyLimit = Config.dailyLimit,
+            useDailyLimit = Config.useDailyLimit,
+            cooldownSeconds = Config.cooldownSeconds,
+            maxPerDay = Config.maxPerDay,
+        })
+    end)
+    if not ok or applied ~= true then
+        print('[qb-banking] BankRules config push failed; qb-core defaults remain')
+    end
+end
+
 -- qb-core 重启后，上面这份快照里的函数引用会全部失效（P1-6，PR #196）：
 -- 本资源没有声明 qb-core 依赖，不会被重启级联带走，所以在 qb-core 起来时重解析一次。
 AddEventHandler('onResourceStart', function(resourceName)
@@ -11,6 +29,7 @@ AddEventHandler('onResourceStart', function(resourceName)
             local ok, core = pcall(function() return exports['qb-core']:GetCoreObject() end)
             if ok and core then
                 QBCore = core
+                PushBankRulesConfig()
                 return
             end
             Wait(500)
@@ -20,19 +39,63 @@ end)
 local Accounts = {}
 local Statements = {}
 
--- 🛡️ Rate Limiter: 防止金融操作被恶意高频调用
-local RateLimiter = {}
-local RATE_LIMIT_MS = 2000 -- 同类型操作最小间隔 2 秒
-
-local function CheckBankRateLimit(source, action)
-    local now = os.time() * 1000 + math.floor((os.clock() % 1) * 1000)
-    if not RateLimiter[source] then RateLimiter[source] = {} end
-    local last = RateLimiter[source][action] or 0
-    if now - last < RATE_LIMIT_MS then
-        return false
+-- ── S4：柜台侧的规则门面（唯一判定在 qb-core BankRules）────────────────
+-- 旧的本地 RateLimiter 表已删除：冷却/限额只允许一份实现（RATE-01），
+-- 手机与柜台现在都调 qb-core 的 BankRulesCanTransfer。
+local function CheckBankRules(src, amount, kind, direction)
+    local called, allowed, errcode = pcall(function()
+        return exports['qb-core']:BankRulesCanTransfer(src, amount, kind, direction)
+    end)
+    if not called then
+        return false, 'rate_limiter_unavailable'
     end
-    RateLimiter[source][action] = now
-    return true
+    if allowed == true then return true end
+    return false, errcode or 'rule_rejected'
+end
+
+local function CommitBankRules(src, amount)
+    pcall(function()
+        exports['qb-core']:BankRulesCommitTransfer(src, amount)
+    end)
+end
+
+local function BankRuleMessage(errcode)
+    if errcode == 'cooldown' then return '操作过于频繁，请稍后再试' end
+    if errcode == 'amount_over_transfer_limit' then return '单笔金额超过银行上限' end
+    if errcode == 'daily_limit_exceeded' then return '今日累计额度已用完' end
+    if errcode == 'daily_count_exceeded' then return '今日交易次数已达上限' end
+    if errcode == 'duplicate_ref' then return '重复的转账请求' end
+    if errcode == 'rate_limiter_unavailable' then return '限流服务暂不可用，请稍后再试' end
+    return Lang:t('error.error')
+end
+
+-- ref 的生成/占位/释放都走 qb-core：柜台与手机生成同一种形状，重放语义也一致。
+local function NewTransferRef(fromCid, toCid, idempotencyKey)
+    local called, ref = pcall(function()
+        return exports['qb-core']:BankRulesNewTransferRef(fromCid, toCid, idempotencyKey)
+    end)
+    if not called or type(ref) ~= 'string' or ref == '' then return nil end
+    return ref
+end
+
+local function ClaimTransferRef(ref)
+    local called, claimed, errcode = pcall(function()
+        return exports['qb-core']:BankRulesClaimTransferRef(ref)
+    end)
+    if not called then return false, 'rate_limiter_unavailable' end
+    return claimed == true, errcode
+end
+
+local function ReleaseTransferRef(ref)
+    pcall(function()
+        exports['qb-core']:BankRulesReleaseTransferRef(ref)
+    end)
+end
+
+local function RecordTransferPair(fromCid, toCid, amount, reason, ref)
+    pcall(function()
+        exports['qb-core']:BankRulesRecordTransfer(fromCid, toCid, amount, reason, ref)
+    end)
 end
 
 -- Functions
@@ -193,6 +256,27 @@ local function CreateGangAccount(accountName, accountBalance)
 end
 exports('CreateGangAccount', CreateGangAccount)
 
+-- 流水写入不阻塞资金回调：bank_statements 只是 UI 历史视图，权威流水在
+-- economy_ledger（S2/S4）。真机 oxmysql 的 MySQL.insert 是可调用 table，
+-- 这里用回调形式写；写失败只记日志，绝不能把已经成功的资金动作改成失败。
+local function InsertBankStatementAsync(sql, params)
+    local inserter = MySQL and MySQL.insert
+    if type(inserter) ~= 'function' and type(inserter) ~= 'table' then
+        print('[qb-banking] bank_statements insert unavailable')
+        return false
+    end
+    local ok, callErr = pcall(inserter, sql, params, function(_, err)
+        if err then
+            print(('[qb-banking] bank_statements insert failed: %s'):format(tostring(err)))
+        end
+    end)
+    if not ok then
+        print(('[qb-banking] bank_statements insert threw: %s'):format(tostring(callErr)))
+        return false
+    end
+    return true
+end
+
 local function CreateBankStatement(playerId, account, amount, reason, statementType, accountType)
     local Player, citizenid = getPlayerAndCitizenId(playerId)
     if not Player or not citizenid then return false end
@@ -215,8 +299,9 @@ local function CreateBankStatement(playerId, account, amount, reason, statementT
         Statements[account][#Statements[account] + 1] = newStatement
     end
 
-    local insertSuccess = MySQL.insert.await('INSERT INTO bank_statements (citizenid, account_name, amount, reason, statement_type) VALUES (?, ?, ?, ?, ?)', { citizenid, account, amount, reason, statementType })
-    if not insertSuccess then return false end
+    InsertBankStatementAsync(
+        'INSERT INTO bank_statements (citizenid, account_name, amount, reason, statement_type) VALUES (?, ?, ?, ?, ?)',
+        { citizenid, account, amount, reason, statementType })
     return true
 end
 exports('CreateBankStatement', CreateBankStatement)
@@ -231,12 +316,9 @@ local function AppendAccountStatement(accountName, amount, reason, statementType
         date = os.time() * 1000,
         statement_type = statementType,
     }
-    local insertOk = pcall(MySQL.insert.await,
+    InsertBankStatementAsync(
         'INSERT INTO bank_statements (account_name, amount, reason, statement_type) VALUES (?, ?, ?, ?)',
         { accountName, amount, reason, statementType })
-    if not insertOk then
-        print(("[qb-banking] statement insert failed: account=%s type=%s"):format(tostring(accountName), tostring(statementType)))
-    end
 end
 
 local function AddMoney(accountName, amount, reason)
@@ -532,8 +614,6 @@ end)
 
 QBCore.Functions.CreateCallback('qb-banking:server:withdraw', function(source, cb, data)
     local src = source
-    -- 🛡️ Rate Limit: 防止高频提现
-    if not CheckBankRateLimit(src, 'withdraw') then return cb({ success = false, message = '操作过于频繁，请稍后再试' }) end
     local Player, citizenid = getPlayerAndCitizenId(src)
     if not Player or not citizenid then return cb({ success = false, message = Lang:t('error.error') }) end
     local accountName = data.accountName
@@ -547,11 +627,14 @@ QBCore.Functions.CreateCallback('qb-banking:server:withdraw', function(source, c
 
     if accountName == 'checking' then
         if Player.PlayerData.money.bank < withdrawAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+        local rulesOk, ruleErr = CheckBankRules(src, withdrawAmount, 'withdraw', 'out')
+        if not rulesOk then return cb({ success = false, message = BankRuleMessage(ruleErr), code = ruleErr }) end
         local moved = transferAtomic(
             { kind = 'player', player = Player, moneyType = 'bank', actorSrc = src },
             { kind = 'player', player = Player, moneyType = 'cash' },
             withdrawAmount, 'bank withdrawal')
         if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+        CommitBankRules(src, withdrawAmount)
         TryCreateBankStatement(src, 'checking', withdrawAmount, reason, 'withdraw', 'player')
         return cb({ success = true, message = Lang:t('success.withdraw') })
     end
@@ -563,6 +646,8 @@ QBCore.Functions.CreateCallback('qb-banking:server:withdraw', function(source, c
         return cb({ success = false, message = 'access_denied' })
     end
     if GetAccountBalance(accountName) < withdrawAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+    local rulesOk, ruleErr = CheckBankRules(src, withdrawAmount, 'withdraw', 'out')
+    if not rulesOk then return cb({ success = false, message = BankRuleMessage(ruleErr), code = ruleErr }) end
 
     -- Enrich Ledger Reason for public/shared account audit tracking
     local charName = Player.PlayerData.charinfo.firstname .. " " .. Player.PlayerData.charinfo.lastname
@@ -573,14 +658,13 @@ QBCore.Functions.CreateCallback('qb-banking:server:withdraw', function(source, c
         { kind = 'player', player = Player, moneyType = 'cash' },
         withdrawAmount, enrichedReason)
     if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+    CommitBankRules(src, withdrawAmount)
     TryCreateBankStatement(src, accountName, withdrawAmount, enrichedReason, 'withdraw', account.account_type)
     cb({ success = true, message = Lang:t('success.withdraw') })
 end)
 
 QBCore.Functions.CreateCallback('qb-banking:server:deposit', function(source, cb, data)
     local src = source
-    -- 🛡️ Rate Limit: 防止高频存款
-    if not CheckBankRateLimit(src, 'deposit') then return cb({ success = false, message = '操作过于频繁，请稍后再试' }) end
     local Player, citizenid = getPlayerAndCitizenId(src)
     if not Player or not citizenid then return cb({ success = false, message = Lang:t('error.error') }) end
     local accountName = data.accountName
@@ -594,6 +678,8 @@ QBCore.Functions.CreateCallback('qb-banking:server:deposit', function(source, cb
 
     if accountName == 'checking' then
         if Player.PlayerData.money.cash < depositAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+        local rulesOk, ruleErr = CheckBankRules(src, depositAmount, 'deposit', 'in')
+        if not rulesOk then return cb({ success = false, message = BankRuleMessage(ruleErr), code = ruleErr }) end
         local moved = transferAtomic(
             { kind = 'player', player = Player, moneyType = 'cash', actorSrc = src },
             { kind = 'player', player = Player, moneyType = 'bank' },
@@ -610,6 +696,8 @@ QBCore.Functions.CreateCallback('qb-banking:server:deposit', function(source, cb
         return cb({ success = false, message = 'access_denied' })
     end
     if Player.PlayerData.money.cash < depositAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+    local rulesOk, ruleErr = CheckBankRules(src, depositAmount, 'deposit', 'in')
+    if not rulesOk then return cb({ success = false, message = BankRuleMessage(ruleErr), code = ruleErr }) end
 
     -- Enrich Ledger Reason for public/shared account audit tracking
     local charName = Player.PlayerData.charinfo.firstname .. " " .. Player.PlayerData.charinfo.lastname
@@ -625,8 +713,6 @@ end)
 
 QBCore.Functions.CreateCallback('qb-banking:server:internalTransfer', function(source, cb, data)
     local src = source
-    -- 🛡️ Rate Limit: 防止高频内部转账
-    if not CheckBankRateLimit(src, 'transfer') then return cb({ success = false, message = '操作过于频繁，请稍后再试' }) end
     local Player, citizenid = getPlayerAndCitizenId(src)
     if not Player or not citizenid then return cb({ success = false, message = Lang:t('error.error') }) end
     local fromAccountName = data.fromAccountName
@@ -645,12 +731,15 @@ QBCore.Functions.CreateCallback('qb-banking:server:internalTransfer', function(s
 
     if fromAccountName == 'checking' then
         if Player.PlayerData.money.bank < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+        local rulesOk, ruleErr = CheckBankRules(src, transferAmount, 'transfer', 'out')
+        if not rulesOk then return cb({ success = false, message = BankRuleMessage(ruleErr), code = ruleErr }) end
         if toAccountName == 'checking' then
             local moved = transferAtomic(
                 { kind = 'player', player = Player, moneyType = 'bank', actorSrc = src },
                 { kind = 'player', player = Player, moneyType = 'bank' },
                 transferAmount, reason)
             if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+            CommitBankRules(src, transferAmount)
         else
             local toAccount = Accounts[toAccountName]
             if not toAccount then return cb({ success = false, message = Lang:t('error.account') }) end
@@ -664,6 +753,7 @@ QBCore.Functions.CreateCallback('qb-banking:server:internalTransfer', function(s
                 { kind = 'account', account = toAccountName },
                 transferAmount, enrichedReasonDeposit)
             if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+            CommitBankRules(src, transferAmount)
         end
         TryCreateBankStatement(src, 'checking', transferAmount, reason, 'withdraw', 'player')
         return cb({ success = true, message = Lang:t('success.transfer') })
@@ -678,11 +768,14 @@ QBCore.Functions.CreateCallback('qb-banking:server:internalTransfer', function(s
 
     if toAccountName == 'checking' then
         if GetAccountBalance(fromAccountName) < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+        local rulesOk, ruleErr = CheckBankRules(src, transferAmount, 'transfer', 'out')
+        if not rulesOk then return cb({ success = false, message = BankRuleMessage(ruleErr), code = ruleErr }) end
         local moved = transferAtomic(
             { kind = 'account', account = fromAccountName, actorSrc = src },
             { kind = 'player', player = Player, moneyType = 'bank' },
             transferAmount, enrichedReasonFrom)
         if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+        CommitBankRules(src, transferAmount)
         TryCreateBankStatement(src, 'checking', transferAmount, enrichedReasonTo, 'deposit', 'player')
         return cb({ success = true, message = Lang:t('success.transfer') })
     end
@@ -694,6 +787,8 @@ QBCore.Functions.CreateCallback('qb-banking:server:internalTransfer', function(s
         return cb({ success = false, message = 'access_denied' })
     end
     if GetAccountBalance(fromAccountName) < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+    local rulesOk, ruleErr = CheckBankRules(src, transferAmount, 'transfer', 'out')
+    if not rulesOk then return cb({ success = false, message = BankRuleMessage(ruleErr), code = ruleErr }) end
 
     local enrichedReasonCross = string.format("[对公划拨] %s (%s) -> %s: %s", charName, citizenid, toAccountName, reason)
     local moved = transferAtomic(
@@ -701,13 +796,12 @@ QBCore.Functions.CreateCallback('qb-banking:server:internalTransfer', function(s
         { kind = 'account', account = toAccountName },
         transferAmount, enrichedReasonCross)
     if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+    CommitBankRules(src, transferAmount)
     cb({ success = true, message = Lang:t('success.transfer') })
 end)
 
 QBCore.Functions.CreateCallback('qb-banking:server:externalTransfer', function(source, cb, data)
     local src = source
-    -- 🛡️ Rate Limit: 防止高频外部汇款
-    if not CheckBankRateLimit(src, 'transfer') then return cb({ success = false, message = '操作过于频繁，请稍后再试' }) end
     local Player, citizenid = getPlayerAndCitizenId(src)
     if not Player or not citizenid then return cb({ success = false, message = Lang:t('error.error') }) end
     local toAccountName = data.toAccountNumber
@@ -725,11 +819,32 @@ QBCore.Functions.CreateCallback('qb-banking:server:externalTransfer', function(s
 
     if fromAccountName == 'checking' then
         if Player.PlayerData.money.bank < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+
+        -- 幂等：ref 先占位再动钱；同 ref 重放直接 duplicate_ref，余额只动一次。
+        local transferRef = NewTransferRef(citizenid, toPlayer.PlayerData.citizenid, data.ref)
+        if not transferRef then return cb({ success = false, message = '汇款服务暂不可用，请稍后再试' }) end
+        local claimed, claimErr = ClaimTransferRef(transferRef)
+        if not claimed then
+            return cb({ success = false, message = BankRuleMessage(claimErr), code = claimErr })
+        end
+
+        local rulesOk, ruleErr = CheckBankRules(src, transferAmount, 'transfer', 'out')
+        if not rulesOk then
+            ReleaseTransferRef(transferRef)
+            return cb({ success = false, message = BankRuleMessage(ruleErr), code = ruleErr })
+        end
+
         local moved = transferAtomic(
             { kind = 'player', player = Player, moneyType = 'bank', actorSrc = src },
             { kind = 'player', player = toPlayer, moneyType = 'bank' },
             transferAmount, reason)
-        if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+        if not moved then
+            ReleaseTransferRef(transferRef)
+            return cb({ success = false, message = Lang:t('error.error') })
+        end
+
+        CommitBankRules(src, transferAmount)
+        RecordTransferPair(citizenid, toPlayer.PlayerData.citizenid, transferAmount, reason, transferRef)
         TryCreateBankStatement(src, 'checking', transferAmount, reason, 'withdraw', 'player')
         TryCreateBankStatement(toPlayer.PlayerData.source, 'checking', transferAmount, reason, 'deposit', 'player')
         return cb({ success = true, message = Lang:t('success.transfer') })
@@ -742,6 +857,8 @@ QBCore.Functions.CreateCallback('qb-banking:server:externalTransfer', function(s
         return cb({ success = false, message = 'access_denied' })
     end
     if GetAccountBalance(fromAccountName) < transferAmount then return cb({ success = false, message = Lang:t('error.money') }) end
+    local rulesOk, ruleErr = CheckBankRules(src, transferAmount, 'transfer', 'out')
+    if not rulesOk then return cb({ success = false, message = BankRuleMessage(ruleErr), code = ruleErr }) end
 
     -- Enrich Ledger Reason for public/shared account wire transfer
     local charName = Player.PlayerData.charinfo.firstname .. " " .. Player.PlayerData.charinfo.lastname
@@ -754,6 +871,7 @@ QBCore.Functions.CreateCallback('qb-banking:server:externalTransfer', function(s
         { kind = 'player', player = toPlayer, moneyType = 'bank' },
         transferAmount, enrichedReasonFrom)
     if not moved then return cb({ success = false, message = Lang:t('error.error') }) end
+    CommitBankRules(src, transferAmount)
     TryCreateBankStatement(toPlayer.PlayerData.source, 'checking', transferAmount, enrichedReasonTo, 'deposit', 'player')
     cb({ success = true, message = Lang:t('success.transfer') })
 end)
@@ -947,6 +1065,11 @@ QBCore.Functions.CreateUseableItem('bank_card', function(source, item)
 end)
 
 -- Threads
+
+-- qb-banking 的 config.lua 是规则参数的唯一来源；启动时推给 qb-core。
+CreateThread(function()
+    PushBankRulesConfig()
+end)
 
 CreateThread(function()
     local accounts = MySQL.query.await('SELECT * FROM bank_accounts')

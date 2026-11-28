@@ -34,6 +34,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   用后台进程直接拉 FXServer 会在调用方清理时收到 SIGTERM（实测 `exit -15`，玩家客户端随即卡死）。
 
 ### Added
+- **手机银行与线下柜台统一转账规则（经济 S4，#435）**：新增 qb-core
+  `T-CityLite.base/resources/[qb]/qb-core/server/services/bank_rules_service.lua`（`BankRules.CanTransfer` 是唯一判定）——
+  单笔上限（`maxPerTransfer`）、每日累计（`dailyLimit`，配置现在有真实读者）、
+  每日笔数（`maxPerDay`）、2 秒冷却（`cooldownSeconds`，委派 core-framework
+  的 RateLimit owner）全部由同一函数执行；`T-CityLite.base/resources/[qb]/qb-banking/config.lua` 仍是参数唯一来源，
+  启动时调用 `BankRulesConfigure` 推送。手机侧删除硬编码的 $100,000，改调同一导出。
+  转账 ref 由服务端生成（客户端重试可带幂等键），**先占位再动钱**：同 ref 重放返回
+  `duplicate_ref`，余额只动一次。在线 / 离线收款都写 `economy_ledger` 的
+  `bank:out` + `bank:in` 成对两行（`source_resource=qb-core`，两侧同形状）；
+  离线按手机号查询改走 v2.1 已存在的 `players.phone_number` 虚拟列 +
+  `idx_players_phone`，不再 JSON 全表扫。`bank_statements` 退出交易回调的 `await`，
+  改为回调异步写、保留为 UI 历史视图（权威流水是 `economy_ledger`）。
+  **已知 S2 缺陷（未在本片修）**：`ledger_service.dbFn` 只认
+  `type(fn) == 'function'`，而真机 oxmysql 的 `MySQL.insert/query/update` 是
+  可调用 table（`lib/MySQL.lua:90`），`Ledger.RecordPair` 在真机会同步返回
+  `db_unavailable`。本片白名单不含 `ledger_service.lua`，因此在 BankRules 内用
+  同形状两行 INSERT 兜底；测试同时覆盖 table / function 两种后端形状，S2 修好后
+  自动回到 RecordPair 主路径。同一缺陷也意味着：S2 修好 dbFn 后，
+  `OnMoneyChange` 采集会为本片的转账再写两条 per-player 行；成对行与事件行的
+  去重留给 S2/S6（S2 已定义 `ref:` reason 约定），本片不改 `ledger_service.lua`。
+  无手续费（本服没有费率配置，不新增经济变更）。
 - **统一资金流水 `economy_ledger`（经济 S2，#433）**：新增 `v4.7_economy_ledger.sql`
   （cash / bank / org / city / crypto 五层，`UNIQUE uniq_ref` 幂等键，`pair_id` 成对，
   `(citizenid, id DESC)` 与 `(layer, ts)` 索引，迁移可重复执行）。采集层
