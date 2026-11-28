@@ -34,6 +34,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   用后台进程直接拉 FXServer 会在调用方清理时收到 SIGTERM（实测 `exit -15`，玩家客户端随即卡死）。
 
 ### Added
+- **经济测试与静态闸门（经济 S6 / #437）**：`custom-testing` 的 07 套件不再断言字面量
+  `true`。1.1 改为用 `pcall` 真实检查 `core_economy:TriggerReward` 与
+  `qb-core:EconomyAddMoneyOffline` 两个当前统一出口（旧的 `custom-economy:AddScaledMoney`
+  随 custom-economy 的旧服务端脚本一起删除，字面量断言永远不会发现它不存在）；
+  1.2 反向守卫旧出口
+  不会复活。离线注入读数：删掉两个 export → 1.1 红（2 FAIL）；加回 `AddScaledMoney` →
+  1.2 红（1 FAIL）；正常仓库 16 PASS。静态侧扩展 `test_money_write_path.py`，把
+  qb-banking / custom-phone / custom-industry 的 **23 个真实资金写点**纳入清单：
+  qb-banking 3 条建户 INSERT + 2 条 `account_balance` UPDATE，手机 5 处
+  `Player.Functions.*Money` + 1 处 `EconomyAddMoneyOffline`，产业 2 条
+  `org_treasury.balance` UPDATE + 2 条 INSERT + 1 条结算清零。新增判据「余额增量写
+  必须在同一函数内、写之前调用 `ValidateAmount` / `validAmount`」：注入裸写样例红、
+  合规样例绿。唯一例外 `treasury.lua:compensate()` 登记在案（只回滚已经校验过的
+  delta），到期 2027-03-31。
 - **手机银行与线下柜台统一转账规则（经济 S4，#435）**：新增 qb-core
   `T-CityLite.base/resources/[qb]/qb-core/server/services/bank_rules_service.lua`（`BankRules.CanTransfer` 是唯一判定）——
   单笔上限（`maxPerTransfer`）、每日累计（`dailyLimit`，配置现在有真实读者）、

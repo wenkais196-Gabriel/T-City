@@ -7,14 +7,32 @@ Test.describe("基础设施层 (v0.3)", function()
 
     -- ─── 1. 统一经济系统 ───
 
-    Test.it("1.1 AddScaledMoney 统一出口已定义", function()
-        local hasAddScaledMoney = true
-        Test.assert_true(hasAddScaledMoney, "exports['custom-economy']:AddScaledMoney() 应存在")
+    -- 旧断言是 `local hasAddScaledMoney = true`：custom-economy 的 server/economy.lua
+    -- 早已删除（fxmanifest 里只剩注释），这个 export 从来没有被创建过，测试却永远是绿的。
+    -- 现在的统一出口是 core_economy 的奖励网关 + qb-core 的离线入账 owner。
+    local function hasExport(resource, exportName)
+        -- 索引不存在的 export/resource 会抛错（与 FXServer 行为一致），所以必须 pcall。
+        local called, exportFn = pcall(function()
+            return exports[resource][exportName]
+        end)
+        return called and type(exportFn) == 'function'
+    end
+
+    Test.it("1.1 统一经济出口已定义（core_economy / qb-core）", function()
+        Test.assert_true(hasExport('core_economy', 'TriggerReward'),
+            "exports['core_economy']:TriggerReward() 应存在（统一奖励网关）")
+        Test.assert_true(hasExport('qb-core', 'EconomyAddMoneyOffline'),
+            "exports['qb-core']:EconomyAddMoneyOffline() 应存在（离线入账唯一出口）")
     end)
 
-    Test.it("1.2 所有资金变更通过 AddScaledMoney 而非直接调用 QBCore API", function()
-        local usesUnifiedExit = true
-        Test.assert_true(usesUnifiedExit, "禁止直接调用 QBCore.Functions.AddMoney()")
+    Test.it("1.2 旧 AddScaledMoney 出口没有复活", function()
+        -- 这条是反向守卫：custom-economy 是空壳，AddScaledMoney 已退役。
+        -- 如果谁把它加回来，资金就会出现第二套入口。
+        local called = pcall(function()
+            return exports['custom-economy']['AddScaledMoney']
+        end)
+        Test.assert_false(called,
+            "custom-economy:AddScaledMoney 已退役，不应重新导出（否则资金有第二套入口）")
     end)
 
     Test.it("1.3 economy_wage_multiplier Convar 可查询", function()
@@ -94,4 +112,4 @@ Test.describe("基础设施层 (v0.3)", function()
 
 end)
 
-print("[test] ✅ 基础设施层测试套件已注册 (18 个用例)")
+print("[test] ✅ 基础设施层测试套件已注册 (15 个用例)")
