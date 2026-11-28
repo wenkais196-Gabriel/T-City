@@ -16,7 +16,8 @@
 | [Agent 控制平面升级计划](agent-control-plane-upgrade.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-11-17 |
 | [🧪 T-City Lite 自动化测试方案](automated-testing-plan.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-11-17 |
 | [计划：经济系统摸底收口与统一账本（Hermes × CC）](economy/01-plan.md) | active | 单片 | 0 | 0 | 整体 未开始 | 2026-11-28 |
-| [计划：经济系统统一账本 —— 施工分片（S1–S6）](economy/02-build-plan.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-11-28 |
+| [计划：经济系统统一账本 —— 施工分片（S1–S6）](economy/02-build-plan.md) | active | 单片 | 1 | 0 | - | 2026-11-28 |
+| [记录：经济系统统一账本 S1–S6 交付与验收](economy/03-delivery.md) | active | 单片 | 1 | 0 | - | 2026-11-28 |
 | [计划：S5 产业 UI（快照 + Boss 菜单 + 手机只读 App）](industry-ops/05-plan.md) | active | 6 | 6 | 0 | - | 2026-11-26 |
 | [计划：S6 周期状态机 + S7 结算转生（同一片）](industry-ops/06-plan.md) | active | 9 | 9 | 0 | - | 2026-11-26 |
 | [计划：W0 — 产业数值卡与真实周期长度（#387）](industry-ops/07-plan.md) | active | 单片 | 1 | 0 | - | 2026-11-27 |
