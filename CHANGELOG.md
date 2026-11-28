@@ -34,6 +34,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   用后台进程直接拉 FXServer 会在调用方清理时收到 SIGTERM（实测 `exit -15`，玩家客户端随即卡死）。
 
 ### Added
+- **组织金库两套存储收敛（经济 S5 / #436）**：新增
+  `T-CityLite.base/migrations/v4.9_org_treasury_converge.sql` —— 把产业组织
+  （`Config.Industry.OrgWhitelist`：`miner`→`mining_co`、`cartel`→`cartel`）的旧
+  `bank_accounts` 余额**累加**并入 `org_treasury`、旧账户清零，并在同一事务里写
+  `industry_audit`（`treasury.converge`）、`org_ledger`（`reason='converge'`）与
+  `economy_ledger`（`layer='org'`）。`ref = converge:<org_id>:<account>:v4.9` +
+  `NOT EXISTS` 让连跑两次的第二遍是 no-op；0 余额的重叠账户也留一条 `delta=0` 证据。
+  `Treasury.Deposit/Withdraw/ApplySettlement` 在 `org_ledger` 落库后追加一条
+  `economy_ledger` 的 org 层流水（INSERT IGNORE + 唯一 ref；跨资源看不到 qb-core 的
+  `_G.Bus`，按 S2 的「org/city 由 S3/S5 直接写入」约定走本资源的 `Db` 适配器。
+  ref 命名空间 `org:<orgId>:<ref>`，因为 `economy_ledger.ref` 全局唯一而
+  `org_ledger.ref` 只在组织内唯一），镜像失败只留痕、不回滚资金。
+  归属文档：`docs/server-design/13-org-money-ownership.md`（产业组织 = `org_treasury`；
+  服务机构 = `bank_accounts` 的 `job` 账户；一个经济实体只有一处余额；五项规则对照）。
+  验收读数：活库迁移前 `bank job/gang 2000 + org_treasury 410000 = 412000`，连跑两次后
+  仍为 `412000`（第二遍 12 条语句全部 0 行）；`miner` 账户 0，`mining_co` 未变
+  （活库重叠余额本来就是 0，所以 converge `delta=0`）；`org_ledger` / `economy_ledger` /
+  `industry_audit` 各 1 条 converge。种子库（`miner=500`、`cartel=300`、
+  `mining_co=210000`、`cartel=200000`）迁移前后总额都是 `412800`，两笔合计 800 并入
+  金库；反向注入把累加改成覆盖 → 守恒用例红（`412800 → 2800`）。
 - **经济测试与静态闸门（经济 S6 / #437）**：`custom-testing` 的 07 套件不再断言字面量
   `true`。1.1 改为用 `pcall` 真实检查 `core_economy:TriggerReward` 与
   `qb-core:EconomyAddMoneyOffline` 两个当前统一出口（旧的 `custom-economy:AddScaledMoney`
