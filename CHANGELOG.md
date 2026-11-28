@@ -35,10 +35,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **手机银行与线下柜台统一转账规则（经济 S4，#435）**：新增 qb-core
-  `server/services/bank_rules_service.lua`（`BankRules.CanTransfer` 是唯一判定）——
+  `T-CityLite.base/resources/[qb]/qb-core/server/services/bank_rules_service.lua`（`BankRules.CanTransfer` 是唯一判定）——
   单笔上限（`maxPerTransfer`）、每日累计（`dailyLimit`，配置现在有真实读者）、
   每日笔数（`maxPerDay`）、2 秒冷却（`cooldownSeconds`，委派 core-framework
-  的 RateLimit owner）全部由同一函数执行；`qb-banking/config.lua` 仍是参数唯一来源，
+  的 RateLimit owner）全部由同一函数执行；`T-CityLite.base/resources/[qb]/qb-banking/config.lua` 仍是参数唯一来源，
   启动时调用 `BankRulesConfigure` 推送。手机侧删除硬编码的 $100,000，改调同一导出。
   转账 ref 由服务端生成（客户端重试可带幂等键），**先占位再动钱**：同 ref 重放返回
   `duplicate_ref`，余额只动一次。在线 / 离线收款都写 `economy_ledger` 的
