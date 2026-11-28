@@ -107,6 +107,22 @@ def test_phone_and_counter_write_the_same_pair_shape_on_live_mysql():
         assert phone[key] == counter[key], (phone, counter)
 
 
+def test_transfer_pair_rows_carry_both_citizenids():
+    """成对两行必须各带归属：out 行=付款人、in 行=收款人（PR #457）。
+
+    两行都写 NULL 时，玩家用 `Recent(citizenid)` 查自己的流水**看不到自己的转账** ——
+    真机 2026-11-28 复现过（`economy_ledger` 里两条 `citizenid` 均为 NULL）。
+    """
+    source = BASE.joinpath(
+        "resources/[qb]/qb-core/server/services/bank_rules_service.lua"
+    ).read_text(encoding="utf-8", errors="ignore")
+    assert "('bank', ?, NULL, ?, 'out'" in source, "out 行必须绑定付款人 citizenid"
+    assert "('bank', ?, NULL, ?, 'in'" in source, "in 行必须绑定收款人 citizenid"
+    assert "('bank', NULL, NULL" not in source, "不允许再出现 citizenid=NULL 的成对行"
+    assert "local fromCid = truncateUtf8(fromCitizenId, 11)" in source
+    assert "local toCid = truncateUtf8(toCitizenId, 11)" in source
+
+
 def test_record_pair_main_path_has_the_same_shape_as_the_fallback():
     """S2 单测形状（function）→ RecordPair 主路径；形状必须与兜底一致。"""
     phone = _run(PHONE_TRANSFER_BODY, target="phone", mysql_shape="function")
