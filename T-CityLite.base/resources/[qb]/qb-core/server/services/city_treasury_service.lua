@@ -35,15 +35,27 @@ local MAX_REASON_LEN = 96
 -- 与 LedgerService 同一形状：MySQL 不存在时返回结构化错误，不把 nil 调用抛给调用方。
 -- 走 `MySQL[method]` 而不是逐处 `MySQL.xxx`，也让“DB 是否可用”只有一种判法。
 
+--- oxmysql 的 `MySQL.insert/query/update` 是**可调用 table**（lib/MySQL.lua:90 用
+--- setmetatable 包了 method/await，入口是 mt.__call），不是 function。
+--- 只判 `type(fn) == 'function'` 会让真机上的市政入账一律 db_unavailable（#455，与 #444 同型）。
+local function isCallable(fn)
+    if type(fn) == 'function' then return true end
+    if type(fn) == 'table' then
+        local mt = getmetatable(fn)
+        return mt ~= nil and type(mt.__call) == 'function'
+    end
+    return false
+end
+
 local function dbFn(method)
     if type(MySQL) ~= 'table' then return nil end
     local fn = MySQL[method]
-    if type(fn) ~= 'function' then return nil end
+    if not isCallable(fn) then return nil end
     return fn
 end
 
 local function safeCall(fn, ...)
-    if type(fn) ~= 'function' then return end
+    if not isCallable(fn) then return end
     pcall(fn, ...)
 end
 
