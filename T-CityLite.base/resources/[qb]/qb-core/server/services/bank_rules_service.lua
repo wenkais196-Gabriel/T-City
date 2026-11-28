@@ -341,7 +341,7 @@ local function writePairDirect(amount, reason, ref, cb)
     local inRef = ref .. ':in'
     local reasonText = truncateUtf8(reason or 'bank transfer', 96) or 'bank transfer'
     -- 两侧各自归属：out 行属于付款人、in 行属于收款人。
-    -- 之前两行都写 NULL，导致玩家用 Recent(citizenid) 查自己的流水时**看不到自己的转账**（#457）。
+    -- 之前两行都写 NULL，导致玩家用 Recent(citizenid) 查自己的流水时**看不到自己的转账**（PR #457）。
     local fromCid = truncateUtf8(fromCitizenId, 11)
     local toCid = truncateUtf8(toCitizenId, 11)
     local sql = [[

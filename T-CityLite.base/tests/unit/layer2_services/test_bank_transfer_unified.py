@@ -108,7 +108,7 @@ def test_phone_and_counter_write_the_same_pair_shape_on_live_mysql():
 
 
 def test_transfer_pair_rows_carry_both_citizenids():
-    """成对两行必须各带归属：out 行=付款人、in 行=收款人（#457）。
+    """成对两行必须各带归属：out 行=付款人、in 行=收款人（PR #457）。
 
     两行都写 NULL 时，玩家用 `Recent(citizenid)` 查自己的流水**看不到自己的转账** ——
     真机 2026-11-28 复现过（`economy_ledger` 里两条 `citizenid` 均为 NULL）。
