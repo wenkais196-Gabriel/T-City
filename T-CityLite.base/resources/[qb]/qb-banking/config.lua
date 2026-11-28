@@ -1,3 +1,7 @@
+-- 注意：账户资金回调的权限与原子性不在本文件配置——
+-- 服务端判定见 server.lua 的 CanUseAccount / transferAtomic（job·gang 必须 Boss，
+-- shared 必须 owner 或 users 成员）；这里的 maxAccounts / dailyLimit 只是业务参数，
+-- 不是权限边界（NUI 隐藏按钮不等于授权）。
 Config = {
     useTarget = GetConvar('UseTarget', 'false') == 'true',
     atmModels = { 'prop_atm_01', 'prop_atm_02', 'prop_atm_03', 'prop_fleeca_atm' },
