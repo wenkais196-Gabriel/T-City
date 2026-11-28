@@ -1281,6 +1281,26 @@ INSERT IGNORE INTO `industry_state`
   (`id`, `cycle_no`, `phase`, `phase_started_at`, `phase_ends_at`)
 VALUES (1, 0, 'uninitialized', '1970-01-02 00:00:00', '1970-01-02 00:00:00');
 
+-- v4.7_economy_ledger.sql — S2 统一资金流水（#433）
+CREATE TABLE IF NOT EXISTS `economy_ledger` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `ts` datetime(3) NOT NULL DEFAULT current_timestamp(3),
+  `layer` enum('cash','bank','org','city','crypto') NOT NULL,
+  `citizenid` varchar(11) DEFAULT NULL,
+  `org_id` varchar(64) DEFAULT NULL,
+  `amount` bigint(20) NOT NULL,
+  `direction` enum('in','out') NOT NULL,
+  `balance_after` bigint(20) DEFAULT NULL,
+  `reason` varchar(96) NOT NULL,
+  `source_resource` varchar(48) DEFAULT NULL,
+  `ref` varchar(96) DEFAULT NULL,
+  `pair_id` bigint(20) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uniq_ref` (`ref`),
+  KEY `idx_citizen` (`citizenid`,`id` DESC),
+  KEY `idx_layer_ts` (`layer`,`ts`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

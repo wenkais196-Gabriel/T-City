@@ -321,7 +321,7 @@ function EconomyService.AddMoneyOffline(citizenid, moneytype, amount, reason, cb
                 print(('[EconomyService] ❌ AddMoneyOffline 未命中行: %s %s %s'):format(citizenid, moneytype, reason or '-'))
                 return cb(false)
             end
-            TriggerEvent('QBCore:Server:OnMoneyChange', -1, moneytype, amount, 'add', reason or 'offline')
+            TriggerEvent('QBCore:Server:OnMoneyChange', -1, moneytype, amount, 'add', reason or 'offline', citizenid)
             -- 不能复用 fireAuditLog：它要 GetPlayerName(source) 和数值型 newBalance，
             -- 离线玩家两者都没有（source=-1 → nil → %s/%d 直接抛错）。这里单独写一行审计。
             TriggerEvent('qb-log:server:CreateLog', 'playermoney', 'AddMoneyOffline', 'lightgreen',

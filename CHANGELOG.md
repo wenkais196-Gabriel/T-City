@@ -34,6 +34,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   用后台进程直接拉 FXServer 会在调用方清理时收到 SIGTERM（实测 `exit -15`，玩家客户端随即卡死）。
 
 ### Added
+- **统一资金流水 `economy_ledger`（经济 S2，#433）**：新增 `v4.7_economy_ledger.sql`
+  （cash / bank / org / city / crypto 五层，`UNIQUE uniq_ref` 幂等键，`pair_id` 成对，
+  `(citizenid, id DESC)` 与 `(layer, ts)` 索引，迁移可重复执行）。采集层
+  `ledger_service.lua`（qb-core）**零侵入**订阅 `QBCore:Server:OnMoneyChange`：
+  事件回调里只做归一 + 入队（连 SQL 都不拼），满 50 条由 0ms 定时器接力、不足的尾巴由
+  2 秒线程兜底批量写（失败进重试队列 + 指数退避，队列满丢弃并计数），不改任何
+  `AddMoney`/`RemoveMoney` 调用点。新增
+  `Ledger.RecordPair`（一笔业务两行，`pair_id` 回填）与 `Ledger.Recent`（默认 20、上限 100）
+  供 S4/S5 使用；离线入账事件补带 citizenid（`src = -1` 时不再只能记 NULL）。
+  本仓自带 oxmysql 后端没有 `transaction` 导出，成对写入用**单条 multi-row INSERT**
+  保证两行同生共死，随后一条 UPDATE 回填 `pair_id`。
 - **产业提现进手机：规则抽成单一实现 + 跨资源导出（`custom-industry` + 手机）**：
   `/orgfundwithdraw` 的 Boss 校验 / 自然周额度（`org_ledger` 派生）/ 20% 销毁税 /
   同组织在途串行化 / 发放失败全额退款 / `treasury.withdraw` 审计全部收进
