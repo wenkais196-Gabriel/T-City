@@ -4,7 +4,7 @@ type: meta
 status: active
 system: meta
 owner: hermes
-updated: 2026-11-27
+updated: 2026-11-28
 review_by: 2027-04-30
 ---
 
@@ -55,6 +55,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `OnMoneyChange` 采集会为本片的转账再写两条 per-player 行；成对行与事件行的
   去重留给 S2/S6（S2 已定义 `ref:` reason 约定），本片不改 `ledger_service.lua`。
   无手续费（本服没有费率配置，不新增经济变更）。
+- **市政账户 + 税改道 + 宏观快照（经济 S3，#434）**：新增 `v4.8_city_treasury.sql`
+  （`bank_accounts.account_type` 增加 `city`；幂等插入 `city_treasury` 账户；
+  `city_treasury_audit` 以 `ref` 唯一键做变更流水与重放保护；
+  `economy_snapshots.week_start` 补唯一键，供每周快照 upsert）。
+  **市政账户复用 `bank_accounts` 而不是新建表**：qb-banking 启动时全量载入
+  `Accounts`，`GetAccount` / 余额增减出口可直接用；玩家 UI 的 `CanUseAccount`
+  对 `city` 类型 fail closed，市政账户不会出现在玩家自己的列表里。
+  `SinkService` 的税类 sink（`transaction_tax` / `housing_tax`）改为**一次扣款后分账**：
+  `QBConfig.Economy.taxCityRatio`（默认 `0.80`）进市政，余数走原 sink 销毁；
+  `LedgerService` 对 `taxrouted:` 前缀不再重复采集玩家侧毛额，改由 SinkService
+  写 `bank→city` 成对行 + `reason='sink:...'` 的销毁单行。
+  新增 `economy_snapshot_service.lua`：每 10 分钟从 `economy_ledger` 聚合本周
+  流入/流出/销毁，补 `vehicle_count` / `house_count` / `global_multiplier`，
+  同周 upsert 一行。新增 `/cityfund spend <amount> <reason>`（source=0 或 admin）：
+  余额守卫 + `city_treasury_audit` + `economy_ledger` 的 `city:out` 行 + qb-log 审计。
+  验收读数：$1,000 交易税 → 市政 +800 / sink 200 / ledger 3 行（pair 2 + sink 1）；
+  `taxCityRatio=1.0` → 市政 +1,000 / sink 0 / ledger 2 行；快照两跑仍 1 行；
+  非管理员 `/cityfund spend` 被拒，管理员扣款并落审计与 ledger；
+  迁移在干净 MariaDB 上连跑两次退出码均为 0。
 - **统一资金流水 `economy_ledger`（经济 S2，#433）**：新增 `v4.7_economy_ledger.sql`
   （cash / bank / org / city / crypto 五层，`UNIQUE uniq_ref` 幂等键，`pair_id` 成对，
   `(citizenid, id DESC)` 与 `(layer, ts)` 索引，迁移可重复执行）。采集层
