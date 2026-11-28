@@ -129,14 +129,15 @@ QBCore.Functions.CreateCallback('phone:server:bankTransfer', function(source, cb
             return cb({ success = false, code = ruleErr, message = ruleMessage(ruleErr) })
         end
 
-        local debitReason = ('Transfer to %s'):format(toPhoneNumber)
+        -- `pair:` 前缀告诉 ledger 采集层：这笔已由 recordTransferPair 显式成对记账，不要再记一遍（#448）。
+        local debitReason = ('pair:Transfer to %s'):format(toPhoneNumber)
         if reason and reason ~= '' then debitReason = debitReason .. ': ' .. reason end
         if not Player.Functions.RemoveMoney('bank', amount, debitReason) then
             releaseTransferRef(ref)
             return cb({ success = false, code = 'debit_failed', message = 'Deduction failed' })
         end
 
-        local creditReason = ('Transfer from %s'):format(Player.PlayerData.charinfo.phone)
+        local creditReason = ('pair:Transfer from %s'):format(Player.PlayerData.charinfo.phone)
         if reason and reason ~= '' then creditReason = creditReason .. ': ' .. reason end
         if not targetPlayer.Functions.AddMoney('bank', amount, creditReason) then
             Player.Functions.AddMoney('bank', amount, 'rollback: phone transfer credit failed')
@@ -204,14 +205,15 @@ QBCore.Functions.CreateCallback('phone:server:bankTransfer', function(source, cb
             return cb({ success = false, code = ruleErr, message = ruleMessage(ruleErr) })
         end
 
-        local debitReason = ('Transfer to %s'):format(toPhoneNumber)
+        -- `pair:` 前缀告诉 ledger 采集层：这笔已由 recordTransferPair 显式成对记账，不要再记一遍（#448）。
+        local debitReason = ('pair:Transfer to %s'):format(toPhoneNumber)
         if reason and reason ~= '' then debitReason = debitReason .. ': ' .. reason end
         if not Player.Functions.RemoveMoney('bank', amount, debitReason) then
             releaseTransferRef(ref)
             return cb({ success = false, code = 'debit_failed', message = 'Deduction failed' })
         end
 
-        local creditReason = ('Transfer from %s'):format(Player.PlayerData.charinfo.phone)
+        local creditReason = ('pair:Transfer from %s'):format(Player.PlayerData.charinfo.phone)
         if reason and reason ~= '' then creditReason = creditReason .. ': ' .. reason end
         -- 离线收款人不在内存里，只能改 DB —— 但这条 SQL 只允许 owner 写。
         exports['qb-core']:EconomyAddMoneyOffline(foundCitizen, 'bank', amount,

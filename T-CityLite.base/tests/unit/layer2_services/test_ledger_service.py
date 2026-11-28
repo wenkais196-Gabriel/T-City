@@ -407,6 +407,41 @@ def test_add_and_remove_are_normalized_to_in_and_out():
     assert out["b_amount"] == "40"
 
 
+def test_pair_prefixed_events_are_not_collected_twice():
+    """转账已由调用方显式写 pair（两行 + pair_id），采集层不能再记一遍（#448）。
+
+    不跳过的话一笔转账会变成 4 行：玩家流水重复、经济快照的流入流出翻倍。
+    """
+    out = run_lua(
+        """
+        -- 付款方扣款、收款方入账，都带 pair: 前缀
+        __emit('QBCore:Server:OnMoneyChange', 1, 'bank', 500, 'remove', 'pair:Transfer to 111')
+        __emit('QBCore:Server:OnMoneyChange', 2, 'bank', 500, 'add', 'pair:Transfer from 222')
+        for _ = 1, 3 do Ledger.Flush() end
+        __db_drain()
+        __say('rows=' .. #__db.rows)
+        __say('skipped_pair=' .. tostring(Ledger.Stats().skipped_pair))
+
+        -- 对照：不带前缀的同额事件必须被采集
+        __emit('QBCore:Server:OnMoneyChange', 1, 'bank', 500, 'remove', 'Transfer to 111')
+        for _ = 1, 3 do Ledger.Flush() end
+        __db_drain()
+        __say('rows_after_plain=' .. #__db.rows)
+        """
+    )
+    assert out["rows"] == "0", out
+    assert out["skipped_pair"] == "2", out
+    assert out["rows_after_plain"] == "1", out
+
+
+def test_phone_transfer_reasons_carry_the_pair_prefix():
+    """手机转账的两条 reason 必须带 pair: 前缀，否则采集层会重复记账（#448）。"""
+    source = (BASE / "resources/[custom]/custom-phone/server/banking.lua").read_text(
+        encoding="utf-8", errors="ignore")
+    assert "('pair:Transfer to %s')" in source
+    assert "('pair:Transfer from %s')" in source
+
+
 def test_set_and_unknown_types_are_skipped_not_guessed():
     out = run_lua(
         """
