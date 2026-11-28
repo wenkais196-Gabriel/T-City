@@ -34,6 +34,7 @@ server_scripts {
     -- 🔄 重构: 服务模块 (必须在 main/player/functions 之前加载)
     'server/services/security_service.lua',
     'server/services/economy_service.lua',
+    'server/services/ledger_service.lua',
     'server/services/metadata_service.lua',
     'server/services/qualification_service.lua',
     'server/services/persistence_manager.lua',
