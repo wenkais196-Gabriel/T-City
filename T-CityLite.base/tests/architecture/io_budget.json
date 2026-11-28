@@ -3,7 +3,7 @@
   "metrics": {
     "db_call_sites": {
       "budget": 467,
-      "note": "服务端脚本里 MySQL.* / exports.oxmysql 的调用点总数（趋势指标，跟着业务长）。2026-11-14 +2：conditions.daily_limit 从死字段接上真实现，需要「读一次计数 + 写一次计数」，两处都在 quest_db 里各留一个调用点（quest_daily_limit 自己不碰 SQL）。 2026-11-28 +1：手机与柜台统一转账规则（BankRules）需要把「当日累计额度 / 当日笔数 / 已领取 ref」持久化，新增一处 usage 读写；这是 #435 的语义要求（两渠道共用同一份计数），不是可以省掉的调用。 2026-11-28 +1：市政账户（S3 #434）的 Deposit/Spend 需要一处余额守卫更新 + 审计写入，实测落在 1 个调用点；这是「税有去处」的最小实现，没有更省的形状。"
+      "note": "服务端脚本里 MySQL.* / exports.oxmysql 的调用点总数（趋势指标，跟着业务长）。2026-11-14 +2：conditions.daily_limit 从死字段接上真实现，需要「读一次计数 + 写一次计数」，两处都在 quest_db 里各留一个调用点（quest_daily_limit 自己不碰 SQL）。 2026-11-28 +1：市政账户（S3 #434）的 Deposit/Spend 需要一处余额守卫更新 + 审计写入，实测落在 1 个调用点；这是「税有去处」的最小实现，没有更省的形状。 2026-11-28 +1：手机与柜台统一转账规则（BankRules）在**同一处**写成对流水（economy_ledger 的 out+in 并回填 pair_id），把「谁记这笔转账」收敛到一个函数；日额度/笔数仍在内存，见 #453。"
     },
     "fast_polling_loops": {
       "budget": 2,
