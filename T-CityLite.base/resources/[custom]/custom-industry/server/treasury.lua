@@ -1,6 +1,30 @@
 -- server/treasury.lua — 组织金库的**唯一写入口**。
 --
--- 三条不变量（写错任一条，这一片就白写）：
+-- ── 归属：一个经济实体只有一处余额（S5 / #436）────────────────────────
+--   * 产业组织 = Config.Industry.OrgWhitelist 的 id（mining_co / cartel）
+--     → 唯一余额源 `org_treasury`（本文件）；`bank_accounts` 里同名的
+--       job/gang 账户必须为 0（qb-banking 启动会重建 job 行，所以是 0 而不是删除）。
+--   * 服务机构（police / ambulance / mechanic / bennys / realestate …）
+--     → 余额源 `bank_accounts.account_type='job'`；不建 org_treasury。
+--   * 市政 → `bank_accounts.account_type='city'`（S3 的 city_treasury）。
+--   * 历史重叠由迁移 v4.9_org_treasury_converge.sql 并入并清零；归属文档
+--     docs/server-design/13-org-money-ownership.md。
+--
+-- ── 五项规则（org_treasury，只在本文件实现一份）─────────────────────
+--   1. 谁能提：该组织成员且达到 BossGrade（默认 4）——见 WithdrawForPlayer 的
+--      IndustryAccess.IsOrgBoss；非 Boss 一律 not_boss。
+--   2. 额度：自然周 $25,000（Config.Industry.WeeklyWithdrawQuota），从
+--      org_ledger 的 withdraw / withdraw-rollback 净额派生；超额整笔拒绝。
+--   3. 税：提现销毁 20%（Config.Industry.WithdrawTaxRate）：金库扣全额，
+--      个人银行只进净值；发放失败退回全额（税不烧）。
+--   4. 负数保护：余额判断与扣减是同一条 UPDATE 的 WHERE 守卫
+--      （balance + ? >= 0），affectedRows 是唯一裁决依据，不是先读后写。
+--   5. 流水：org_ledger（业务幂等键 (org_id, ref)）+ economy_ledger 的 org 层
+--      （S2 对账层双写，见下方 mirrorToEconomyLedger）。两套流水的分工：
+--      org_ledger 带 cycle / balance_after 语义；economy_ledger 让全服
+--      Σin / Σout 可对账。
+--
+-- 三条并发/故障不变量（写错任一条，这一片就白写）：
 --
 -- 1. 余额判断与扣减必须是**一条** UPDATE：
 --        balance = balance + ? WHERE org_id = ? AND balance + ? >= 0
@@ -333,6 +357,65 @@ local function insertLedger(orgId, delta, balanceAfter, reason, actor, ref, cycl
     return false, 'db_error'
 end
 
+-- ── S2 对账层（economy_ledger）双写 ───────────────────────────────────
+-- org_ledger 是业务账（幂等键 (org_id, ref)）；economy_ledger 是全服对账层。
+-- 每次 org_treasury 余额变化在 org_ledger 落库成功后，再追加一条 org 层流水：
+--   * 为什么直接写表：custom-industry 与 qb-core 是两个 Lua state，看不见
+--     qb-core 的 `_G.Bus.Ledger`；S2 的采集层也不采集 org 层。S2 的约定就是
+--     「org / city 由 S3 / S5 直接写入」，所以这里用本资源已有的 Db 适配器追加。
+--   * INSERT IGNORE + 全局唯一 ref：提现补偿 / 结算重试不会双记；对 IGNORE
+--     撞键，驱动只回 affectedRows，Db.Insert 归一成 no_insert_id，不是错误。
+--   * 失败只记录、不回滚资金：org_ledger 已经是权威业务流水；账本故障不能
+--     把取款变成失败（方向反了）。
+--   * economy_ledger.ref 是**单列全局唯一**，而 org_ledger.ref 只在组织内唯一
+--     （例如 quarter-distribute:<周期> 两个组织会撞），所以镜像 ref 统一加
+--     `org:<orgId>:` 前缀。超长时截断 ref 而不是 orgId（orgId 是区分度来源）。
+--   * 税销毁没有对手方层：提现的 org:out 记**全额**，个人银行由 OnMoneyChange
+--     采集净值的 bank:in；两者差额就是销毁税，不再造一个不存在的层。
+--   * 补偿（compensate）不镜像：它只撤销一次根本没写成的业务流水。
+local MIRROR_SOURCE = 'custom-industry'
+local MIRROR_REF_MAX = 96
+
+local function mirrorRef(orgId, ref)
+    local prefix = ('org:%s:'):format(orgId)
+    local room = MIRROR_REF_MAX - #prefix
+    if room < 1 then return prefix:sub(1, MIRROR_REF_MAX) end
+    return prefix .. tostring(ref):sub(1, room)
+end
+
+local function mirrorToEconomyLedger(orgId, delta, balanceAfter, reason, actor, ref)
+    if type(delta) ~= 'number' or delta == 0 then return end
+    local amount = math.abs(delta)
+    local direction = delta > 0 and 'in' or 'out'
+    local mirroredRef = mirrorRef(orgId, ref)
+    -- 参数表不能有 nil 洞（oxmysql 会截断）；balance_after 可空列也写成 0 兜底。
+    balanceAfter = tonumber(balanceAfter) or 0
+
+    local id, err
+    if actor then
+        -- economy_ledger.citizenid 是 varchar(11)；权威 actor 仍在 org_ledger.actor_cid。
+        id, err = Db.Insert(
+            'INSERT IGNORE INTO economy_ledger '
+                .. '(layer, citizenid, org_id, amount, direction, balance_after, reason, '
+                .. 'source_resource, ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            { 'org', tostring(actor):sub(1, 11), orgId, amount, direction, balanceAfter,
+              reason, MIRROR_SOURCE, mirroredRef })
+    else
+        -- 参数表里留 nil 洞会被 oxmysql 截断（db.lua 头注释），NULL 只写进 SQL 文本。
+        id, err = Db.Insert(
+            'INSERT IGNORE INTO economy_ledger '
+                .. '(layer, citizenid, org_id, amount, direction, balance_after, reason, '
+                .. 'source_resource, ref) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)',
+            { 'org', orgId, amount, direction, balanceAfter,
+              reason, MIRROR_SOURCE, mirroredRef })
+    end
+    if not id and err ~= 'no_insert_id' then
+        -- 不能抛回资金路径：这里只留痕，org_ledger 已经是权威业务流水。
+        print(('[custom-industry] economy_ledger mirror failed org=%s ref=%s amount=%d err=%s'):format(
+            tostring(orgId), tostring(ref), amount, tostring(err)))
+    end
+end
+
 --- 把已经加上的 delta 减回去。补偿本身失败时只记录（钱与流水的不一致必须留痕）。
 local function compensate(orgId, delta)
     local affected, err = Db.Update(
@@ -381,6 +464,8 @@ local function apply(orgId, delta, reason, opts)
         return false, insertErr
     end
 
+    -- 业务流水落地后才镜像；镜像失败不回滚（org_ledger 是权威流水）。
+    mirrorToEconomyLedger(orgId, delta, balanceAfter, reason, actor, ref)
     return true, nil
 end
 
@@ -487,6 +572,9 @@ function Treasury.ApplySettlement(orgId, opts)
                 return false, 'db_error'
             end
         end
+
+        -- 结算清零同样是对账层的一笔 org:out（余额变化必须出现在 economy_ledger）。
+        mirrorToEconomyLedger(orgId, -cleared, 0, 'settlement-clear', nil, ref)
     end
 
     return true, nil

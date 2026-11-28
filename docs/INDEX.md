@@ -2,9 +2,9 @@
 
 > 由 `python tools/docs_lifecycle.py --index` 生成。规范：[`standards/doc-lifecycle.md`](standards/doc-lifecycle.md)。
 
-**文档总数**：350 ｜ **已登记**：350 ｜ **未登记**：0
+**文档总数**：351 ｜ **已登记**：351 ｜ **未登记**：0
 
-**状态分布**：✅ active 196 ・ 🟡 draft 23 ・ 🔍 review 0 ・ 📌 final 77 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 196 ・ 🟡 draft 24 ・ 🔍 review 0 ・ 📌 final 77 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
@@ -14,7 +14,7 @@
 |---|---|---|---|---|---|---|
 | [角色与出生 · UX 设计](client/ux/modules/identity.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/identity.md` |
 
-### economy（22）
+### economy（23）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
@@ -40,6 +40,7 @@
 | [v0.3 基础设施层](archive/QBCore_Lite_versions/v0.3-economy.md) | spec | 📦 archived | 2026-10-23 | 2027-04-30 |  | `docs/archive/QBCore_Lite_versions/v0.3-economy.md` |
 | [v0.6a 民间经济职业生态（Civilian Economy）](archive/QBCore_Lite_versions/v0.6a-civilian-economy.md) | spec | 📦 archived | 2026-10-23 | 2027-04-30 |  | `docs/archive/QBCore_Lite_versions/v0.6a-civilian-economy.md` |
 | [06 — 付费模型：Patron + Identity 双轨设计](server-design/06-payment-model.md) | spec | ✅ active | 2026-06-21 | 2027-04-30 |  | `docs/server-design/06-payment-model.md` |
+| [13 — 组织资金归属：一个经济实体只有一处余额](server-design/13-org-money-ownership.md) | spec | 🟡 draft | 2026-11-28 | 2027-04-30 |  | `docs/server-design/13-org-money-ownership.md` |
 
 ### justice（66）
 
