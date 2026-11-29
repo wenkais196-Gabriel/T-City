@@ -107,6 +107,19 @@ def test_phone_and_counter_write_the_same_pair_shape_on_live_mysql():
         assert phone[key] == counter[key], (phone, counter)
 
 
+def test_transfer_record_passes_both_citizenids_to_record_pair():
+    """主路径是 `Ledger.RecordPair`，只有兜底才走 `writePairDirect`。
+
+    真机 2026-11-29 复现：只修兜底 → 生产主路径仍写 NULL（探针证明 `writePairDirect` 根本没跑）。
+    所以两侧归属必须在 `RecordPair` 的 opts 里给。
+    """
+    source = BASE.joinpath(
+        "resources/[qb]/qb-core/server/services/bank_rules_service.lua"
+    ).read_text(encoding="utf-8", errors="ignore")
+    assert "from_citizenid = fromCitizenId" in source
+    assert "to_citizenid = toCitizenId" in source
+
+
 def test_transfer_pair_rows_carry_both_citizenids():
     """成对两行必须各带归属：out 行=付款人、in 行=收款人（PR #457）。
 

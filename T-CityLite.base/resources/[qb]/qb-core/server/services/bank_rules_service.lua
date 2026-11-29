@@ -414,6 +414,10 @@ function BankRules.RecordTransfer(fromCitizenId, toCitizenId, amount, reason, re
     if ledger and type(ledger.RecordPair) == 'function' then
         local ok, err = ledger.RecordPair('bank', 'bank', amount, reason, ref, {
             source_resource = 'qb-core',
+            -- 主路径走 Ledger.RecordPair，兜底才走 writePairDirect；两侧归属必须在这里给，
+            -- 否则真机上一律 citizenid=NULL（PR #457 只修了兜底路径）。
+            from_citizenid = fromCitizenId,
+            to_citizenid = toCitizenId,
             cb = function(success, code, info)
                 if cb then cb(success, code, info) end
             end,
