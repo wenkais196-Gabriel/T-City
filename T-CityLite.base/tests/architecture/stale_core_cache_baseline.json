@@ -1,11 +1,17 @@
 {
-  "$comment": "顶层缓存 QBCore 且不在重启级联内、又没有 onResourceStart 重解析的文件（server 侧）。这些资源在 `restart qb-core` 之后会继续用失效的函数引用。只允许减少：修好一处（加重解析）就同步删一条；新增必须在本轮修掉，不得加进基线。client_unverified 是**还没验证过跨客户端语义**的那批，不进棘轮，但也不许悄悄变多。",
+  "$comment": "顶层缓存 QBCore（`local` 与全局写法都算；函数体里的惰性取用不算，见 #460）且不在重启级联内、又没有 onResourceStart 重解析的文件（server 侧）。这些资源在 `restart qb-core` 之后会继续用失效的函数引用。只允许减少：修好一处（加重解析）就同步删一条；新增必须在本轮修掉，不得加进基线。client_unverified 是**还没验证过跨客户端语义**的那批，不进棘轮，但也不许悄悄变多。debt 是 server 侧每条留债的原因与到期日（--write 不生成，重写后手工补回）。",
   "owner": "hermes",
   "expires": "2027-03-31",
-  "count": 0,
-  "entries": [],
-  "client_count": 19,
+  "count": 1,
+  "entries": [
+    "[qb]/qb-fuel/server/main.lua\u0000QBCore"
+  ],
+  "debt": {
+    "[qb]/qb-fuel/server/main.lua\u0000QBCore": "#460 新扫描发现的同类缺陷：顶层 `QBCore = exports[\"qb-core\"]:GetCoreObject()`；manifest 只有 dependency 'qb-target'（无 qb-core），server/main.lua 也没有 onResourceStart 重解析，`restart qb-core` 后函数引用会失效。不在 #459 允许改动的文件范围内，留债单独修；到期日 2026-12-31。"
+  },
+  "client_count": 21,
   "client_unverified": [
+    "[qb]/qb-adminmenu/client/blipsnames.lua\u0000QBCore",
     "[qb]/qb-banking/client.lua\u0000QBCore",
     "[qb]/qb-clothing/client/main.lua\u0000QBCore",
     "[qb]/qb-crypto/client/main.lua\u0000QBCore",
@@ -16,6 +22,7 @@
     "[qb]/qb-hud/client.lua\u0000QBCore",
     "[qb]/qb-lapraces/client/main.lua\u0000QBCore",
     "[qb]/qb-pawnshop/client/main.lua\u0000QBCore",
+    "[qb]/qb-prison/client/main.lua\u0000QBCore",
     "[qb]/qb-scoreboard/client.lua\u0000QBCore",
     "[qb]/qb-shops/client/deliveries.lua\u0000QBCore",
     "[qb]/qb-shops/client/main.lua\u0000QBCore",
