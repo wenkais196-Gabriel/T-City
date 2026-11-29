@@ -528,6 +528,31 @@ def test_record_pair_writes_two_rows_with_one_pair_id():
     assert out["backfills"] == "1"
 
 
+def test_record_pair_keeps_each_side_citizenid():
+    """转账成对流水两侧归属不同：out 行=付款人、in 行=收款人。
+
+    真机 2026-11-29：两行 `citizenid` 都是 NULL，导致 `Recent(citizenid)` 查不到自己的转账。
+    主路径走的就是 `Ledger.RecordPair`（兜底 `writePairDirect` 才被 PR #457 修过）。
+    """
+    out = run_lua(
+        """
+        local ok, err
+        Ledger.RecordPair('bank', 'bank', 500, 'phone transfer', 'pair-cid',
+            { from_citizenid = 'FROM00001', to_citizenid = 'TO0000002',
+              cb = function(o, e) ok, err = o, e end })
+        __say('ok=' .. tostring(ok))
+        __say('rows=' .. #__db.rows)
+        local a, b = __db.rows[1], __db.rows[2]
+        __say('a=' .. tostring(a.direction) .. '/' .. tostring(a.citizenid))
+        __say('b=' .. tostring(b.direction) .. '/' .. tostring(b.citizenid))
+        """
+    )
+    assert out["ok"] == "true", out
+    assert out["rows"] == "2", out
+    assert out["a"] == "out/FROM00001", out
+    assert out["b"] == "in/TO0000002", out
+
+
 def test_record_pair_works_when_mysql_is_a_callable_table():
     """真机 oxmysql 的 MySQL.insert/query/update 是可调用 table（lib/MySQL.lua:90），不是 function。
 

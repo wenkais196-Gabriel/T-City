@@ -539,13 +539,17 @@ function Ledger.RecordPair(fromLayer, toLayer, amount, reason, ref, optsOrCb)
     local inRef = base .. ':in'
     local reasonText = truncateUtf8(reason or 'pair', 96) or 'pair'
     local citizenid = truncateUtf8(opts.citizenid, 11)
+    -- 转账这类成对流水两侧归属不同：out 行是付款人、in 行是收款人。
+    -- 不写这两个字段时退回 `opts.citizenid`（同一个人两侧都算他的，如税改道 bank→city）。
+    local fromCid = truncateUtf8(opts.from_citizenid, 11) or citizenid
+    local toCid = truncateUtf8(opts.to_citizenid, 11) or citizenid
     local orgId = truncateUtf8(opts.org_id, 64)
     local sourceResource = truncateUtf8(opts.source_resource, 48) or invokingResource()
 
     local values = {}
     local outPlaceholder = rowPlaceholder(values, {
         layer = fromLayer,
-        citizenid = citizenid,
+        citizenid = fromCid,
         org_id = orgId,
         amount = whole,
         direction = 'out',
@@ -556,7 +560,7 @@ function Ledger.RecordPair(fromLayer, toLayer, amount, reason, ref, optsOrCb)
     })
     local inPlaceholder = rowPlaceholder(values, {
         layer = toLayer,
-        citizenid = citizenid,
+        citizenid = toCid,
         org_id = orgId,
         amount = whole,
         direction = 'in',

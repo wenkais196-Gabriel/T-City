@@ -142,7 +142,10 @@ local function claimAudit(ref, direction, amount, reason, actor, cb)
 
     local sql = 'INSERT IGNORE INTO city_treasury_audit '
         .. '(ref, direction, amount, reason, actor) VALUES (?, ?, ?, ?, ?)'
-    local ok, callErr = pcall(insertFn, sql, { ref, direction, amount, reason, actor },
+    -- oxmysql 用 msgpack 编码参数数组：末尾的 nil 会被当成"数组到此为止"，
+    -- 于是 5 个占位符只收到 4 个参数 → ER_WRONG_ARGUMENTS → db_error。
+    -- SinkService 调用时不带 actor（系统发起），这里统一落成 NULL 而不是丢参数。
+    local ok, callErr = pcall(insertFn, sql, { ref, direction, amount, reason, actor or '' },
         function(result, err)
             if err then
                 safeCall(cb, false, 'db_error', tostring(err))
