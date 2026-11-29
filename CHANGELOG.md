@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Verified
+- **经济层真机端到端（2026-11-29）**：一笔手机转账写**恰好 2 行**且两侧归属正确
+  （`id 48 out 1 DXI50064 pair=48` / `id 49 in 1 SMOKE0001 pair=48`）；交易税两档都对 ——
+  $100,000 → 税 5,000 = 市政 4,000 + 销毁 1,000，$210,150 → 税 10,507 = 市政 8,405 + 销毁 2,102；
+  `city_treasury` 累计 12,405，审计 4 行且 `balance_after` 回填正确；金库动作镜像
+  （`/orgfundgrant` → `org/in/50`）即时可见。记录见 `docs/plan/economy/03-delivery.md` §4/§8。
+- **真机抓出三个单元测试抓不到的洞**：市政入账因 `dbFn` 只认 function 全废（**#455**）；
+  市政审计 `INSERT` 因 msgpack 丢弃尾部 nil 参数从未成功（PR #458）；
+  转账两行 `citizenid` 全 NULL 且修错了路径（**#457** → PR #458 改走主路径）。
 - **产业运营 MVP 真机收口（P0–P4）**：完整闭环在真机跑通 —— 建施 → 雇工位 → 生产 → 卖出 →
   提现 → 季度结算 → 新季度起跑。关键读数：季度结算 `facility=1 sales=16 demand=11 prestige=+1
   starter=410000 distributed=90246`；提现 $20,000 → 净 $16,000（税 $4,000），第二次 $25,000 被
@@ -34,6 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   用后台进程直接拉 FXServer 会在调用方清理时收到 SIGTERM（实测 `exit -15`，玩家客户端随即卡死）。
 
 ### Added
+- **产业货币化重设计计划**（`docs/plan/industry-ops/13-plan.md`）：玩家**自购**产业 →
+  周期结算时金库**结余原样保留** → 升级项按**回购**折算入金库（单季上限 **200,000**）→ 开新周期；
+  删除 `starter_granted`（每次重启印 200,000 的源头）。四切片 S1–S4，含 3 条待拍板默认值。
+- **经济审计调研入库**（`docs/research/industry-optimization.md`，748 行）：CC 独立跑 52 周仿真、
+  4 季度 rebuild 实验与 hoard 阈值扫描，A–F 优先级。
 - **组织金库两套存储收敛（经济 S5 / #436）**：新增
   `T-CityLite.base/migrations/v4.9_org_treasury_converge.sql` —— 把产业组织
   （`Config.Industry.OrgWhitelist`：`miner`→`mining_co`、`cartel`→`cartel`）的旧
