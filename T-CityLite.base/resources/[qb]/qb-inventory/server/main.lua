@@ -1,3 +1,6 @@
+-- ⚠️ 必须保留**全局**名：server/functions.lua 与 server/commands.lua 在本文件之后加载，
+--    顶层直接使用这个全局；改成 local 会让它们全部索引 nil。
+--    qb-core 重启后这份快照里的函数引用会失效（#459），重取见下方 onResourceStart。
 QBCore = exports['qb-core']:GetCoreObject()
 Inventories = {}
 Drops = {}
@@ -97,6 +100,54 @@ AddEventHandler('QBCore:Server:PlayerLoaded', function(Player)
 
     QBCore.Functions.AddPlayerMethod(Player.PlayerData.source, 'SetInventory', function(items)
         SetInventory(Player.PlayerData.source, items)
+    end)
+end)
+
+-- #459：qb-core 重启后，上面的全局 QBCore 是旧 script host 的快照，表里的函数引用全部失效。
+-- fxmanifest 已声明 dependency 'qb-core'，restart 级联会连本资源一起重启（顶层缓存重跑）；
+-- 这里兜底"没有被级联带走"的情况，并把已加载玩家的方法重挂到新宿主。
+-- ⚠️ 不能在事件里同步调用 export：真机实测此刻可能仍指向旧宿主，会抛
+--    `Execution of function reference in script host failed`（qb-clothing / qb-shops 同款写法）。
+AddEventHandler('onResourceStart', function(resourceName)
+    if resourceName ~= 'qb-core' then return end
+    CreateThread(function()
+        for _ = 1, 30 do
+            local ok, core = pcall(function() return exports['qb-core']:GetCoreObject() end)
+            if ok and core then
+                QBCore = core
+                for k in pairs(QBCore.Functions.GetQBPlayers()) do
+                    QBCore.Functions.AddPlayerMethod(k, 'AddItem', function(item, amount, slot, info)
+                        return AddItem(k, item, amount, slot, info)
+                    end)
+
+                    QBCore.Functions.AddPlayerMethod(k, 'RemoveItem', function(item, amount, slot)
+                        return RemoveItem(k, item, amount, slot)
+                    end)
+
+                    QBCore.Functions.AddPlayerMethod(k, 'GetItemBySlot', function(slot)
+                        return GetItemBySlot(k, slot)
+                    end)
+
+                    QBCore.Functions.AddPlayerMethod(k, 'GetItemByName', function(item)
+                        return GetItemByName(k, item)
+                    end)
+
+                    QBCore.Functions.AddPlayerMethod(k, 'GetItemsByName', function(item)
+                        return GetItemsByName(k, item)
+                    end)
+
+                    QBCore.Functions.AddPlayerMethod(k, 'ClearInventory', function(filterItems)
+                        ClearInventory(k, filterItems)
+                    end)
+
+                    QBCore.Functions.AddPlayerMethod(k, 'SetInventory', function(items)
+                        SetInventory(k, items)
+                    end)
+                end
+                return
+            end
+            Wait(500)
+        end
     end)
 end)
 

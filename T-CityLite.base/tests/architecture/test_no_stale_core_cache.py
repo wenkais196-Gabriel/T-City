@@ -5,6 +5,12 @@
 的快照**，`restart qb-core` 之后表里的函数引用全部失效；而它没有声明 qb-core 依赖，
 所以重启级联也不会把它带走 —— 旧表一直用下去。
 
+#459 又踩到同一个坑的**全局**写法（没有 `local`）：
+`qb-inventory/server/main.lua:1` 的 `QBCore = exports['qb-core']:GetCoreObject()`。
+旧扫描器只认 `^local`，所以 `count: 0` 只保证了一半。#460 起两种写法都算；
+但**函数体里**的赋值调用时才执行、静态判断不了次数（常见的是每次重取的惰性取用），
+必须排除，否则 qb-target / custom-industry / qb-cityhall 等会被误报。
+
 与 PR #193/#194 修的那类（MySQL 回调里调跨资源引用）不是同一件事：
 那次是**调用上下文**不对，这次是**缓存过期**，静态看完全正常。
 
@@ -29,10 +35,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stale_core_cache_scan as scan  # noqa: E402
 
 DANGEROUS = "local QBCore = exports['qb-core']:GetCoreObject()\nQBCore.Functions.GetPlayer(1)\n"
+# #459 真机形态：没有 local 的全局顶层缓存（qb-inventory/server/main.lua:1）。
+DANGEROUS_GLOBAL = "QBCore = exports['qb-core']:GetCoreObject()\nQBCore.Functions.GetPlayer(1)\n"
 
 
 def _keys(items: list[str]) -> str:
     return "\n  ".join(item.replace("\u0000", "  var=") for item in items)
+
+
+def _write_resource(tmp_path, name: str, source: str):
+    """在临时资源根下写一个 server/main.lua，manifest 故意不声明 qb-core 依赖。"""
+    root = tmp_path / "resources"
+    resource = root / name
+    (resource / "server").mkdir(parents=True, exist_ok=True)
+    (resource / "fxmanifest.lua").write_text("fx_version 'cerulean'\n", encoding="utf-8")
+    target = resource / "server" / "main.lua"
+    target.write_text(source, encoding="utf-8")
+    return root, target
 
 
 def test_no_new_stale_core_cache_files():
@@ -66,12 +85,19 @@ def test_baseline_metadata_is_valid():
     assert payload["count"] + payload["client_count"] > 0, (
         "两侧都为 0 说明扫描器坏了（真机已证实至少有条 client 侧风险），不要用空基线骗绿"
     )
+    # 每条 server 留债都要写明原因与到期日；`--write` 不生成 debt，重写后必须手工补回。
+    assert set(payload.get("debt", {})) == set(payload["entries"]), (
+        "server 侧每条留债都要在 baseline 的 debt 字段写清原因与到期日"
+    )
 
 
 def test_scanner_classifies_the_three_safe_shapes():
     """自证：三种安全形态都不该被判风险，四种危险/伪装形态必须被抓到。"""
     assert scan.CACHE.search(DANGEROUS), "没识别出顶层缓存"
     assert scan._has_rehook(DANGEROUS, "QBCore") is False, "危险形态被误判为已重挂"
+    # #460：没有 local 的全局写法同样是顶层缓存。
+    assert scan.CACHE.search(DANGEROUS_GLOBAL), "没识别出无 local 的顶层缓存"
+    assert scan._has_rehook(DANGEROUS_GLOBAL, "QBCore") is False, "全局危险形态被误判为已重挂"
 
     rehook = (
         "local QBCore = exports['qb-core']:GetCoreObject()\n"
@@ -250,3 +276,50 @@ def test_scanner_rejects_the_bypass_shapes(tmp_path, monkeypatch):
     )
     assert scan._has_rehook(nested, "QBCore") is True, "未调用嵌套函数已被识别，请更新注释与文档"
     assert scan._has_rehook(overwritten, "QBCore") is True, "值覆盖已被识别，请更新注释与文档"
+
+
+def test_scanner_detects_global_top_level_cache(tmp_path, monkeypatch):
+    """#460 回归：没有 local 的顶层缓存端到端必须判红；加重挂后转绿。"""
+    root, target = _write_resource(tmp_path, "res_g", DANGEROUS_GLOBAL)
+    monkeypatch.setattr(scan, "RESOURCES", root)
+    risks = scan.scan_file(target)
+    assert [(risk.file, risk.variable) for risk in risks] == [("res_g/server/main.lua", "QBCore")], (
+        "全局顶层缓存被漏判 —— 这正是 #459 在真机上出事、而旧闸门看不见的形态"
+    )
+
+    rehook = DANGEROUS_GLOBAL + (
+        "AddEventHandler('onResourceStart', function(resourceName)\n"
+        "    if resourceName ~= 'qb-core' then return end\n"
+        "    CreateThread(function()\n"
+        "        local ok, core = pcall(function() return exports['qb-core']:GetCoreObject() end)\n"
+        "        if ok and core then QBCore = core end\n"
+        "    end)\n"
+        "end)\n"
+    )
+    target.write_text(rehook, encoding="utf-8")
+    assert scan.scan_file(target) == [], "全局缓存 + onResourceStart 重挂被误判为风险"
+
+
+def test_scanner_rejects_false_positive_on_lazy_fetch_in_function(tmp_path, monkeypatch):
+    """函数体里的取用每次调用都重取，不是加载期快照；顶层 if 里的赋值仍是。"""
+    lazy = (
+        "local function core()\n"
+        "    local QBCore = exports['qb-core']:GetCoreObject()\n"
+        "    return QBCore.Functions.GetPlayer(1)\n"
+        "end\n"
+    )
+    root, target = _write_resource(tmp_path, "res_lazy", lazy)
+    monkeypatch.setattr(scan, "RESOURCES", root)
+    assert scan.scan_file(target) == [], "函数体内的惰性取用被误报为顶层缓存"
+
+    top_if = (
+        "if true then\n"
+        "    QBCore = exports['qb-core']:GetCoreObject()\n"
+        "end\n"
+        "QBCore.Functions.GetPlayer(1)\n"
+    )
+    root, target = _write_resource(tmp_path, "res_if", top_if)
+    monkeypatch.setattr(scan, "RESOURCES", root)
+    assert [risk.variable for risk in scan.scan_file(target)] == ["QBCore"], (
+        "顶层 if 里的赋值只执行一次，仍是缓存（列 0 不是必要条件）"
+    )

@@ -187,6 +187,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   「生产改回常量 540」/「删掉 Boss 校验」都会让对应用例变红。
 
 ### Fixed
+- **`restart qb-core` 后 qb-inventory 继续用旧宿主的函数引用（#459）**：
+  `qb-inventory/server/main.lua:1` 的 `QBCore = exports['qb-core']:GetCoreObject()` 是**全局**顶层缓存，
+  fxmanifest 又只声明 `dependency 'qb-weapons'`，`restart qb-core` 的级联不会重启它；玩家重连时
+  `QBCore:Server:PlayerLoaded` → `AddPlayerMethod` 指向已销毁的 script host，报
+  `Execution of function reference in script host failed`，后续方法注入全部中断。
+  修法：① fxmanifest 补 `dependency 'qb-core'`，让重启级联带走本资源、顶层缓存重跑；
+  ② 保留全局名（`T-CityLite.base/resources/[qb]/qb-inventory/server/functions.lua` / `T-CityLite.base/resources/[qb]/qb-inventory/server/commands.lua` 在顶层直接使用它，改 `local`
+  会把它们全部打空），新增 `onResourceStart('qb-core')` 兜底重取：pcall + 30×500ms 重试，
+  拿到新表后重挂已加载玩家的方法（与 qb-clothing / qb-shops 同款写法）。业务逻辑未改。
+- **过期缓存闸门只看得见 `local`、漏掉全局写法（#460）**：
+  `tests/architecture/stale_core_cache_scan.py` 的 `CACHE` 去掉 `^local` 约束，允许行首空白 +
+  可选 `local`（`QBCore = exports['qb-core']:GetCoreObject()` 同样判红）。用块栈配对把
+  **函数体内**的赋值排除——那是调用时才执行的惰性取用（`custom-industry` 的 `core()`、
+  `qb-target` 的局部变量），不是加载期快照；顶层 if/for 里的赋值仍算。新口径额外扫出
+  `T-CityLite.base/resources/[qb]/qb-fuel/server/main.lua`（全局缓存、manifest 无 qb-core 依赖、无重挂）与两条 client 侧同类风险；
+  qb-fuel 不在本轮允许改动的范围，记入 baseline 的 `debt` 字段（到期 2026-12-31），
+  两条 client 进 `client_unverified`。新增用例钉住：无 `local` 的顶层缓存必须红、
+  `onResourceStart` 重挂后绿、函数体内惰性取用不误报。
 - **线下银行账户级授权与资金原子性（`qb-banking`，#431 / #432）**：
   新增唯一授权 `CanUseAccount`：`shared` 仅 owner / `users` 成员，`job` / `gang` 必须
   `name == account_name` 且 `isboss == true`，其它类型 fail closed；withdraw / deposit /

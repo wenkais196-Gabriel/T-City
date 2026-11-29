@@ -34,4 +34,5 @@ files {
     'html/images/*.png',
 }
 
+dependency 'qb-core'
 dependency 'qb-weapons'

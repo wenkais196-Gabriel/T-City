@@ -10,7 +10,12 @@
 那次是**上下文**不对，这次是**缓存过期**。
 
 判定（四个条件同时成立才算风险）：
-  1. 文件顶层（列 0）缓存 `local <var> = exports['qb-core']:GetCoreObject(`；
+  1. 文件**顶层**（函数体之外，不要求列 0、也不要求 `local`）缓存
+     `<var> = exports['qb-core']:GetCoreObject(`；
+     —— #460 之前只认 `^local`，漏掉了真机出事的全局写法 `QBCore = ...`；
+     函数体里的赋值在调用时才执行，静态判断不了执行次数（常见的是每次重取的惰性取用，
+     如 `custom-industry` 的 `core()`），为免误报一律不算加载期快照；
+     顶层 if/for 里的赋值仍只执行一次，照样算缓存；
      —— 一个文件可能有**多个**缓存变量，逐个判，不能只看第一个；
   2. 文件里用了 `<var>.Functions` / `.Player` / `.Commands` / `.ServerCallbacks` / `.ClientCallbacks`；
   3. 文件里**没有**在这个事件处理器的函数体里给**同一个变量**重新赋值 `GetCoreObject()`
@@ -44,10 +49,13 @@ RESOURCES = BASE / "resources"
 BASELINE = Path(__file__).resolve().parent / "stale_core_cache_baseline.json"
 
 CACHE = re.compile(
-    r"^local\s+(\w+)\s*=\s*exports(?:\s*\[\s*['\"]qb-core['\"]\s*\]|\.qb-core)\s*:\s*GetCoreObject\s*\(",
+    # #460：`local` 可有可无。真机出事的 qb-inventory 就是全局
+    # `QBCore = exports['qb-core']:GetCoreObject()` —— 旧正则的 `^local` 把它整行漏掉。
+    r"^[ \t]*(?:local\s+)?(\w+)\s*=\s*exports(?:\s*\[\s*['\"]qb-core['\"]\s*\]|\.qb-core)\s*:\s*GetCoreObject\s*\(",
     re.M,
 )
 REHOOK = re.compile(r"AddEventHandler\s*\(\s*['\"](?:onResourceStart|onClientResourceStart)['\"]")
+BLOCK_TOKEN = re.compile(r"\b(function|if|do|repeat|until|end)\b")
 USE_PATTERN = r"\.\s*(?:Functions|Player|Commands|ServerCallbacks|ClientCallbacks)\b"
 CLIENT_SEGMENTS = {"client", "cl_client", "cl"}
 
@@ -158,6 +166,43 @@ def _in_string(spans: list[tuple[int, int]], position: int) -> bool:
     return start <= position < end
 
 
+def _function_depths(
+    clean: str, spans: list[tuple[int, int]], positions: list[int]
+) -> dict[int, int]:
+    """给每个位置算出它所在的 function 嵌套层数（0 = 顶层）。
+
+    只有**加载时执行一次**的赋值才是过期快照；函数体里的赋值在调用时才执行，
+    静态判断不了执行次数（`custom-industry/server/commands.lua` 的 `core()` 惰性取用、
+    `qb-target/init.lua` 的局部变量都是这一类），不能误报。Lua 的 `end` 同时闭合
+    function / if / do，所以按块栈配对，只数栈里的 `function`；顶层 if/for 里的
+    赋值仍只跑一遍，照样算缓存。字符串里的关键字不参与（`_in_string`），
+    注释已由调用方抹平。坏文件里多余的 `end` 直接忽略，不让扫描器崩。
+    """
+    ordered = sorted(set(positions))
+    depths: dict[int, int] = {}
+    stack: list[str] = []
+    index = 0
+    for token in BLOCK_TOKEN.finditer(clean):
+        if _in_string(spans, token.start()):
+            continue
+        while index < len(ordered) and ordered[index] < token.start():
+            depths[ordered[index]] = sum(1 for entry in stack if entry == "function")
+            index += 1
+        word = token.group(1)
+        if word in ("function", "if", "do", "repeat"):
+            stack.append(word)
+        elif word == "end":
+            if stack:
+                stack.pop()
+        elif word == "until":
+            if stack and stack[-1] == "repeat":
+                stack.pop()
+    while index < len(ordered):
+        depths[ordered[index]] = sum(1 for entry in stack if entry == "function")
+        index += 1
+    return depths
+
+
 def _handler_bodies(clean: str, spans: list[tuple[int, int]]):
     """把每个**真代码里**的 AddEventHandler('onResourceStart'…) 括号配对区间取出来。
 
@@ -263,11 +308,22 @@ def _resource_root(path: Path) -> Path | None:
 
 def scan_file(path: Path) -> list[Risk]:
     source = path.read_text(encoding="utf-8", errors="ignore")
-    caches = [match.group(1) for match in CACHE.finditer(source)]
+    spans = _string_spans(source)
+    clean = _blank_comments(source, spans)           # 等长替换，位置与 source 对齐
+    # 在去注释的代码里找赋值，并排除长字符串里的"伪代码"；随后只保留函数体之外的
+    # 那些 —— 函数体里的赋值调用时才执行，静态判断不了次数，为免误报不计（#460）。
+    matches = [
+        (match.group(1), match.start())
+        for match in CACHE.finditer(clean)
+        if not _in_string(spans, match.start())
+    ]
+    if not matches:
+        return []
+    depths = _function_depths(clean, spans, [position for _, position in matches])
+    caches = [variable for variable, position in matches if depths[position] == 0]
     if not caches:
         return []
 
-    clean = _blank_comments(source)
     risks: list[Risk] = []
     for variable in dict.fromkeys(caches):          # 去重、保序
         if not re.search(r"\b" + re.escape(variable) + USE_PATTERN, clean):
@@ -306,7 +362,8 @@ def write_baseline() -> tuple[int, int]:
     server, client = split_scopes(scan_repo())
     payload = {
         "$comment": (
-            "顶层缓存 QBCore 且不在重启级联内、又没有 onResourceStart 重解析的文件（server 侧）。"
+            "顶层缓存 QBCore（`local` 与全局写法都算；函数体里的惰性取用不算，见 #460）"
+            "且不在重启级联内、又没有 onResourceStart 重解析的文件（server 侧）。"
             "这些资源在 `restart qb-core` 之后会继续用失效的函数引用。只允许减少："
             "修好一处（加重解析）就同步删一条；新增必须在本轮修掉，不得加进基线。"
             "client_unverified 是**还没验证过跨客户端语义**的那批，不进棘轮，但也不许悄悄变多。"
