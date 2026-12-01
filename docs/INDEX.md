@@ -2,9 +2,9 @@
 
 > 由 `python tools/docs_lifecycle.py --index` 生成。规范：[`standards/doc-lifecycle.md`](standards/doc-lifecycle.md)。
 
-**文档总数**：354 ｜ **已登记**：354 ｜ **未登记**：0
+**文档总数**：355 ｜ **已登记**：355 ｜ **未登记**：0
 
-**状态分布**：✅ active 198 ・ 🟡 draft 25 ・ 🔍 review 0 ・ 📌 final 77 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 199 ・ 🟡 draft 25 ・ 🔍 review 0 ・ 📌 final 77 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
@@ -14,7 +14,7 @@
 |---|---|---|---|---|---|---|
 | [角色与出生 · UX 设计](client/ux/modules/identity.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/identity.md` |
 
-### economy（26）
+### economy（27）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
@@ -36,6 +36,7 @@
 | [计划：产业两时钟落地施工（P0–P4）](plan/industry-ops/11-plan.md) | plan | ✅ active | 2026-11-28 | 2027-03-31 |  | `docs/plan/industry-ops/11-plan.md` |
 | [记录：产业线 P0–P4 真机验收（MVP 收口）](plan/industry-ops/12-plan.md) | plan | ✅ active | 2026-11-28 | 2027-03-31 |  | `docs/plan/industry-ops/12-plan.md` |
 | [计划：产业货币化重设计（自购 → 金库保留 → 回购折算 → 新周期）](plan/industry-ops/13-plan.md) | plan | ✅ active | 2026-11-29 | 2027-03-31 |  | `docs/plan/industry-ops/13-plan.md` |
+| [计划：产业 × 犯罪双轨闭环（脏钱载体 → 洗钱前台 → 风险 → 警匪动态）](plan/industry-ops/14-plan.md) | plan | ✅ active | 2026-11-30 | 2027-03-31 |  | `docs/plan/industry-ops/14-plan.md` |
 | [T-City 经济系统摸底调研（只调研，不改代码）](research/economy-audit.md) | research | 🟡 draft | 2026-11-28 | 2027-02-28 |  | `docs/research/economy-audit.md` |
 | [产业线 MVP 之后的优化调研](research/industry-optimization.md) | research | 🟡 draft | 2026-11-28 | 2027-02-28 |  | `docs/research/industry-optimization.md` |
 | [Kittens Game 循环拆解 → T-City 产业周期映射（调研 + demo 规格）](research/kittens-game-loop.md) | research | 🟡 draft | 2026-11-28 | 2027-02-28 |  | `docs/research/kittens-game-loop.md` |

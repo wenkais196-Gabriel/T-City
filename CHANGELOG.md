@@ -41,6 +41,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **起服方式**：必须用 `start.cmd` / `start-tcity.ps1`（`Start-Process -WindowStyle Hidden` 脱离调用方）；
   用后台进程直接拉 FXServer 会在调用方清理时收到 SIGTERM（实测 `exit -15`，玩家客户端随即卡死）。
 
+### Docs
+- **产业 × 犯罪双轨闭环计划**（`docs/plan/industry-ops/14-plan.md` + 模拟器
+  `tools/dev/industry_sim/sim_laundry.py`）：脏钱载体改为 `markedbills`、前台清洗上限 =
+  本阶段该组织合法销售额 × **2.0**、按季累计额的边际费率 **12/24/32/40%**、警匪比只调犯罪
+  冷却 4 档（1.25 / 1.00 / 0.85 / 0.75）。五个切片 #467–#471，总起 #466；只有 #467 可开工。
+  2.0 与档位的来源是模拟器现算（改任一输入都要重跑），四条自检全部 PASS：总回收与扁平 25%
+  持平（$335,840 vs $336,000）、有效税率单调、休闲 < 20%、重度 > 30%。同批修正了 12/22/30/38
+  少收 6% 的初版档位。
+
 ### Added
 - **产业货币化重设计计划**（`docs/plan/industry-ops/13-plan.md`）：玩家**自购**产业 →
   周期结算时金库**结余原样保留** → 升级项按**回购**折算入金库（单季上限 **200,000**）→ 开新周期；
