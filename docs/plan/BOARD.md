@@ -27,6 +27,7 @@
 | [计划：产业两时钟落地施工（P0–P4）](industry-ops/11-plan.md) | active | 单片 | 1 | 0 | - | 2026-11-28 |
 | [记录：产业线 P0–P4 真机验收（MVP 收口）](industry-ops/12-plan.md) | active | 5 | 4 | 0 | P0 wip | 2026-11-28 |
 | [计划：产业货币化重设计（自购 → 金库保留 → 回购折算 → 新周期）](industry-ops/13-plan.md) | active | 4 | 0 | 0 | S1 未开始 | 2026-11-29 |
+| [计划：产业 × 犯罪双轨闭环（脏钱载体 → 洗钱前台 → 风险 → 警匪动态）](industry-ops/14-plan.md) | active | 5 | 0 | 0 | S0 未开始 | 2026-11-30 |
 | [热狗摊：开发计划（据 UX 规格 §10 拆片）](jobs-content/11-hotdog-dev-plan.md) | active | 7 | 6 | 0 | S6 wip | 2026-11-17 |
 | [热狗摊：剩余工作分片计划（2026-11-17 分工版）](jobs-content/13-hotdog-remaining-plan.md) | active | 10 | 5 | 0 | C 未开始 | - |
 | [方案 B 落地计划（已拍板）](../police/B_PLAN.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-11-17 |
