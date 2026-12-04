@@ -1,7 +1,8 @@
 """任务模板里的坐标必须过「离线体检」——不启动游戏就能发现显然错的点。
 
-起因（2026-11-14 真机）：`hotdog_vendor` 的 4 个步骤都在 `(-150, -250, 44)`，那个点落在
+起因（2026-11-14 真机）：旧壳 `hotdog_vendor` 的 4 个步骤都在 `(-150, -250, 44)`，那个点落在
 Las Lagunas Boulevard 东侧一栋**大楼内部**，玩家走过去既进不去、也不会出现交互提示。
+（旧壳已于 #476 下线；下面改为守正式班次 `hotdog_shift` 的参考摆位，别让坐标漂回楼里。）
 纯看数字看不出问题，进游戏跑一遍才能发现 —— 一次要校 78 个模板 / 179 个点，这个成本付不起。
 
 `tools/dev/quest_map.py` 把坐标换算成像素、抓 GTA 地图瓦片渲染 PNG（人眼看位置），
@@ -22,11 +23,12 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parents[2]
 REPO = BASE.parent
 TOOL = REPO / "tools/dev/quest_map.py"
-HOTDOG = BASE / "resources/[custom]/custom-quest/config/quests/quest_civilian_misc.lua"
+HOTDOG = BASE / "resources/[custom]/custom-quest/config/quests/quest_hotdog.lua"
 
 #: 热狗摊落在大楼里的那组坐标（2026-11-14 修掉）
 OLD_PLACEHOLDER = "x = -150.0, y = -250.0"
-CURRENT = re.compile(r"coords\s*=\s*\{\s*x\s*=\s*215\.8")
+#: 真机验证过的 Legion Square 广场点（正式模板里的参考摆位 STAND_A）
+CURRENT = re.compile(r"x\s*=\s*215\.8\s*,\s*y\s*=\s*-810\.3")
 
 
 def _scan(quests_dir: Path | None = None) -> subprocess.CompletedProcess:
@@ -35,10 +37,6 @@ def _scan(quests_dir: Path | None = None) -> subprocess.CompletedProcess:
         env["QUEST_MAP_QUESTS_DIR"] = str(quests_dir)
     return subprocess.run([sys.executable, str(TOOL), "--scan"],
                           capture_output=True, text=True, timeout=120, cwd=str(REPO), env=env)
-
-
-def _hotdog_block(text: str) -> str:
-    return text[text.index("id = 'hotdog_vendor'"):text.index("-- 新闻记者 (Reporter)")]
 
 
 def test_coordinate_scan_rejects_out_of_world_points_and_the_tree_is_clean(tmp_path: Path):
@@ -97,10 +95,10 @@ def test_hotdog_coords_detects_a_return_to_the_inside_of_that_building():
     )
 
     # 真实仓库：不许出现旧坐标，必须是核对过的广场点
-    block = _hotdog_block(HOTDOG.read_text(encoding="utf-8"))
-    assert OLD_PLACEHOLDER not in block, (
+    text = HOTDOG.read_text(encoding="utf-8")
+    assert OLD_PLACEHOLDER not in text, (
         "热狗摊又回到那栋楼里了（-150, -250 在 Las Lagunas Blvd 东侧建筑内部，玩家到不了）"
     )
-    assert CURRENT.search(block), (
+    assert CURRENT.search(text), (
         "热狗摊坐标不是 Legion Square 广场点（这是 2026-11-14 离线渲染核对过的位置）"
     )

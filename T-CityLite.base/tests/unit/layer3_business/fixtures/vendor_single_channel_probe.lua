@@ -48,19 +48,14 @@ local function check(name, ok, detail)
 end
 
 -- ---------------------------------------------------------------------------
--- 1. 真实模板：quest_hotdog_dev 默认不加载，桩成 1
+-- 1. 真实模板
 -- ---------------------------------------------------------------------------
-GetConvar = function(name, default)
-    if name == 'quest_hotdog_dev' then return '1' end
-    return default
-end
-
 local templates = assert(loadfile(TEMPLATE))()
 local template
 for _, candidate in ipairs(templates) do
-    if candidate.id == 'hotdog_dev_rental' then template = candidate end
+    if candidate.id == 'hotdog_shift' then template = candidate end
 end
-assert(template, '模板里没有 hotdog_dev_rental')
+assert(template, '模板里没有 hotdog_shift')
 
 local vendorStep
 for _, step in ipairs(template.steps or {}) do

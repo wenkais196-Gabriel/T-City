@@ -4,7 +4,7 @@ type: meta
 status: active
 system: meta
 owner: hermes
-updated: 2026-11-28
+updated: 2026-12-04
 review_by: 2027-04-30
 ---
 
@@ -51,6 +51,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Added
+- **热狗闭环转正（#476）**：`hotdog_dev_rental`（convar 门控的 dev 模板）转为正式班次
+  `hotdog_shift` —— 押金 $250 / 租金 $8/min（上限 20 min）/ 三档单价 40·52·68 / 起始库存
+  0·0·0（成品只来自 G 键小游戏经服务端 `AddStock`）；设计 $/h 断言 3,148.8（打满 32 单
+  4,358.4）；旧壳 `hotdog_vendor` 下线，玩家只看到新玩法。
 - **产业货币化重设计计划**（`docs/plan/industry-ops/13-plan.md`）：玩家**自购**产业 →
   周期结算时金库**结余原样保留** → 升级项按**回购**折算入金库（单季上限 **200,000**）→ 开新周期；
   删除 `starter_granted`（每次重启印 200,000 的源头）。四切片 S1–S4，含 3 条待拍板默认值。

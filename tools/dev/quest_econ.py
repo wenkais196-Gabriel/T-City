@@ -3,8 +3,10 @@
 
 为什么需要：`04-numbers.md` 的目标带（1,400–2,800 $/h）要靠三项相乘才对得上 ——
 站数、单站耗时、单次收益。前两项以前是估的，于是旧壳（taxi / bus_route / tow /
-garbage_collection / hotdog / news_report / recycle）一直停在 $150–800/次，
+garbage_collection / news_report / recycle）一直停在 $150–800/次，
 按 1–2 分钟的实测时长折算就是 **11,000–30,000 $/h**，比新路线高一个数量级。
+（旧壳 `hotdog_vendor` 已于 #476 迁移到正式班次 `hotdog_shift`，收入来自 vendor 成交，
+本工具按步长估时看不见，改由 tests/architecture/test_hotdog_test_numbers.py 单独断言。）
 
 估算口径（故意保守，宁可估长不估短）：
     travel_s   = 各步骤之间的**直线距离之和** × ROAD_FACTOR / SPEED_MPS
@@ -13,7 +15,7 @@ garbage_collection / hotdog / news_report / recycle）一直停在 $150–800/�
     overhead_s = 接单 + 结算 + 上下车的固定开销
     hours      = (travel_s + interact_s + overhead_s) / 3600
 
-校准点（2026-11-14 真机）：`hotdog_vendor` 在同一地点连做 4 步，实测 **0.9 分钟**
+校准点（2026-11-14 真机，旧壳 `hotdog_vendor` 已于 #476 下线）：同一地点连做 4 步，实测 **0.9 分钟**
 （估算 0.6 分钟 = 12 s 交互 + 25 s 开销，差异是玩家操作/对话时间）。
 
 用法：
@@ -73,8 +75,8 @@ CATEGORY_RE = re.compile(r"category\s*=\s*'([a-z_]+)'")
 #: 又会让闸门静默失效。现在改成"登记才受闸"，新增/改名必须显式写进来。
 #: "exempt" = 已登记但估算器看不见时长，暂不判 $/h（目前只有 miner_mid）。
 GATED_TIERS = {
-    # R1 存量 7 条旧壳（保持原口径：低技能带）
-    "hotdog_vendor": "low",
+    # R1 存量 6 条旧壳（保持原口径：低技能带）；
+    # hotdog_vendor 已于 #476 迁移到 hotdog_shift（收入来自 vendor 成交，不在本工具口径内）。
     "taxi_fare": "low",
     "bus_route": "low",
     "tow_service": "low",
