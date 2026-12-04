@@ -1,12 +1,13 @@
 """循环型任务的收益必须落在目标带里 —— 否则"干活为主"的经济设计只是一句口号。
 
 背景：`04-numbers.md` 定的是 1,400–2,800 $/h；`02-design.md` §2.2 补了中技能档
-3,000–4,500 $/h。新路线按这个算，但存量 7 条旧壳与 9 条欧卡物流模板一直没人把
+3,000–4,500 $/h。新路线按这个算，但存量旧壳与 9 条欧卡物流模板一直没人把
 "一次几分钟"折算成"每小时多少"。
 
-2026-11-14 拿到第一个实测：`hotdog_vendor` 在同一地点连做 4 步，服务端日志
+2026-11-14 拿到第一个实测：旧壳 `hotdog_vendor` 在同一地点连做 4 步，服务端日志
 `🏁 COMPLETING … 用时=0.9 分钟`，当时给的是 $165 现金 → **约 11,000 $/h**，是新路线的 4–8 倍。
-这就是"旧壳印钞"的实证。
+这就是"旧壳印钞"的实证。该旧壳已于 #476 下线（迁到 `hotdog_shift`，收入来自 vendor
+成交而不是任务奖励，由 tests/architecture/test_hotdog_test_numbers.py 单独守 $/h）。
 
 估算口径在 `tools/dev/quest_econ.py`（唯一实现，本测试只消费它的结果，不复制公式）：
     路程 = 步骤间直线距离之和 × 1.4（近似绕路）/ 15 m/s + 交互时长 + 25 s 固定开销
@@ -15,9 +16,8 @@
 清单外一律跳过。改名/换 category 不会让闸门静默失效，新增模板必须同时登记档位。
 
 这一条自证用例（名字带 rejects）同时断言两件事，所以它不是"存在即正确"的静态断言：
-  1. **真实仓库**：清单与期望逐条一致；16 条受闸任务（7 条旧壳 + 9 条欧卡物流）
-     $/h 都在各自档位带内；`hotdog_vendor` 按实测 0.9 分钟也在带内；
-     一次性剧情章节不受约束；miner_mid 因时长不可见显式豁免。
+  1. **真实仓库**：清单与期望逐条一致；15 条受闸任务（6 条旧壳 + 9 条欧卡物流）
+     $/h 都在各自档位带内；一次性剧情章节不受约束；miner_mid 因时长不可见显式豁免。
   2. **坏形状**：清单外不判红；把 ~200,000 $/h 的合成模板塞进受闸清单后，
      `band_violations` 必须把它抓出来（monkeypatch 结束自动恢复）。
 """
@@ -33,12 +33,9 @@ sys.path.insert(0, str(REPO / "tools/dev"))
 
 import quest_econ  # noqa: E402  # type: ignore[reportMissingImports]
 
-#: 真机实测时长（分钟）：hotdog_vendor，2026-11-14
-MEASURED_MINUTES = {"hotdog_vendor": 0.9}
-
-#: 存量 7 条旧壳：保持 R1 的口径（低技能带）
+#: 存量 6 条旧壳：保持 R1 的口径（低技能带）。
+#: hotdog_vendor 已于 #476 迁移到 hotdog_shift，不再登记（vendor 成交收入不走这个估算器）。
 SHELLS = {
-    "hotdog_vendor": "low",
     "taxi_fare": "low",
     "bus_route": "low",
     "tow_service": "low",
@@ -61,9 +58,6 @@ EURO_LOGISTICS = {
 }
 
 EXPECTED = {**SHELLS, **EURO_LOGISTICS}
-
-BAND_LO = quest_econ.BAND_LOW - quest_econ.BAND_TOLERANCE
-BAND_HI = quest_econ.BAND_HIGH + quest_econ.BAND_TOLERANCE
 
 #: ~0.88 分钟给 $3,000 → 约 204,000 $/h，用来证明闸门真的会红。
 OVERPAID_SHAPE = """
@@ -103,13 +97,13 @@ def test_quest_economy_gate_rejects_out_of_band_templates(monkeypatch):
     assert quest_econ.GATED_TIERS.get("miner_mid") == "exempt", (
         "miner_mid 必须显式登记为 exempt（配置里没有 duration，估算器看不见采矿时长）")
 
-    # ---- 2) 真实仓库：受闸集合严格一致，16 条全在各自档位带内 ----
+    # ---- 2) 真实仓库：受闸集合严格一致，15 条全在各自档位带内 ----
     # 清单外的不许被自动收编，清单内的也不许漏
     gated = {name: row for name, row in rows.items() if quest_econ.is_gated(row)}
     assert set(gated) == set(EXPECTED), (
         f"受闸集合不对：多出 {sorted(set(gated) - set(EXPECTED))}，"
         f"缺少 {sorted(set(EXPECTED) - set(gated))}")
-    assert len(gated) == 16, f"受闸条数应为 16（7 旧壳 + 9 欧卡物流），实际 {len(gated)}"
+    assert len(gated) == 15, f"受闸条数应为 15（6 旧壳 + 9 欧卡物流），实际 {len(gated)}"
     assert "miner_mid" not in gated, "miner_mid 是显式豁免，不该受 $/h 闸门约束"
     assert quest_econ.is_exempt(rows["miner_mid"])
 
@@ -118,13 +112,6 @@ def test_quest_economy_gate_rejects_out_of_band_templates(monkeypatch):
         f"{row.name}[{quest_econ.tier_of(row)}] {row.per_hour_mid:.0f} $/h "
         f"(目标 {quest_econ.band_for(row)[0]:.0f}–{quest_econ.band_for(row)[1]:.0f})"
         for row in bad)
-
-    # 估算按零路程算，实测必然更慢：用实测值复算一遍 hotdog
-    hotdog = rows["hotdog_vendor"]
-    measured = (hotdog.money_min + hotdog.money_max) / 2 / MEASURED_MINUTES["hotdog_vendor"] * 60
-    assert BAND_LO <= measured <= BAND_HI, (
-        f"按实测 {MEASURED_MINUTES['hotdog_vendor']} 分钟算是 {measured:.0f} $/h，"
-        f"价格 ${hotdog.money_min}-${hotdog.money_max} 偏高")
 
     # 一次性剧情章节（story_arc）一轮只能玩一遍，$50,000 的大额奖励不是印钞机
     story = [r for r in rows.values() if r.once]

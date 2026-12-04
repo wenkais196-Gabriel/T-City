@@ -4,7 +4,7 @@ type: plan
 status: active
 system: quest
 owner: hermes
-updated: 2026-11-17
+updated: 2026-12-04
 review_by: 2027-02-28
 plan_status: 1
 ---
@@ -29,11 +29,11 @@ plan_status: 1
 
 | 项 | 结论 | 证据 |
 |---|---|---|
-| 模板 | `hotdog_dev_rental`（租 → 摆 → 卖 → 还 + 透明 `step_reward`），convar `quest_hotdog_dev` 才加载 | `T-CityLite.base/resources/[custom]/custom-quest/config/quests/quest_hotdog.lua:14`、`:21` |
+| 模板 | `hotdog_shift`（租 → 摆 → 卖 → 还），正式 `category='civilian'`，不再受 convar 控制（#476） | `T-CityLite.base/resources/[custom]/custom-quest/config/quests/quest_hotdog.lua:22`、`:1-15` |
 | 押金 / 计租 / 补退 | 成立：`rental_open` / `rental_close` 落 `quest_event_log`，断线退款排队到下次登录 | `T-CityLite.base/resources/[custom]/custom-quest/server/quest_rental.lua:84-149`、`:161-238` |
 | 摆摊三判据 + 挪位 | 成立：离租赁点 200 m / 离路面 6 m / 离其它摊位 15 m；`move` 复用同一条 `ValidatePlacement` | `T-CityLite.base/resources/[custom]/custom-quest/server/quest_booth.lua:196-247`、`T-CityLite.base/resources/[custom]/custom-quest/server/quest_vendor_bridge.lua:603-622` |
 | 挪位客户端触发路径 | 成立（11-15 时被判"没做客户端"，已实现）：放下推车后重按 E 走 `vendorAction('move')` | `T-CityLite.base/resources/[custom]/custom-quest/client/quest_hotdog_client.lua:393`、`:774` |
-| 做热狗 | `G` → `KeyMinigame(10)` → 客户端只报 `faults`，品质由服务端定 | `T-CityLite.base/resources/[custom]/custom-quest/client/quest_hotdog_vendor_client.lua:804-825` |
+| 做热狗 | `G` → `KeyMinigame(10)` → 客户端只报 `{nonce, quit, faults}`；服务端 nonce 校验 + 品质映射 + `AddStock` | `T-CityLite.base/resources/[custom]/custom-quest/client/quest_hotdog_vendor_client.lua:1005-1044`、`server/quest_vendor_bridge.lua:469-533` |
 | 键位 | **与规格 §5.1 相反且是有意的**：规格 E 做热狗 / G 开卖，代码 E 开卖收摊 / G 做热狗（文件头注释写明"按任务书用 E / ALT"）。这是待拍板项，不是缺陷 | `T-CityLite.base/resources/[custom]/custom-quest/client/quest_hotdog_vendor_client.lua:23-25`、`:1211`、`:1216` |
 | 顾客 | 首位 3–6 s、之后 6–15 s、耐心 30 s；**ped 仍在摊位旁 2.2 m 原地生成，没有 INBOUND 走位** | `T-CityLite.base/resources/[custom]/custom-quest/config/quests/quest_hotdog.lua:83-88`；`SpawnCustomerPed` 同 client |
 | 玩家购买 | `ALT`（LMENU）打开 6 m 内他人摊位菜单；先扣买家再动库存，失败退款 | `T-CityLite.base/resources/[custom]/custom-quest/client/quest_hotdog_vendor_client.lua:1231`、`T-CityLite.base/resources/[custom]/custom-quest/server/quest_vendor_bridge.lua:560-599` |
@@ -41,7 +41,7 @@ plan_status: 1
 | 账单六行 + 幂等 | 成立：收摊 summary 缓存 30 分钟、取走即删；幂等键按班次 `questId:complete:<runToken>` | `T-CityLite.base/resources/[custom]/custom-quest/server/quest_vendor_bridge.lua:40-46`、`T-CityLite.base/resources/[custom]/custom-quest/server/quest_manager.lua`（P1a） |
 | 手机账单卡 | 成立：任务 App 第三个 tab，走 `GetQuestReceipts` 内存账本 | `T-CityLite.base/resources/[custom]/custom-quest/server/main.lua:697`、`T-CityLite.base/resources/[custom]/custom-phone/server/apps/quests.lua:61` |
 | CEF 焦点 / 状态条六项 | 成立：`SetNuiFocus` 单点归 `vendor_focus`，六条退出路径；状态条有成品三档 / 原料 / 已售 / 收入 / 顾客 / 押金 / 剩余 | `T-CityLite.base/resources/[custom]/custom-quest/client/vendor_focus.lua`、`T-CityLite.base/resources/[custom]/custom-quest/html/vendor.html:106-109` |
-| 起始库存 | 6 / 3 / 1（测试期占位） | `T-CityLite.base/resources/[custom]/custom-quest/config/quests/quest_hotdog.lua:90` |
+| 起始库存 | 0 / 0 / 0（正式）：成品只来自 cook → 服务端 `AddStock`，不白送 | `T-CityLite.base/resources/[custom]/custom-quest/config/quests/quest_hotdog.lua:85` |
 | 收摊单通道 | 成立：`step_sell` 不再带 coords/radius，vendor 步只由服务端收摊分支推进 | `T-CityLite.base/resources/[custom]/custom-quest/config/quests/quest_hotdog.lua:95-104` |
 | 事件面 | `custom-quest` 11 条 net event / 0 未登记（记录值，2026-11-15） | `T-CityLite.base/tests/architecture/net_events_baseline.json` |
 | 全量测试 | 1813 passed / 147 skipped / 51 subtests，287 s（2026-11-17 实跑） | `C:/Users/swkgb/AppData/Local/Programs/Python/Python312/python.exe -m pytest tests/unit tests/architecture -q` |
@@ -54,9 +54,9 @@ plan_status: 1
 | **G** 顾客 INBOUND 走位 | 25–40 m 生成 → 走向摊位 → 2.5 m 进 WAITING；**同时改服务端报价时机**：`CreateOffer` 在 `spawn_customer` 同一 tick 就设 `expiresAt = now + patience_ms`，30 s 耐心扣掉 18–29 s 走位只剩 1–12 s → 二选一（抬高 `patience_ms` 到「走位上限 + 决策窗口」，或顾客到位后才开价）；成交/拒绝/超时立即清理；前 3 s 不碰撞 | CC | — | 循环预算（禁新增 `Wait(0)` 轮询，复用主循环）、`max_global_npcs` 是服务端活跃报价上限不是 ped 上限、禁 `-1` 广播 | S6、M7 ⛔ | 耐心值归 E 定稿 | 1.5 天 |
 | **H** 文档纠偏（Hermes 自做） | 本文件 §1/§3；`14` §1 两条过时缺口；`11` §6 加时点标注并指向本文件；`10` §5.1 键位行按拍板结果改；重生成 BOARD | Hermes | 键位拍板（只有那一行要等） | 文档断链闸 / 文档生命周期检查 | 否 | 部分 | 0.5 天 |
 | **C** 旧壳下线调查 | 只读盘点 `hotdog_vendor` 的注册 / convar / UI / 测试 / 文档 / DB 残留 | CC（静态）＋ 人（DB） | DB 只读权限 | 不撞 | 否 | 是（库权限） | 0.5 天 |
-| **E** 数值定稿 | 押金 / 租金 / 单价 / 回收 / 税 / 起始库存 / 顾客节奏（**含走位时间**：耐心要覆盖 18–29 s 步行）+ 配置校验测试 + 任务经济闸的 vendor 收入口径显式化。**不要动 `number_budget.json`**：它是 police 的 FIT-13 专用表（固定 11 个 id、只认三份 police 文档），quest 侧要登记数字就另建表并配自己的测试 | CC | 拍板 | `T-CityLite.base/tests/architecture/test_quest_economy.py` | 是 | **是** | 2 天 |
-| **D1** 新线转正 | 去 `quest_hotdog_dev` convar、`category='test'` → 正式、定职业门槛 | CC | E 定稿 + 真机 V1–V8 | `T-CityLite.base/tests/architecture/test_quest_economy.py` | 是 | **是** | 1 天 |
-| **D2** 旧壳删除 | 删 `hotdog_vendor` 模板块 + 同步测试 / 文档 / CHANGELOG | CC | D1 上线 + 并行观察 + C 的 DB 确认 | `T-CityLite.base/tests/architecture/test_quest_economy.py`、`T-CityLite.base/tests/architecture/test_quest_coords.py` | 是 | **是** | 0.5 天 |
+| **E** 数值定稿 | ✅ **已完成（#476）**：押金 250 / 租金 8 每分钟 × 20 分钟 / 单价 40·52·68 / 起始库存 0·0·0 / 顾客节奏不变；设计 $/h 断言落在 3,000–4,500（24 单/班 3,148.8，打满 32 单 4,358.4），**不塞进 `GATED_TIERS`**。**不要动 `number_budget.json`**：它是 police 的 FIT-13 专用表（固定 11 个 id、只认三份 police 文档），quest 侧要登记数字就另建表并配自己的测试 | CC | 拍板 | `T-CityLite.base/tests/architecture/test_hotdog_test_numbers.py` | 是 | **是** | 2 天 |
+| **D1** 新线转正 | 代码部分已随 #476（去 `quest_hotdog_dev` convar、`category='test'` → `civilian`）；余下真机 V1–V8 验收 | CC | 真机 V1–V8 | `T-CityLite.base/tests/architecture/test_hotdog_test_numbers.py` | 是 | **是** | 1 天 |
+| **D2** 旧壳删除 | 模板块已随 #476 删除并同步测试 / 文档 / CHANGELOG；余下只剩 C 的线上 DB 残留清理 | CC | C 的 DB 确认 | `T-CityLite.base/tests/architecture/test_quest_economy.py`、`T-CityLite.base/tests/architecture/test_quest_coords.py` | 是 | **是** | 0.5 天 |
 
 **顺序**（不改，理由在括号里）：
 
@@ -73,17 +73,16 @@ A  | done | #316 | -
 C  | todo | - | -
 D1 | todo | - | -
 D2 | todo | - | -
-E  | wip  | - | -
+E  | done | #476 | 2026-12-04
 F  | done | T-CityLite.base/tests/unit/layer3_business/test_quest_booth.py | -
 G  | done | T-CityLite.base/tests/unit/layer3_business/test_hotdog_inbound.py | -
 H  | todo | - | -
 ```
 
-## 3. 阻塞项（只剩 4 条，其余已修）
+## 3. 阻塞项（只剩 1 条，其余已修）
 
 | 阻塞 | 卡在哪 | 谁能解 |
 |---|---|---|
-| 数值未定稿 | 老板决定 | 老板 |
 | 旧壳 DB 残留未知 | 无库权限 | 有库权限的人 |
 
 > 摊位坐标未复验（红线①）**已解**：`QuestBooth.VerifyEntity` 集中判据、入库存实体真坐标、`move` 用服务端 `booth.netId`；
@@ -105,6 +104,7 @@ H  | todo | - | -
 | — | 账单幂等键按班次 + `GetQuestReceipts` 导出 | 01124843 |
 | — | `QuestVendorBridge.PushFor` 未定义 | #301（附 `T-CityLite.base/tests/architecture/test_namespace_method_calls.py`） |
 | — | `local function` 定义在调用之后 | #300 + `T-CityLite.base/tests/architecture/test_lua_local_order.py` |
+| **E** | 数值定稿 + 设计 $/h 断言（24 单/班 3,148.8，打满 32 单 4,358.4）+ 旧壳 `hotdog_vendor` 下线 | #476 |
 
 ## 5. 明确不做
 
@@ -113,7 +113,7 @@ H  | todo | - | -
 - 不动 police 的 `NPCBudget`（那是另一个平面），热狗 NPC 上限沿用 `max_global_npcs`。
 - 不动 `number_budget.json`（police 的 FIT-13 专用表）。
 - 不在本轮做数值调优（E 片，且必须先拍板）。
-- 不删旧壳（D2 要观察期），不顺手改相邻模板。
+- 旧壳 `hotdog_vendor` 已随 #476 下线（模板块删除，玩家只看到 `hotdog_shift`）；不顺手改相邻模板。
 
 ## 6. CC 开发 / Hermes 验收协议
 

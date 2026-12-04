@@ -128,7 +128,7 @@ def test_vendor_step_shape_rejects_generic_interaction_data(tmp_path: Path) -> N
     # 用 rglob：模板也在 config/quests/lego/ 这样的子目录里注册（见 quest_registry.lua）。
     real = _scan(sorted(QUESTS.rglob("*.lua")))
     found = {(row["quest"], row["step"]) for row in real}
-    assert ("hotdog_dev_rental", "step_sell") in found, (
+    assert ("hotdog_shift", "step_sell") in found, (
         "没扫到热狗的 vendor 步骤：探针的 convar 桩失效或模板被改名，"
         f"实际扫到 {sorted(found)}"
     )

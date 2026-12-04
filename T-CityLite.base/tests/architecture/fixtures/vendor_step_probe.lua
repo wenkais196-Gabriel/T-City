@@ -6,14 +6,6 @@
 -- 用法: lua5.4 vendor_step_probe.lua <template.lua> [<template.lua> ...]
 -- 输出: VENDOR|<path>|<quest id>|<step id>|<逗号分隔的 data 键>
 -- 任一模板加载失败 → LOADERR/RUNERR 行 + exit 1（闸门不能因为看不见就变绿）。
---
--- quest_hotdog.lua 由 convar `quest_hotdog_dev` 控制，默认返回空表；
--- 这里桩成 1，否则热狗模板会被静默跳过，闸门等于没扫到任何东西。
-
-GetConvar = function(name, default)
-    if name == 'quest_hotdog_dev' then return '1' end
-    return default
-end
 
 -- config/quests/lego/bank_escort.lua 在表构造里直接调用 vector3()。
 -- 服务端有 FiveM 原生；离线探针给个同形状的桩即可（只用于读 step/node 形状）。

@@ -4,10 +4,7 @@
 -- 仓库里其它探针（vendor_summary_probe / vendor_bystander_probe）也都是文件 + 路径参数。
 --
 -- 用法：lua5.4 lua hotdog_numbers_probe.lua <quest_hotdog.lua 的路径>
--- 输出：一行 16 个数字，空格分隔，顺序见 test_hotdog_test_numbers.py 的 KEYS
-
--- 模板文件带 convar 开关（默认返回 {}），这里打开再取表
-GetConvar = function(_, _) return '1' end
+-- 输出：一行数字，空格分隔，顺序见 test_hotdog_test_numbers.py 的 KEYS
 
 local path = assert(..., '需要模板文件路径')
 local chunk = assert(loadfile(path))
@@ -16,9 +13,9 @@ assert(ok, tostring(templates))
 
 local template
 for _, candidate in ipairs(templates or {}) do
-    if type(candidate) == 'table' and candidate.id == 'hotdog_dev_rental' then template = candidate end
+    if type(candidate) == 'table' and candidate.id == 'hotdog_shift' then template = candidate end
 end
-assert(template, '模板里没有 hotdog_dev_rental')
+assert(template, '模板里没有 hotdog_shift')
 
 local rental, vendor
 for _, step in ipairs(template.steps or {}) do
@@ -37,5 +34,6 @@ print(table.concat({
     n(vendor.first_customer_ms[1]), n(vendor.first_customer_ms[2]),
     n(vendor.interval_ms[1]), n(vendor.interval_ms[2]),
     n(vendor.inbound_budget_ms), n(vendor.patience_ms),
+    n(vendor.max_offers_per_session),
     n(vendor.starting_stock.common), n(vendor.starting_stock.rare), n(vendor.starting_stock.exotic),
 }, ' '))
