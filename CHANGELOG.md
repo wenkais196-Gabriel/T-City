@@ -209,6 +209,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   「生产改回常量 540」/「删掉 Boss 校验」都会让对应用例变红。
 
 ### Fixed
+- **物流 9 条欧卡模板收益压回目标带（#474）**：`quest_logistics.lua` 的 9 条 `euro_*`
+  实测 6,524–212,219 $/h，按 02-design §2.2 分档重定 `rewards.money` ——
+  steel / multi_stop_courier 走低技能（1,400–2,800），其余 7 条走中技能（3,000–4,500）；
+  重定后 2,040–3,920 $/h（毛，闸门口径），算式见提交说明。`euro_multi_stop_courier`
+  的 `required_tags` 由 `role = 'unemployed'` 改为 `role = 'civilian'`（快递不再只锁无业）。
+  受闸口径改成显式清单（`tools/dev/quest_econ.py` 的 `GATED_TIERS`）：7 旧壳 + 9 欧卡
+  = 16 条；`miner_mid` 因配置无 `duration` 显式登记为 exempt。反向用例注入
+  约 203,000 $/h 的合成模板 → `band_violations` 必须红。
 - **`restart qb-core` 后 qb-inventory 继续用旧宿主的函数引用（#459）**：
   `qb-inventory/server/main.lua:1` 的 `QBCore = exports['qb-core']:GetCoreObject()` 是**全局**顶层缓存，
   fxmanifest 又只声明 `dependency 'qb-weapons'`，`restart qb-core` 的级联不会重启它；玩家重连时

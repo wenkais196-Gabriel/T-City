@@ -1,7 +1,8 @@
 """循环型任务的收益必须落在目标带里 —— 否则"干活为主"的经济设计只是一句口号。
 
-背景：`04-numbers.md` 定的是 1,400–2,800 $/h。新路线（garbage_v1_* / bus_v1_*）是按这个算出来的，
-但**存量 7 条旧壳**一直停在 $150–800/次，从没人把"一次几分钟"折算成"每小时多少"。
+背景：`04-numbers.md` 定的是 1,400–2,800 $/h；`02-design.md` §2.2 补了中技能档
+3,000–4,500 $/h。新路线按这个算，但存量 7 条旧壳与 9 条欧卡物流模板一直没人把
+"一次几分钟"折算成"每小时多少"。
 
 2026-11-14 拿到第一个实测：`hotdog_vendor` 在同一地点连做 4 步，服务端日志
 `🏁 COMPLETING … 用时=0.9 分钟`，当时给的是 $165 现金 → **约 11,000 $/h**，是新路线的 4–8 倍。
@@ -10,10 +11,14 @@
 估算口径在 `tools/dev/quest_econ.py`（唯一实现，本测试只消费它的结果，不复制公式）：
     路程 = 步骤间直线距离之和 × 1.4（近似绕路）/ 15 m/s + 交互时长 + 25 s 固定开销
 
-这条闸门一次断言三件事，且**自己构造坏形状**（所以它不是"存在即正确"的静态断言）：
-  1. 受闸任务（平民的可重复任务）$/h 都在 1,400–2,800 ±400 之内；
+受闸集合是**显式清单**（`quest_econ.GATED_TIERS`：模板 id → 档位）：登记才受闸，
+清单外一律跳过。改名/换 category 不会让闸门静默失效，新增模板必须同时登记档位。
+
+这条闸门断言四件事，且**自己构造坏形状**（所以它不是"存在即正确"的静态断言）：
+  1. 16 条受闸任务（7 条旧壳 + 9 条欧卡物流）$/h 都在各自档位带内；
   2. `hotdog_vendor` 按**实测** 0.9 分钟也在带内（估算 0.6 分钟是零路程的理想值）；
-  3. 喂一个 1.4 km / $5,000–8,000 的模板进去，估算器必须判越界。
+  3. 一次性剧情章节（story_arc）不受 $/h 约束；miner_mid 因时长不可见显式豁免；
+  4. 喂一个 ~200,000 $/h 的合成模板进受闸清单，`band_violations` 必须判红。
 """
 
 from __future__ import annotations
@@ -30,17 +35,40 @@ import quest_econ  # noqa: E402  # type: ignore[reportMissingImports]
 #: 真机实测时长（分钟）：hotdog_vendor，2026-11-14
 MEASURED_MINUTES = {"hotdog_vendor": 0.9}
 
-#: 本轮必须受闸的存量 7 条旧壳（R1 决定书：与新路线同档）
-SHELLS = {"hotdog_vendor", "taxi_fare", "bus_route", "tow_service",
-          "garbage_collection", "recycle_run", "news_report"}
+#: 存量 7 条旧壳：保持 R1 的口径（低技能带）
+SHELLS = {
+    "hotdog_vendor": "low",
+    "taxi_fare": "low",
+    "bus_route": "low",
+    "tow_service": "low",
+    "garbage_collection": "low",
+    "recycle_run": "low",
+    "news_report": "low",
+}
+
+#: 欧卡物流 9 条：短途/单件/无货损 → low；重型/冷链/有货损或时效 → mid
+EURO_LOGISTICS = {
+    "euro_trucking_steel": "low",
+    "euro_trucking_heavy_trailer": "mid",
+    "euro_fuel_tanker": "mid",
+    "euro_container_haul": "mid",
+    "euro_car_transport": "mid",
+    "euro_refrigerated": "mid",
+    "euro_oversized_construction": "mid",
+    "euro_timber_haul": "mid",
+    "euro_multi_stop_courier": "low",
+}
+
+EXPECTED = {**SHELLS, **EURO_LOGISTICS}
 
 BAND_LO = quest_econ.BAND_LOW - quest_econ.BAND_TOLERANCE
 BAND_HI = quest_econ.BAND_HIGH + quest_econ.BAND_TOLERANCE
 
-BAD_SHAPE = """
-id = 'overpaid_probe',
-category = 'civilian',
-rewards = { money = { type = 'cash', min = 5000, max = 8000 } },
+#: ~0.88 分钟给 $3,000 → 约 204,000 $/h，用来证明闸门真的会红。
+OVERPAID_SHAPE = """
+id = 'injected_overpaid',
+category = 'logistics',
+rewards = { money = { type = 'bank', min = 3000, max = 3000 } },
 steps = { { id = 'step_a', coords = { x = 100.0, y = 200.0, z = 30.0 } },
           { id = 'step_b', coords = { x = 400.0, y = 200.0, z = 30.0 } } }
 """
@@ -50,31 +78,40 @@ def _rows() -> dict[str, quest_econ.QuestEcon]:
     return {row.name: row for row in quest_econ.all_quests()}
 
 
-def _overpaid_on_bad_shapes() -> quest_econ.QuestEcon:
-    """把"1 分钟给 $5,000–8,000"的形状喂给估算器，它必须看得见并判越界。"""
-    row = quest_econ.measure("overpaid_probe", "probe.lua", BAD_SHAPE)
+def _measure_overpaid() -> quest_econ.QuestEcon:
+    row = quest_econ.measure("injected_overpaid", "probe.lua", OVERPAID_SHAPE)
     assert row is not None, "估算器看不见这段配置，它就证明不了任何东西"
-    assert quest_econ.is_gated(row), "civilian 可重复任务必须默认受闸"
-    assert row.minutes < 2, "1.4 公里的路程不该估到 2 分钟以上"
-    assert row.per_hour_mid > BAND_HI, (
-        f"这个形状算出来是 {row.per_hour_mid:.0f} $/h，估算器没把它判成越界")
+    assert 190_000 <= row.per_hour_mid <= 215_000, (
+        f"坏形状的估算值应该是 ~200,000 $/h，实际 {row.per_hour_mid:.0f}")
     return row
 
 
-def test_quest_economy_band_holds_on_bad_shapes():
-    # 规则本身先被证明：坏形状必须判红
-    _overpaid_on_bad_shapes()
+def test_registry_matches_expected_tiers():
+    """清单必须与测试里的期望逐条一致：改名/降档/漏登记都会在这里红。"""
+    for name, tier in EXPECTED.items():
+        assert quest_econ.GATED_TIERS.get(name) == tier, (
+            f"{name}: 期望档位 {tier}，清单里是 {quest_econ.GATED_TIERS.get(name)}")
+    assert quest_econ.GATED_TIERS.get("miner_mid") == "exempt", (
+        "miner_mid 必须显式登记为 exempt（配置里没有 duration，估算器看不见采矿时长）")
 
+
+def test_quest_economy_band_holds():
     rows = _rows()
+
+    # 受闸集合与清单严格一致：清单外的不许被自动收编，清单内的也不许漏
     gated = {name: row for name, row in rows.items() if quest_econ.is_gated(row)}
+    assert set(gated) == set(EXPECTED), (
+        f"受闸集合不对：多出 {sorted(set(gated) - set(EXPECTED))}，"
+        f"缺少 {sorted(set(EXPECTED) - set(gated))}")
+    assert len(gated) == 16, f"受闸条数应为 16（7 旧壳 + 9 欧卡物流），实际 {len(gated)}"
+    assert "miner_mid" not in gated, "miner_mid 是显式豁免，不该受 $/h 闸门约束"
+    assert quest_econ.is_exempt(rows["miner_mid"])
 
-    # 7 条旧壳一个都不能漏（改名/换 category 会让闸门静默失效）
-    missing = SHELLS - set(gated)
-    assert not missing, f"这些旧壳没进闸门（改名或换了 category？）：{sorted(missing)}"
-
-    out = {n: round(r.per_hour_mid) for n, r in gated.items()
-           if not BAND_LO <= r.per_hour_mid <= BAND_HI}
-    assert not out, f"这些任务的估算收益越出 {BAND_LO:.0f}–{BAND_HI:.0f} $/h：{out}"
+    bad = quest_econ.band_violations(gated.values())
+    assert not bad, "这些任务的估算收益越出自己的档位带：" + ", ".join(
+        f"{row.name}[{quest_econ.tier_of(row)}] {row.per_hour_mid:.0f} $/h "
+        f"(目标 {quest_econ.band_for(row)[0]:.0f}–{quest_econ.band_for(row)[1]:.0f})"
+        for row in bad)
 
     # 估算按零路程算，实测必然更慢：用实测值复算一遍 hotdog
     hotdog = rows["hotdog_vendor"]
@@ -87,3 +124,22 @@ def test_quest_economy_band_holds_on_bad_shapes():
     story = [r for r in rows.values() if r.once]
     assert story, "没有识别出任何一次性模板 —— story_arc 标记可能改名了"
     assert not [r for r in story if quest_econ.is_gated(r)], "一次性剧情章节不该受 $/h 闸门约束"
+
+
+def test_injected_200k_template_turns_gate_red(monkeypatch):
+    """反向用例：清单外不判红；塞进受闸清单后必须红，monkeypatch 结束自动恢复。"""
+    row = _measure_overpaid()
+
+    # 清单外：只报表、不受闸 —— 这是"不突然让 14 条全红"的保证
+    assert not quest_econ.is_gated(row)
+    assert not quest_econ.band_violations([row])
+
+    # 注入清单（档位 low）→ 同一条判定必须把它抓出来
+    monkeypatch.setitem(quest_econ.GATED_TIERS, "injected_overpaid", "low")
+    assert quest_econ.is_gated(row)
+    assert [r.name for r in quest_econ.band_violations([row])] == ["injected_overpaid"]
+
+
+def test_injected_template_is_not_in_registry():
+    """注入用例是临时的：清单里不留脏数据（失败时这条会先红）。"""
+    assert "injected_overpaid" not in quest_econ.GATED_TIERS

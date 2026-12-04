@@ -4,7 +4,7 @@ type: spec
 status: draft
 system: jobs
 owner: hermes
-updated: 2026-11-13
+updated: 2026-12-04
 review_by: 2027-02-28
 stage: D
 ---
@@ -99,6 +99,30 @@ stage: D
 > **附带的既有奖励要一起算**：`deliveryPay` 过去每站还有 10% 概率掉 `cryptostick`，而 qb-crypto 里
 > 一根按 `Worth = 1000` 兑换 ⇒ 20 站/趟期望 2 根 = $2,000，比现金结算（$1,400）还多，实际收益约 $6k/h。
 > 这是 Claude Code 验收时抓出来的，处理方式：改成配置 `DeliveryCryptostickChance = 0`（保留彩蛋但默认关）。
+
+欧卡物流存量 9 条模板按同一 $/h 口径重定（档位见 §2.2；单次送达按 **1 站**计，
+多站快递按实际 3 站计；租车抽成取各模板的 `rental_fee_percent`，自有车不扣）：
+
+| 模板 | 站数 × 单价 | 租车抽成 | 每趟毛 → 到手 | 折算 $/h（毛） |
+|---|---|---|---|---|
+| euro_trucking_steel | 1 × $110 | 20% | $110 → $88 | 2,040 |
+| euro_trucking_heavy_trailer | 1 × $240 | 25% | $240 → $180 | 3,855 |
+| euro_fuel_tanker | 1 × $280 | 25% | $280 → $210 | 3,733 |
+| euro_container_haul | 1 × $90 | 20% | $90 → $72 | 3,920 |
+| euro_car_transport | 1 × $150 | 22% | $150 → $117 | 3,746 |
+| euro_refrigerated | 1 × $1,600 | 18% | $1,600 → $1,312 | 3,796 |
+| euro_oversized_construction | 1 × $170 | 28% | $170 → $122 | 3,798 |
+| euro_timber_haul | 1 × $75 | 20% | $75 → $60 | 3,765 |
+| euro_multi_stop_courier | 3 × $25 | 10% | $75 → $67.5 | 2,051 |
+
+折算口径与 `tools/dev/quest_econ.py` 一致：单次耗时取步骤间直线距离 × 1.4 / 15 m/s +
+配置内交互时长 + 25 秒固定开销；**闸门判的是未扣租的毛值**（自有车拿到全额），
+时效/货损倍率不在闸门里。`rewards.money` 的区间以单价为中点上下浮动（如 steel
+$100–120），运行时随机取值。这 9 条已与 7 条存量旧壳一起进入受闸清单（合计 16 条），
+`miner_mid` 因配置里没有 `duration`（采矿时长在 custom-mining 运行时）显式登记为豁免。
+
+> 分档：低技能 = euro_trucking_steel / euro_multi_stop_courier（短途、单件、无货损）；
+> 其余 7 条中技能 = 重型挂车、冷链、危险品，或带时效/货损判定。
 
 ### 2.4 时薪（paycheck）
 
