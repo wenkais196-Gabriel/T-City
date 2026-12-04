@@ -53,7 +53,7 @@ return {
             rental_deposit = 500,
         },
         rewards = {
-            money = { type = 'bank', min = 1500, max = 2500 },
+            money = { type = 'bank', min = 100, max = 120 },
             rep = { trucking = 50 },
         },
         steps = {
@@ -155,7 +155,7 @@ return {
             rental_deposit = 1200,
         },
         rewards = {
-            money = { type = 'bank', min = 4000, max = 7000 },
+            money = { type = 'bank', min = 220, max = 260 },
             rep = { trucking = 120 },
         },
         -- v0.10: trailer 回收由 placement 节点 + QuestEntityRegistry (on_leave 延迟回收) 管理
@@ -462,7 +462,7 @@ return {
             rental_deposit = 1500,
         },
         rewards = {
-            money = { type = 'bank', min = 5000, max = 8000 },
+            money = { type = 'bank', min = 260, max = 300 },
             rep = { trucking = 180 },
         },
         -- v0.8: 时效 + 货物损伤配置
@@ -593,7 +593,7 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 2500, max = 4000 },
+            money = { type = 'bank', min = 80, max = 100 },
             rep = { trucking = 80 },
         },
         logistics_ext = {
@@ -723,7 +723,7 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 3500, max = 5500 },
+            money = { type = 'bank', min = 140, max = 160 },
             rep = { trucking = 120 },
         },
         logistics_ext = {
@@ -853,7 +853,7 @@ return {
             min_license = 'driver',
         },
         rewards = {
-            money = { type = 'bank', min = 2000, max = 3500 },
+            money = { type = 'bank', min = 1500, max = 1700 },
             rep = { trucking = 60 },
         },
         logistics_ext = {
@@ -966,7 +966,7 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 7000, max = 12000 },
+            money = { type = 'bank', min = 160, max = 180 },
             rep = { trucking = 250 },
         },
         logistics_ext = {
@@ -1096,7 +1096,7 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 2200, max = 3800 },
+            money = { type = 'bank', min = 70, max = 80 },
             rep = { trucking = 70 },
         },
         logistics_ext = {
@@ -1222,7 +1222,7 @@ return {
         description = '从好麦坞 GO Postal 总部出发，经 Alta→Pillbox→Mission Row 三站送达。新手入门。',
         category = 'logistics',
         level = 1,
-        required_tags = { role = 'unemployed' },
+        required_tags = { role = 'civilian' },
         conditions = {
             cooldown_hours = 0,
             min_license = 'driver',
@@ -1234,7 +1234,7 @@ return {
             rental_deposit = 300,
         },
         rewards = {
-            money = { type = 'bank', min = 1000, max = 2000 },
+            money = { type = 'bank', min = 60, max = 90 },
             rep = { trucking = 30 },
         },
         logistics_ext = {

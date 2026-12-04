@@ -51,9 +51,14 @@ ROAD_FACTOR = 1.4
 SPEED_MPS = 15.0
 #: 接单 / 结算 / 上下车的固定开销
 OVERHEAD_S = 25.0
-#: 目标带（$ / 小时），见 docs/plan/jobs-content/02-design.md §2
-BAND_LOW = 1400.0
-BAND_HIGH = 2800.0
+#: 目标带（$ / 小时），见 docs/plan/jobs-content/02-design.md §2.2：
+#: 低技能 1,400–2,800；中技能 3,000–4,500。
+TIER_BANDS = {
+    "low": (1400.0, 2800.0),
+    "mid": (3000.0, 4500.0),
+}
+#: 兼容旧的单带调用（清单外任务的"待决策"提示仍按低技能带显示）
+BAND_LOW, BAND_HIGH = TIER_BANDS["low"]
 #: 判定时允许的余量（估算本身有 ±20% 误差）
 BAND_TOLERANCE = 400.0
 
@@ -61,13 +66,36 @@ BAND_TOLERANCE = 400.0
 FLIGHT_HINTS = ("aviation", "pilot", "flight", "airlift")
 #: 一次性内容不算 $/h：剧情章节一轮只能玩一遍（conditions.story_arc），执照考试也是
 ONCE_MARKER = "story_arc"
-#: 受闸口径：**平民（civilian）的可重复任务**必须落在目标带里。
-#: 犯罪 / 物流 / 采矿 / 警察的价位是另一轮决策（风险溢价、资本成本不同），先只计入报表。
-GATED_CATEGORY = "civilian"
 CATEGORY_RE = re.compile(r"category\s*=\s*'([a-z_]+)'")
-#: 采矿链（miner_apprentice / miner_mid / miner_boss）虽是 civilian，但它的时长取决于
-#: 挖矿与出售的实际交互（配置里没有 duration），估算器看不见这段时间 —— 强行判会冤枉它。
-#: 采矿另开一轮估值，和犯罪/物流一起决策。
+
+#: 受闸口径：**显式清单**（模板 id → 档位）。清单外的任务一律只报表、不判红。
+#: 以前按 category == 'civilian' 自动收编：物流/采矿永远进不来，改名或换 category
+#: 又会让闸门静默失效。现在改成"登记才受闸"，新增/改名必须显式写进来。
+#: "exempt" = 已登记但估算器看不见时长，暂不判 $/h（目前只有 miner_mid）。
+GATED_TIERS = {
+    # R1 存量 7 条旧壳（保持原口径：低技能带）
+    "hotdog_vendor": "low",
+    "taxi_fare": "low",
+    "bus_route": "low",
+    "tow_service": "low",
+    "garbage_collection": "low",
+    "recycle_run": "low",
+    "news_report": "low",
+    # 欧卡物流 9 条：短途/单件/无货损 → low；重型/冷链/有货损或时效 → mid
+    "euro_trucking_steel": "low",
+    "euro_trucking_heavy_trailer": "mid",
+    "euro_fuel_tanker": "mid",
+    "euro_container_haul": "mid",
+    "euro_car_transport": "mid",
+    "euro_refrigerated": "mid",
+    "euro_oversized_construction": "mid",
+    "euro_timber_haul": "mid",
+    "euro_multi_stop_courier": "low",
+    # 采矿：采集时长由 custom-mining 运行时决定，配置里没有 duration，估算器看不见。
+    # 显式登记为 exempt，替代原来的 miner_ 前缀豁免（前缀一改就会静默放水）。
+    "miner_mid": "exempt",
+}
+#: 采矿链其余模板同样只报表；未登记的 miner_* 仍按前缀豁免。
 EXEMPT_PREFIX = ("miner_",)
 
 @dataclass
@@ -147,24 +175,49 @@ def is_flight(name: str) -> bool:
     return any(hint in name for hint in FLIGHT_HINTS)
 
 
+def tier_of(row: "QuestEcon") -> str | None:
+    """返回显式清单里的档位；清单外返回 None。"""
+    return GATED_TIERS.get(row.name)
+
+
 def is_gated(row: "QuestEcon") -> bool:
-    """平民的可重复任务受闸；一次性剧情章节与飞行类不算 $/h。"""
-    if row.name.startswith(EXEMPT_PREFIX):
-        return False
-    return row.category == GATED_CATEGORY and not row.once and not is_flight(row.name)
+    """受闸 = 在显式清单里且档位是 low/mid；exempt / 一次性都不算。"""
+    return tier_of(row) in TIER_BANDS and not row.once
+
+
+def is_exempt(row: "QuestEcon") -> bool:
+    """显式 exempt 或未登记的采矿模板：只报表，不判 $/h。"""
+    return tier_of(row) == "exempt" or (not is_gated(row) and row.name.startswith(EXEMPT_PREFIX))
+
+
+def band_for(row: "QuestEcon") -> tuple[float, float]:
+    """任务所属档位的目标带；清单外任务按低技能带显示（与旧报表一致）。"""
+    return TIER_BANDS.get(tier_of(row) or "", TIER_BANDS["low"])
+
+
+def within_band(row: "QuestEcon") -> bool:
+    lo, hi = band_for(row)
+    return lo - BAND_TOLERANCE <= row.per_hour_mid <= hi + BAND_TOLERANCE
+
+
+def band_violations(rows) -> list["QuestEcon"]:
+    """受闸且越带的模板。--check 与测试共用同一条判定，避免两边口径漂移。"""
+    return [row for row in rows if is_gated(row) and not within_band(row)]
 
 
 def render_table(rows: list[QuestEcon]) -> None:
     print(f"{'任务':<28}{'点':>3}{'路程m':>7}{'交互s':>6}{'估时min':>9}"
           f"{'价格':>13}{'$/h':>8}  判定")
     for row in rows:
-        in_band = BAND_LOW - BAND_TOLERANCE <= row.per_hour_mid <= BAND_HIGH + BAND_TOLERANCE
+        in_band = within_band(row)
         if row.once:
             verdict = "一次性"
         elif is_flight(row.name):
             verdict = "飞行类"
         elif is_gated(row):
             verdict = "OK" if in_band else "越界"
+        elif is_exempt(row):
+            verdict = "豁免"
         else:
             verdict = "待决策" if not in_band else "OK"
         print(f"{row.name:<28}{row.points:>3}{row.distance_m:>7.0f}{row.interact_s:>6.0f}"
@@ -173,23 +226,27 @@ def render_table(rows: list[QuestEcon]) -> None:
 
 
 def run_check(rows: list[QuestEcon]) -> int:
-    """受闸任务必须在带内；其余越带的只报告，不阻断（那是另一轮决策）。"""
-    lo, hi = BAND_LOW - BAND_TOLERANCE, BAND_HIGH + BAND_TOLERANCE
-    bad = [r for r in rows if is_gated(r) and not lo <= r.per_hour_mid <= hi]
+    """受闸任务必须在各自档位带内；清单外越带的只报告，不阻断（另一轮决策）。"""
+    gated = [r for r in rows if is_gated(r)]
+    bad = band_violations(gated)
     wait = [r for r in rows
-            if not is_gated(r) and not r.once and not is_flight(r.name)
-            and not lo <= r.per_hour_mid <= hi]
+            if not is_gated(r) and not is_exempt(r)
+            and not r.once and not is_flight(r.name)
+            and not within_band(r)]
     if wait:
-        print(f"\n另有 {len(wait)} 个非本轮任务越带（犯罪/采矿/物流，价位待决策）："
+        print(f"\n另有 {len(wait)} 个清单外任务越带（本轮不判，价位另行决策）："
               + ", ".join(f"{r.name} {r.per_hour_mid:.0f}$/h" for r in wait[:6]) + " …")
     if not bad:
-        print(f"\n受闸任务全部在目标带内（{BAND_LOW:.0f}–{BAND_HIGH:.0f} ±{BAND_TOLERANCE:.0f} $/h）")
+        print(f"\n受闸任务 {len(gated)} 条全部在目标带内"
+              f"（低技能 {TIER_BANDS['low'][0]:.0f}–{TIER_BANDS['low'][1]:.0f} / "
+              f"中技能 {TIER_BANDS['mid'][0]:.0f}–{TIER_BANDS['mid'][1]:.0f}，"
+              f"各 ±{BAND_TOLERANCE:.0f} $/h）")
         return 0
-    print(f"\n越出目标带的任务（估算 $/h 不在 {BAND_LOW:.0f}–{BAND_HIGH:.0f} "
-          f"±{BAND_TOLERANCE:.0f}）：", file=sys.stderr)
+    print(f"\n越出目标带的任务：", file=sys.stderr)
     for row in bad:
-        print(f"  {row.name}: ${row.money_min}-{row.money_max} / {row.minutes:.1f} min "
-              f"= {row.per_hour_mid:.0f} $/h", file=sys.stderr)
+        lo, hi = band_for(row)
+        print(f"  {row.name} [{tier_of(row)}]: ${row.money_min}-{row.money_max} / {row.minutes:.1f} min "
+              f"= {row.per_hour_mid:.0f} $/h（目标 {lo:.0f}–{hi:.0f}）", file=sys.stderr)
     return 1
 
 
