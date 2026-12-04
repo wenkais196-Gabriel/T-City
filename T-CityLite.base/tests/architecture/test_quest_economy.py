@@ -123,6 +123,20 @@ def test_quest_economy_gate_rejects_out_of_band_templates(monkeypatch):
     assert not quest_econ.is_gated(probe), "清单外模板不该被自动收编"
     assert not quest_econ.band_violations([probe]), "清单外模板不该判红"
 
+    # 显式反向控制：category='civilian' 但不在 GATED_TIERS 里时，is_gated 必须为 False
+    # （防止有人把“按 category 自动收编”加回去，导致 14 条待决策模板集体变红/变绿）
+    civilian_unlisted = quest_econ.measure(
+        "unlisted_civilian_probe",
+        "probe.lua",
+        OVERPAID_SHAPE.replace("id = 'injected_overpaid'", "id = 'unlisted_civilian_probe'")
+        .replace("category = 'logistics'", "category = 'civilian'"),
+    )
+    assert civilian_unlisted is not None
+    assert civilian_unlisted.category == "civilian"
+    assert not quest_econ.is_gated(civilian_unlisted), (
+        "category='civilian' 但不在 GATED_TIERS 里的模板不许被自动收编"
+    )
+
     monkeypatch.setitem(quest_econ.GATED_TIERS, "injected_overpaid", "low")
     assert quest_econ.is_gated(probe)
     assert [r.name for r in quest_econ.band_violations([probe])] == ["injected_overpaid"], (
