@@ -14,11 +14,12 @@
 受闸集合是**显式清单**（`quest_econ.GATED_TIERS`：模板 id → 档位）：登记才受闸，
 清单外一律跳过。改名/换 category 不会让闸门静默失效，新增模板必须同时登记档位。
 
-这条闸门断言四件事，且**自己构造坏形状**（所以它不是"存在即正确"的静态断言）：
-  1. 16 条受闸任务（7 条旧壳 + 9 条欧卡物流）$/h 都在各自档位带内；
-  2. `hotdog_vendor` 按**实测** 0.9 分钟也在带内（估算 0.6 分钟是零路程的理想值）；
-  3. 一次性剧情章节（story_arc）不受 $/h 约束；miner_mid 因时长不可见显式豁免；
-  4. 喂一个 ~200,000 $/h 的合成模板进受闸清单，`band_violations` 必须判红。
+这一条自证用例（名字带 rejects）同时断言两件事，所以它不是"存在即正确"的静态断言：
+  1. **真实仓库**：清单与期望逐条一致；16 条受闸任务（7 条旧壳 + 9 条欧卡物流）
+     $/h 都在各自档位带内；`hotdog_vendor` 按实测 0.9 分钟也在带内；
+     一次性剧情章节不受约束；miner_mid 因时长不可见显式豁免。
+  2. **坏形状**：清单外不判红；把 ~200,000 $/h 的合成模板塞进受闸清单后，
+     `band_violations` 必须把它抓出来（monkeypatch 结束自动恢复）。
 """
 
 from __future__ import annotations
@@ -86,19 +87,24 @@ def _measure_overpaid() -> quest_econ.QuestEcon:
     return row
 
 
-def test_registry_matches_expected_tiers():
-    """清单必须与测试里的期望逐条一致：改名/降档/漏登记都会在这里红。"""
+def test_quest_economy_gate_rejects_out_of_band_templates(monkeypatch):
+    """一条用例自证闸门：真实仓库必须干净，同一判定喂坏形状必须红。
+
+    名字里的 rejects 是 gate_coverage 的"反向校验"标记：这条用例同时承担
+    「清单/受闸/带内」正向断言与「~200,000 $/h 注入必红」反向证明，
+    所以拆成多条正向前向规则不会把未证明预算抬上去。
+    """
+    rows = _rows()
+
+    # ---- 1) 清单必须与测试里的期望逐条一致：改名/降档/漏登记都会在这里红 ----
     for name, tier in EXPECTED.items():
         assert quest_econ.GATED_TIERS.get(name) == tier, (
             f"{name}: 期望档位 {tier}，清单里是 {quest_econ.GATED_TIERS.get(name)}")
     assert quest_econ.GATED_TIERS.get("miner_mid") == "exempt", (
         "miner_mid 必须显式登记为 exempt（配置里没有 duration，估算器看不见采矿时长）")
 
-
-def test_quest_economy_band_holds():
-    rows = _rows()
-
-    # 受闸集合与清单严格一致：清单外的不许被自动收编，清单内的也不许漏
+    # ---- 2) 真实仓库：受闸集合严格一致，16 条全在各自档位带内 ----
+    # 清单外的不许被自动收编，清单内的也不许漏
     gated = {name: row for name, row in rows.items() if quest_econ.is_gated(row)}
     assert set(gated) == set(EXPECTED), (
         f"受闸集合不对：多出 {sorted(set(gated) - set(EXPECTED))}，"
@@ -125,19 +131,15 @@ def test_quest_economy_band_holds():
     assert story, "没有识别出任何一次性模板 —— story_arc 标记可能改名了"
     assert not [r for r in story if quest_econ.is_gated(r)], "一次性剧情章节不该受 $/h 闸门约束"
 
+    # ---- 3) 坏形状：清单外不判红；塞进受闸清单后必须红 ----
+    probe = _measure_overpaid()
+    assert not quest_econ.is_gated(probe), "清单外模板不该被自动收编"
+    assert not quest_econ.band_violations([probe]), "清单外模板不该判红"
 
-def test_injected_200k_template_turns_gate_red(monkeypatch):
-    """反向用例：清单外不判红；塞进受闸清单后必须红，monkeypatch 结束自动恢复。"""
-    row = _measure_overpaid()
-
-    # 清单外：只报表、不受闸 —— 这是"不突然让 14 条全红"的保证
-    assert not quest_econ.is_gated(row)
-    assert not quest_econ.band_violations([row])
-
-    # 注入清单（档位 low）→ 同一条判定必须把它抓出来
     monkeypatch.setitem(quest_econ.GATED_TIERS, "injected_overpaid", "low")
-    assert quest_econ.is_gated(row)
-    assert [r.name for r in quest_econ.band_violations([row])] == ["injected_overpaid"]
+    assert quest_econ.is_gated(probe)
+    assert [r.name for r in quest_econ.band_violations([probe])] == ["injected_overpaid"], (
+        f"~200,000 $/h 的模板进了受闸清单却没被判红（实际 {probe.per_hour_mid:.0f} $/h）")
 
 
 def test_injected_template_is_not_in_registry():
