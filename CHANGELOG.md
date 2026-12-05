@@ -62,6 +62,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Fixed
+- **热狗状态板读数不实：剩余时间改成「mm:ss / 已到期」，顾客到店不再报走位距离（#510）**：
+  状态板的剩余时间统一由 `expiresAtMs - serverNowMs` 得出，抽成纯函数 `FormatRentRemaining`：
+  ≤0 显示「已到期」（与服务端强制收摊同一口径），不足 1 秒也不会提前归零，拿不到租借会话则
+  显示 `--:--` 而不是编一个 0。顾客提示新增 `CustomerHint`：报价到位（顾客在等 Y/N）优先显示
+  「顾客在等您」，只有顾客在途且没有到店报价时才显示距离；距离提示超过 60 秒或 ped 被删即清空。
+  两个纯函数放在 `-- [quest-hotdog-readout]` 标记块里，新增
+  `T-CityLite.base/tests/unit/layer3_business/test_hotdog_readout.py` 真跑源码
+  （删除「有报价」分支的反向控制必须变红）。
 - **手机「已结算」恒报 bad_id：GetQuestReceipts 只认 citizenid，手机传的是 source（#511）**：
   `T-CityLite.base/resources/[custom]/custom-quest/server/main.lua` 的导出现在同时接受
   number(source) 与 string(citizenid)：number 经 `exports['qb-core']:GetPlayer` 解析

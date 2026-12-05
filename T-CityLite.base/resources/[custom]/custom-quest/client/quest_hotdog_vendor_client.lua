@@ -626,9 +626,48 @@ local function NuiSend(payload)
     SendNUIMessage(payload)
 end
 
---- 摊主状态条
-local function InboundHint(distance)
-    local meters = tonumber(distance)
+-- [quest-hotdog-readout] begin
+-- 状态板读数语义（#510）：
+--   * 剩余 = 租借会话还剩多久（mm:ss），由同一包里的 expiresAtMs - serverNowMs 得出；
+--     ≤0 一律显示「已到期」，不回退成 00:00 或负数。
+--   * 顾客提示：报价已到位（顾客站在摊前等 Y/N）优先说「顾客在等您」；
+--     只有顾客还在路上、且没有到店报价时才显示距离。
+-- 纯函数：不碰 native / 全局，单测探针可以脱离 FiveM 直接跑。
+local READOUT_INBOUND_TTL_MS = 60 * 1000
+
+--- 剩余租借毫秒 → 'mm:ss'；nil / 坏形状 → nil；≤0 → '已到期'。
+---@param remainingMs number|nil
+---@return string|nil
+local function FormatRentRemaining(remainingMs)
+    local ms = tonumber(remainingMs)
+    if not ms or ms ~= ms then return nil end
+    if ms <= 0 then return '已到期' end
+    -- 向上取整到秒：还剩 1–999 ms 时显示 00:01，而不是提前归零。
+    local totalSeconds = math.ceil(ms / 1000)
+    return ('%02d:%02d'):format(math.floor(totalSeconds / 60), totalSeconds % 60)
+end
+
+--- 顾客提示（纯函数）。
+---@param state table|nil {
+---   hasOffer  = boolean,      -- 报价已到位（顾客在等 Y/N）
+---   inbound   = boolean,      -- 顾客在途（还没到店）
+---   distance  = number|nil,   -- 距摊位米数
+---   ageMs     = number|nil,   -- 在途状态已持续多久
+---   pedExists = boolean|nil,  -- 在途 ped 是否还在
+--- }
+---@return string|nil
+local function CustomerHint(state)
+    if type(state) ~= 'table' then return nil end
+
+    -- 顾客已经到店：距离字段可能还是走位时的旧值，必须让“在等您”覆盖它。
+    if state.hasOffer == true then return '顾客在等您' end
+
+    if state.inbound ~= true then return nil end
+    -- 顾客被删 / 走位状态卡住超过 60 s：清空距离，不显示一个永远不动的旧读数。
+    if state.pedExists == false then return nil end
+    if (tonumber(state.ageMs) or 0) > READOUT_INBOUND_TTL_MS then return nil end
+
+    local meters = tonumber(state.distance)
     if not meters or meters ~= meters then
         return '顾客正在走来'
     end
@@ -636,6 +675,7 @@ local function InboundHint(distance)
     local rounded = math.max(5, math.floor((meters + 2.5) / 5) * 5)
     return ('顾客正在走来（约 %d 米）'):format(rounded)
 end
+-- [quest-hotdog-readout] end
 
 --- 租借到期预警（#509）：服务端每秒推一次 vendorState，HUD 用它带的 expiresAtMs
 --- （Unix epoch ms）减同一包的 serverNowMs 算剩余，剩 ≤ 120 s 时提醒一次。
@@ -660,18 +700,35 @@ end
 
 local function PushStatus(booth, now)
     local pending = booth.pendingUntil and now < booth.pendingUntil
-    local inbound = ActiveOffer and not ActiveOffer.arrived
-        and (not ActiveOffer.boothNetId or ActiveOffer.boothNetId == 0
-            or ActiveOffer.boothNetId == booth.boothNetId)
-    local hint
-    if inbound then
-        hint = InboundHint(ActiveOffer.inboundDistance)
-    elseif pending then
-        hint = '[E] 收摊中…'
-    elseif booth.state == 'open' then
-        hint = booth.raw > 0 and '[E] 收摊 · [G] 做热狗' or '[E] 收摊（原料用完了）'
-    else
-        hint = '已收摊 · 回租赁点结算'
+
+    -- #510：顾客提示只有两种来源，优先级写死：
+    --   1. 报价已到位（顾客站在摊前等 Y/N）→「顾客在等您」；
+    --   2. 顾客仍在路上 → 距离（超过 60 s 或 ped 被删时 CustomerHint 返回 nil）。
+    -- 两个分支都只认本摊的报价；别的摊的报价不能污染自己的状态条。
+    local offerForBooth = ActiveOffer and (not ActiveOffer.boothNetId
+        or ActiveOffer.boothNetId == 0 or ActiveOffer.boothNetId == booth.boothNetId)
+    local customerHint = nil
+    if offerForBooth and ActiveOffer.arrived == true then
+        customerHint = CustomerHint({ hasOffer = true })
+    elseif offerForBooth then
+        customerHint = CustomerHint({
+            inbound = true,
+            distance = ActiveOffer.inboundDistance,
+            ageMs = now - (ActiveOffer.receivedAt or now),
+            pedExists = ActiveOffer.localPed == nil
+                or NativeBool(DoesEntityExist(ActiveOffer.localPed)),
+        })
+    end
+
+    local hint = customerHint
+    if not hint then
+        if pending then
+            hint = '[E] 收摊中…'
+        elseif booth.state == 'open' then
+            hint = booth.raw > 0 and '[E] 收摊 · [G] 做热狗' or '[E] 收摊（原料用完了）'
+        else
+            hint = '已收摊 · 回租赁点结算'
+        end
     end
 
     -- 剩余时间：服务端给的是租借会话的绝对截止时刻（epoch ms）+ 发送时的服务端
@@ -683,6 +740,8 @@ local function PushStatus(booth, now)
             and booth.serverNowMs or (os.time() * 1000)
         remainingMs = math.max(0, booth.expiresAtMs - serverNow)
     end
+    -- #510：语义写死成「剩余 mm:ss」；0 / 负数显示「已到期」，与 #509 的强制收摊一致。
+    local remainingText = FormatRentRemaining(remainingMs)
 
     local sig = ('%s|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s'):format(
         tostring(booth.state), booth.stock.exotic, booth.stock.rare, booth.stock.common,
@@ -697,6 +756,7 @@ local function PushStatus(booth, now)
         stock = booth.stock, raw = booth.raw, sold = booth.sold,
         served = booth.served, deposit = booth.deposit,
         expiresAtMs = booth.expiresAtMs, remainingMs = remainingMs,
+        remainingText = remainingText,
         revenue = tonumber(Money(booth.revenue)) or 0, hint = hint,
         questId = booth.questId,
     })
