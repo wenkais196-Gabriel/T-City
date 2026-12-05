@@ -20,8 +20,11 @@
     color:var(--text);-webkit-font-smoothing:antialiased}
   .hide{display:none!important}
 
-  /* 左下：摊位状态条（只在摊位附近出现） */
-  #status{position:absolute;left:26px;bottom:210px;min-width:340px;
+  /* 左上：摊位状态条（只在摊位附近出现）
+     距上/左 26px（≥24px 安全边距）：避开左下的小地图 / 血条与系统通知区；
+     1280×720 下右边缘 366px，不碰居中的顶部通知条。 */
+  #status{position:absolute;left:26px;top:26px;width:340px;
+    max-width:calc(100vw - 52px);max-height:calc(100vh - 52px);overflow:auto;
     background:var(--card);border:1px solid var(--line);border-radius:12px;
     padding:12px 14px}
   #status .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
