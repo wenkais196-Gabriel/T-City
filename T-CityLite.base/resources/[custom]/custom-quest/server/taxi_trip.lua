@@ -138,7 +138,8 @@ TaxiTrip.Config.shift = {
     spawnAngles = 12,         -- 每圈 12 个方向（30° 一格）
     clearanceM = 4.0,         -- 候选点这个半径内有车就算占用
     platePrefix = 'TX',
-    spawnWaitMs = 2000,       -- 服务端生成后等实体出现的上限
+    spawnAttempts = 8,        -- 非阻塞续做：实体/netId 最多复核 8 次
+    spawnRetryMs = 150,       -- 每次复核间隔（100–200 ms）
 }
 
 local STATES = {
@@ -393,31 +394,22 @@ local function shiftSpawnPoint(depot)
 end
 
 --- 服务端生成载具；CreateVehicleServerSetter 不可用时退回 CreateVehicle。
---- 等待实体出现有上限（不能用无超时的 while 卡住事件线程）。
+--- 这里**不等实体落地**：实体/netId 由 verifyShiftSpawn 用 SetTimeout 链非阻塞续做。
 ---@param model string
 ---@param spot table
 ---@return number|nil vehicle
 local function createShiftVehicle(model, spot)
-    local vehicle = 0
     if CreateVehicleServerSetter ~= nil then
         local ok, created = pcall(CreateVehicleServerSetter,
             model, 'automobile', spot.x, spot.y, spot.z, spot.heading)
-        if ok and type(created) == 'number' then vehicle = created end
+        if ok and type(created) == 'number' and created ~= 0 then return created end
     end
-    if vehicle == 0 and CreateVehicle ~= nil then
+    if CreateVehicle ~= nil then
         local ok, created = pcall(CreateVehicle,
             model, spot.x, spot.y, spot.z, spot.heading, true, false)
-        if ok and type(created) == 'number' then vehicle = created end
+        if ok and type(created) == 'number' and created ~= 0 then return created end
     end
-    if vehicle == 0 then return nil end
-
-    local deadline = GetGameTimer() + TaxiTrip.Config.shift.spawnWaitMs
-    while not DoesEntityExist(vehicle) and GetGameTimer() < deadline do Wait(0) end
-    if not DoesEntityExist(vehicle) then
-        pcall(DeleteEntity, vehicle)
-        return nil
-    end
-    return vehicle
+    return nil
 end
 
 --- 钥匙：优先 custom-vehicles 的服务端临时钥匙（下线自动释放）；
@@ -437,22 +429,95 @@ local function giveShiftKeys(source, citizenid, plate)
     return false
 end
 
---- 同一玩家的班次车还在不在（netId 已失效 = 已被回收）。
+--- 同一玩家的班次车还在不在（pending 用实体 handle；已发车用 netId 反查）。
 ---@param record table|nil
 ---@return boolean
 local function shiftVehicleAlive(record)
-    if type(record) ~= 'table' or type(record.netId) ~= 'number' then return false end
-    local entity = NetworkGetEntityFromNetworkId(record.netId)
-    return entity ~= nil and entity ~= 0 and DoesEntityExist(entity) == true
+    if type(record) ~= 'table' then return false end
+    local entity = record.entity
+    if type(entity) ~= 'number' then
+        if type(record.netId) ~= 'number' then return false end
+        entity = NetworkGetEntityFromNetworkId(record.netId)
+    end
+    return type(entity) == 'number' and entity ~= 0 and DoesEntityExist(entity) == true
 end
 
---- 报到发车。幂等：同一玩家已有存活班次车时直接返回，不生成第二辆。
+--- 非阻塞复核发车结果：实体落地 + netId 就绪后才登记/给钥匙/打日志。
+--- 生产上 CreateVehicleServerSetter 返回后实体有几帧延迟，所以用 SetTimeout 链续做，
+--- 绝不在事件线程里 Wait。attempt 从 0 起算，最多 cfg.spawnAttempts 次。
+---@param citizenid string
+---@param vehicle number
+---@param plate string
+---@param depot table
+---@param attempt number
+---@return boolean ok
+---@return string|nil reason pending / entity_not_ready / cancelled
+local function verifyShiftSpawn(citizenid, vehicle, plate, depot, attempt)
+    attempt = (attempt or 0) + 1
+    local record = ShiftVehicles[citizenid]
+    if type(record) ~= 'table' or record.entity ~= vehicle then
+        -- 等待期间任务结束/被收车/重开了一次发车：这次续做已过期。
+        pcall(DeleteEntity, vehicle)
+        return false, 'cancelled'
+    end
+
+    local netId = 0
+    if DoesEntityExist(vehicle) == true then
+        local okNet, value = pcall(NetworkGetNetworkIdFromEntity, vehicle)
+        if okNet and type(value) == 'number' and value ~= 0 then netId = value end
+    end
+
+    if netId ~= 0 then
+        pcall(SetVehicleNumberPlateText, vehicle, plate)
+        record.netId = netId
+        record.pending = false
+
+        local Player = getPlayer(nil, citizenid)
+        local source = Player and Player.PlayerData and Player.PlayerData.source
+        local keyOk = giveShiftKeys(source, citizenid, plate)
+        if QuestEntityRegistry ~= nil and QuestEntityRegistry.Register ~= nil then
+            pcall(QuestEntityRegistry.Register, citizenid, SHIFT_QUEST_ID, 'shift_taxi', netId, {
+                model = TaxiTrip.Config.shift.model,
+                recyclePolicy = 'on_quest_end',
+            })
+        end
+
+        print(('[taxi] 发车 cid=%s 车牌=%s 车行=(%.0f,%.0f,%.0f) 钥匙=%s'):format(
+            maskCitizenid(citizenid), plate, depot.x, depot.y, depot.z,
+            keyOk and 'ok' or 'none'))
+        return true
+    end
+
+    local cfg = TaxiTrip.Config.shift
+    if attempt >= cfg.spawnAttempts or not SetTimeout then
+        pcall(DeleteEntity, vehicle)
+        ShiftVehicles[citizenid] = nil
+        print(('[taxi] 发车失败 cid=%s 原因=entity_not_ready 车行=(%.0f,%.0f,%.0f)'):format(
+            maskCitizenid(citizenid), depot.x, depot.y, depot.z))
+        local Player = getPlayer(nil, citizenid)
+        local source = Player and Player.PlayerData and Player.PlayerData.source
+        if source and source > 0 then
+            TriggerClientEvent('QBCore:Notify', source, '班次车辆没准备好，请稍后再试', 'error')
+        end
+        return false, 'entity_not_ready'
+    end
+
+    SetTimeout(cfg.spawnRetryMs, function()
+        verifyShiftSpawn(citizenid, vehicle, plate, depot, attempt)
+    end)
+    return true, 'pending'
+end
+
+--- 报到发车。幂等：同一玩家已有存活班次车（或正在复核）时直接返回，不生成第二辆。
 ---@param citizenid string
 ---@return boolean ok
----@return string|nil reason already_spawned / bad_citizenid / no_depot / no_spawn_point / spawn_failed / no_net_id
+---@return string|nil reason already_spawned / bad_citizenid / no_depot / no_spawn_point / spawn_failed / entity_not_ready / pending
 function TaxiTrip.SpawnShiftTaxi(citizenid)
     if type(citizenid) ~= 'string' or citizenid == '' then return false, 'bad_citizenid' end
-    if shiftVehicleAlive(ShiftVehicles[citizenid]) then return true, 'already_spawned' end
+    local existing = ShiftVehicles[citizenid]
+    if type(existing) == 'table' and (existing.pending == true or shiftVehicleAlive(existing)) then
+        return true, 'already_spawned'
+    end
     ShiftVehicles[citizenid] = nil
 
     local depot = shiftDepot()
@@ -466,30 +531,13 @@ function TaxiTrip.SpawnShiftTaxi(citizenid)
 
     ShiftSpawnSeq = ShiftSpawnSeq + 1
     local plate = ('%s%05d'):format(cfg.platePrefix, ShiftSpawnSeq % 100000)
-    pcall(SetVehicleNumberPlateText, vehicle, plate)
-
-    local okNet, netId = pcall(NetworkGetNetworkIdFromEntity, vehicle)
-    if not okNet or type(netId) ~= 'number' or netId == 0 then
-        pcall(DeleteEntity, vehicle)
-        return false, 'no_net_id'
-    end
-
-    ShiftVehicles[citizenid] = { netId = netId, plate = plate, spawnedAt = os.time() }
-
-    local Player = getPlayer(nil, citizenid)
-    local source = Player and Player.PlayerData and Player.PlayerData.source
-    local keyOk = giveShiftKeys(source, citizenid, plate)
-    if QuestEntityRegistry ~= nil and QuestEntityRegistry.Register ~= nil then
-        pcall(QuestEntityRegistry.Register, citizenid, SHIFT_QUEST_ID, 'shift_taxi', netId, {
-            model = cfg.model,
-            recyclePolicy = 'on_quest_end',
-        })
-    end
-
-    print(('[taxi] 发车 cid=%s 车牌=%s 车行=(%.0f,%.0f,%.0f) 钥匙=%s'):format(
-        maskCitizenid(citizenid), plate, depot.x, depot.y, depot.z,
-        keyOk and 'ok' or 'none'))
-    return true, nil
+    ShiftVehicles[citizenid] = {
+        entity = vehicle,
+        plate = plate,
+        spawnedAt = os.time(),
+        pending = true,
+    }
+    return verifyShiftSpawn(citizenid, vehicle, plate, depot, 0)
 end
 
 --- 收车。实体删除交给 entity-registry（它同时通知客户端清引用）；注册表不可用时兜底直删。
@@ -507,9 +555,12 @@ function TaxiTrip.ReleaseShiftTaxi(citizenid, reason)
     if QuestEntityRegistry ~= nil and QuestEntityRegistry.ForceRecycleAll ~= nil then
         recycled = pcall(QuestEntityRegistry.ForceRecycleAll, citizenid, SHIFT_QUEST_ID)
     end
-    -- 注册表不可用，或它根本没登记过这辆车（Register 曾失败）时兜底直删。
-    local entity = NetworkGetEntityFromNetworkId(record.netId)
-    local alive = entity ~= nil and entity ~= 0 and DoesEntityExist(entity) == true
+    -- 注册表不可用，或它根本没登记过这辆车（Register 曾失败 / 还在 pending）时兜底直删。
+    local entity = record.entity
+    if type(entity) ~= 'number' and type(record.netId) == 'number' then
+        entity = NetworkGetEntityFromNetworkId(record.netId)
+    end
+    local alive = type(entity) == 'number' and entity ~= 0 and DoesEntityExist(entity) == true
     if not recycled or alive then
         if alive then pcall(DeleteEntity, entity) end
     end

@@ -90,6 +90,8 @@ def test_taxi_shift_probe_invariants_hold():
         "SHIFT_START_FAILURE_NO_VEHICLE_LOG",
         "SHIFT_START_FAILURE_NO_PLAYER_LOG",
         "SHIFT_RELEASE_RECYCLES_REGISTERED_ENTITY",
+        "SHIFT_SPAWN_FAILURE_LOG",
+        "SHIFT_SPAWN_FAILURE_NOTIFY",
     } <= names
 
 
@@ -132,8 +134,8 @@ def test_reverse_removing_spawn_idempotency_guard_makes_probe_red(tmp_path: Path
     """拆掉「已发车」判断后，重复推进会生成第二辆，幂等用例必须红。"""
     resource = write_mutant(
         tmp_path,
-        "    if shiftVehicleAlive(ShiftVehicles[citizenid]) then return true, 'already_spawned' end",
-        "    if false then return true, 'already_spawned' end",
+        "    if type(existing) == 'table' and (existing.pending == true or shiftVehicleAlive(existing)) then",
+        "    if false then",
     )
     proc = run_probe(resource)
     assert proc.returncode != 0, "拆掉幂等判断后探针仍然通过 —— 重复推进没有被验证"

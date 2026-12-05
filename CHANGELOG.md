@@ -66,9 +66,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   临时钥匙、`QuestEntityRegistry` 以 `on_quest_end` 登记），同一玩家重复推进不生成第二辆；
   `IsDriverOnShift` 不再看 job.name / onduty，改为「活跃 taxi_shift + 已发车或人在车里」
   （职业是 miner 也成立），真人叫车派单同步去掉职业预筛；`StartNpcShift` 重试 5 次耗尽时
-  打 `[taxi] 班次未启动 cid=**xxxx 原因=…` 并给玩家一条 QBCore:Notify。新增
-  `T-CityLite.base/tests/unit/layer3_business/test_taxi_shift.py` 与同目录探针
-  （miner 回归用例 + 删日志 / 加回职业锁 / 拆幂等的反向控制都会变红）。
+  打 `[taxi] 班次未启动 cid=**xxxx 原因=…` 并给玩家一条 QBCore:Notify。
+  发车改为 SetTimeout 非阻塞复核（每次 150 ms、最多 8 次，全文不再有 `Wait(`）：
+  实体迟迟不落地时打 `[taxi] 发车失败 原因=entity_not_ready` 并通知玩家。
+  新增 `T-CityLite.base/tests/unit/layer3_business/test_taxi_shift.py` 与同目录探针
+  （miner 回归用例 + 删日志 / 加回职业锁 / 拆幂等的反向控制都会变红）；
+  两个出租车探针的 state / native 桩 / 输出骨架统一上收到 `probe_lib.lua`，
+  单探针 302→196、350→196 行，消除 SonarCloud 新代码重复。
 - **启动时不再把已知限制报成字体加载失败（#492）**：本 build 的 RegisterFontFile 不生效
   （FiveM 只回 unknown font file），中文一直由 NUI 渲染；热狗两个客户端里
   「中文字体加载失败」的启动告警已删除，注释写清本 build 不支持、别指望 DrawText。
