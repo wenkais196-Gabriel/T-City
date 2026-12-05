@@ -135,10 +135,13 @@ function Show-Status {
 
     Write-Step 'FXServer (:30130)'
     # 进程与端口要分开报：引擎停掉时 FXServer 会跟着退，只报"端口不开"会被误判成端口冲突。
-    $fx = @(Get-Process -Name FXServer -ErrorAction SilentlyContinue)
+    # ⚠️ 只数「服务端本体」：FiveM 会给崩溃转储派生一个 `-parentpid:<父PID>` 的子进程，
+    # 把它当第二个实例会天天误报（2026-12-05 实测 PID 16648 parent=26048）。
+    $fxAll = @(Get-CimInstance Win32_Process -Filter "Name = 'FXServer.exe'" -ErrorAction SilentlyContinue)
+    $fx = @($fxAll | Where-Object { -not ($_.CommandLine -and $_.CommandLine -match '-parentpid:') })
     if ($fx.Count -gt 0) {
-        if ($fx.Count -gt 1) { Write-Warn2 "进程有 $($fx.Count) 个（PID $(($fx | ForEach-Object { $_.Id }) -join ',')）—— 多实例会烧 licence 配额" }
-        else { Write-Ok "进程在（PID $($fx[0].Id)）" }
+        if ($fx.Count -gt 1) { Write-Warn2 "进程有 $($fx.Count) 个（PID $(($fx | ForEach-Object { $_.ProcessId }) -join ',')）—— 多实例会烧 licence 配额" }
+        else { Write-Ok "进程在（PID $($fx[0].ProcessId)）" }
     } else {
         Write-Bad '进程不存在'
     }
