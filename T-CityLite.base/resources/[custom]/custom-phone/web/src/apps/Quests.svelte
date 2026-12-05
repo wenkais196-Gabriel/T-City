@@ -464,9 +464,10 @@
         {:else if tab === 'settled'}
           {#if receiptsErrorText}
             <p class="err">{receiptsErrorText}</p>
-          {:else if receipts.length === 0}
+          {:else if receipts.length === 0 && !receiptsError}
             <p class="empty">还没有已结算的班次</p>
             <p class="empty-sub">收摊结算后，这里会留下一张本班账单。</p>
+            <p class="empty-sub">账单仅保留本次服务器运行期间的最近 5 单</p>
           {:else}
             <ul class="list receipts-list">
               {#each receipts as receipt, index (`${receiptKey(receipt)}#${index}`)}

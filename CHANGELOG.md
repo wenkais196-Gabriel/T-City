@@ -62,6 +62,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Fixed
+- **手机「已结算」恒报 bad_id：GetQuestReceipts 只认 citizenid，手机传的是 source（#511）**：
+  `T-CityLite.base/resources/[custom]/custom-quest/server/main.lua` 的导出现在同时接受
+  number(source) 与 string(citizenid)：number 经 `exports['qb-core']:GetPlayer` 解析
+  `PlayerData.citizenid`，只做 `pcall` + nil 判定，解析不到仍回
+  `{ rows = {}, count = 0, error = 'bad_id' }`；字符串口径与守卫位置不变，坏 id 不碰内存账本。
+  新增 `T-CityLite.base/tests/unit/layer3_business/test_quest_receipts_export.py`
+  （真跑 `server/main.lua`，覆盖 number / string / 8 种非法输入 / opts 透传；短路 number
+  分支的反向控制必须变红）。`T-CityLite.base/resources/[custom]/custom-phone/web/src/apps/Quests.svelte`
+  的「已结算」空态补一句「账单仅保留本次服务器运行期间的最近 5 单」，同步重建
+  `T-CityLite.base/resources/[custom]/custom-phone/html/`；中文注释新增字形，重建
+  `T-CityLite.base/resources/[custom]/custom-quest/fonts/hotdog_ui.ttf` 子集。
 - **租赁到期没有任何收摊路径：到点强制失败并没收押金（#509）**：
   `QuestRental.Open` 按 `max_minutes` 排一次性 `SetTimeout`（不新开轮询）；
   到点 `QuestRental.HandleTimeout` 先重新校验会话仍在且 `questId + startedAt` 一致
