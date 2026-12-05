@@ -40,6 +40,18 @@
   #status .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
     font-size:12px;color:var(--amber);letter-spacing:.02em}
 
+  /* 右上：出租车行程 HUD（不占热狗摊位状态条的左上位置，两班同时跑也不重叠） */
+  #taxi{position:absolute;right:26px;top:26px;width:300px;max-width:calc(100vw - 52px);
+    background:var(--card);border:1px solid rgba(251,191,36,.35);border-radius:12px;
+    padding:12px 14px}
+  #taxi .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px}
+  #taxi .name{font-size:14px;font-weight:600;letter-spacing:.02em}
+  #taxi .state{font-size:11px;padding:2px 8px;border-radius:999px;white-space:nowrap;
+    background:rgba(251,191,36,.16);color:var(--amber)}
+  #taxi .detail{font-size:13px;line-height:1.5;color:var(--text)}
+  #taxi .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
+    font-size:11px;color:var(--muted)}
+
   /* 底部居中：摆摊预览 */
   #preview{position:absolute;left:50%;bottom:170px;transform:translateX(-50%);
     background:rgba(12,12,14,.88);border-radius:10px;padding:9px 18px;
@@ -115,6 +127,15 @@
   <div class="hint" id="st-hint">[E] 收摊 · [G] 做热狗</div>
 </div>
 
+<div id="taxi" class="hide">
+  <div class="top">
+    <span class="name" id="tx-title">出租车</span>
+    <span class="state" id="tx-phase">行程中</span>
+  </div>
+  <div class="detail" id="tx-detail">—</div>
+  <div class="hint" id="tx-hint">在手机「任务」里可取消叫车</div>
+</div>
+
 <div id="offer" class="hide">
   <div class="who">顾客上门</div>
   <div class="item" id="of-item">普通热狗 ×1</div>
@@ -161,6 +182,14 @@
   let statusTimer = null;
   let statusEnds = 0;
   let statusHasDeadline = false;
+
+  // 出租车 HUD：服务端只推状态，不做倒计时；完成/取消后 8 秒自动收起。
+  const TAXI_PHASES = {
+    requested: '正在叫车', accepted: '司机已接单', arrived: '司机已到达',
+    on_trip: '行程中', completed: '行程结束', cancelled: '已取消',
+    offer: '新单', error: '操作失败',
+  };
+  let taxiTimer = null;
 
   function paintStatusTime() {
     const el = $('st-time');
@@ -217,6 +246,22 @@
       } else {
         clearInterval(statusTimer);
         statusTimer = null;
+      }
+    }
+
+    if (d.action === 'taxi') {
+      clearTimeout(taxiTimer);
+      show($('taxi'), d.visible === true);
+      if (d.visible) {
+        $('tx-title').textContent = d.title || '出租车';
+        $('tx-phase').textContent = TAXI_PHASES[d.phase] || d.phase || '';
+        $('tx-detail').textContent = d.detail || '';
+        $('tx-hint').textContent = d.role === 'driver'
+          ? '接单 / 取消请在手机「任务」里操作'
+          : '取消叫车请在手机「任务」里操作';
+        if (d.phase === 'completed' || d.phase === 'cancelled' || d.phase === 'error') {
+          taxiTimer = setTimeout(() => show($('taxi'), false), 8000);
+        }
       }
     }
 

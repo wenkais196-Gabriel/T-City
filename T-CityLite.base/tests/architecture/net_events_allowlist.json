@@ -502,6 +502,33 @@
       "expires": "2027-03-31"
     },
     {
+      "name": "taxi:server:request",
+      "file": "[custom]/custom-quest/server/taxi_trip.lua",
+      "category": "self_scoped",
+      "reason": "乘客叫车：handler 只把 `source` 交给 TaxiTrip.Request；服务端再校验玩家在线/没有进行中的行程/不是本班司机，并做 5 秒冷却。不接受任何玩家 id 参数。",
+      "evidence": "taxi_trip.lua taxi:server:request — local src = source / TaxiTrip.Request(src) / ByPassenger[citizenid] + IsDriverOnShift 校验",
+      "owner": "custom-quest",
+      "expires": "2027-03-31"
+    },
+    {
+      "name": "taxi:server:accept",
+      "file": "[custom]/custom-quest/server/taxi_trip.lua",
+      "category": "self_scoped",
+      "reason": "司机接单：handler 只把 `source` 与 tripId 交给 TaxiTrip.Accept；服务端要求接单者就是被派单的司机、在班且空闲，tripId 只用于查内存表。",
+      "evidence": "taxi_trip.lua taxi:server:accept — local src = source / TaxiTrip.Accept(src, tripId) / offeredTo[citizenid] + IsDriverOnShift",
+      "owner": "custom-quest",
+      "expires": "2027-03-31"
+    },
+    {
+      "name": "taxi:server:cancel",
+      "file": "[custom]/custom-quest/server/taxi_trip.lua",
+      "category": "self_scoped",
+      "reason": "取消行程：handler 只把 `source` 与 tripId 交给 TaxiTrip.Cancel；服务端要求调用者是该行程的乘客或司机，否则 not_participant。",
+      "evidence": "taxi_trip.lua taxi:server:cancel — local src = source / TaxiTrip.Cancel(src, tripId) / trip.passengerCid == citizenid or trip.driverCid == citizenid",
+      "owner": "custom-quest",
+      "expires": "2027-03-31"
+    },
+    {
       "name": "quest:server:cargoDamageResult",
       "file": "[custom]/custom-quest/server/quest_logistics_validators.lua",
       "category": "self_scoped",

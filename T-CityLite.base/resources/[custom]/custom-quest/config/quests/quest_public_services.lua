@@ -12,10 +12,15 @@
 
 return {
     -- ==========================================================
-    -- 任务 1：出租车司机 (Taxi)
+    -- 任务 1：出租车司机 (Taxi) —— 旧壳，已下架
     -- ==========================================================
+    -- S4 / #480 起由 config/quests/taxi_shift.lua 的正式班次取代：
+    -- 乘客是另一个在线玩家，里程由服务端采样，车费按 6 行账单结算。
+    -- 旧壳保留在这里（deprecated = true，不进 catalog）：quest_econ 的受闸清单
+    -- 仍以它为低技能带的基准，删掉会让 test_quest_wiring 解析不到 taxi_fare。
     {
         id = 'taxi_fare',
+        deprecated = true,
         title = '出租车载客',
         description = '驾驶出租车前往接客点，将乘客安全送达目的地。',
         category = 'civilian',

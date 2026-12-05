@@ -34,6 +34,15 @@
     master: '大师',
   };
 
+  const TAXI_PHASE_LABELS: Record<string, string> = {
+    requested: '等待司机接单',
+    accepted: '司机已接单',
+    arrived: '司机已到达',
+    on_trip: '行程中',
+    completed: '行程已结束',
+    cancelled: '行程已取消',
+  };
+
   const NEXT_RANK_LABELS: Record<string, string> = {
     apprentice: '熟练',
     journeyman: '专家',
@@ -112,6 +121,13 @@
     context?: ReceiptContext;
     replayed?: boolean;
   };
+  // 出租车状态由 custom-quest 的 TaxiStatus 导出计算；前端只显示，不自己判断在班。
+  type TaxiOffer = { trip_id?: string; distance_m?: number; passenger_name?: string };
+  type TaxiTripPhase = { trip_id?: string; phase?: string };
+  type TaxiStatus = {
+    driver?: { on_shift?: boolean; trip_id?: string; phase?: string; offer?: TaxiOffer };
+    passenger?: TaxiTripPhase;
+  };
 
   let tab: 'available' | 'active' | 'settled' = $state('available');
   // 'stack'=单列（手机，行为与改造前一致）；'grid'=两栏（平板）
@@ -122,6 +138,8 @@
   let active: ActiveRow[] = $state([]);
   let receipts: Receipt[] = $state([]);
   let receiptsError = $state('');
+  let taxiStatus: TaxiStatus = $state({});
+  let taxiBusy = $state(false);
   // 手机上展开的是 list 内联账单卡（detail pane 在手机上不渲染）。
   let expandedReceiptId = $state<string | null>(null);
   let loading = $state(false);
@@ -133,6 +151,14 @@
   const canAccept = (row: Row) => row.available === true;
   // 不可接的整行不摆出来（4615b03），但需求仍逐条摊在可接的任务上（绿勾 = 你满足了）。
   const acceptable = $derived(rows.filter(canAccept));
+  const taxiOnShift = $derived(taxiStatus.driver?.on_shift === true);
+  const taxiOffer = $derived(taxiStatus.driver?.offer as TaxiOffer | undefined);
+  const taxiDriverActive = $derived(
+    typeof taxiStatus.driver?.trip_id === 'string' && taxiStatus.driver.trip_id !== '',
+  );
+  const taxiPassengerActive = $derived(
+    typeof taxiStatus.passenger?.trip_id === 'string' && taxiStatus.passenger.trip_id !== '',
+  );
   // 可发现性：告诉玩家"还有内容，只是条件没满足"，而不是让他面对一片空白。
   const blockedCount = $derived(rows.length - acceptable.length);
 
@@ -248,10 +274,11 @@
   async function refresh() {
     loading = true;
     error = '';
-    const [list, running, bills] = await Promise.all([
+    const [list, running, bills, taxi] = await Promise.all([
       queryApp('quests', 'list'),
       queryApp('quests', 'active'),
       queryApp('quests', 'receipts'),
+      queryApp('quests', 'taxi'),
     ]);
     if (list && list.success && list.data && Array.isArray(list.data.rows)) {
       rows = list.data.rows as Row[];
@@ -272,7 +299,26 @@
       receipts = [];
       receiptsError = (bills && bills.error) || 'receipt_unavailable';
     }
+    taxiStatus = taxi && taxi.success && taxi.data ? (taxi.data as TaxiStatus) : {};
     loading = false;
+  }
+
+  // 出租车动作：服务端仍是唯一权威（在班/派单/付款都在 custom-quest 里判定）。
+  async function taxiAction(kind: 'request' | 'accept' | 'cancel', tripId?: string) {
+    if (taxiBusy) return;
+    taxiBusy = true;
+    feedback = '';
+    const params = tripId ? { trip_id: tripId } : {};
+    const res = await appAction('quests', `taxi_${kind}`, params);
+    if (res && res.success) {
+      feedback =
+        kind === 'request' ? '已叫车，等待司机接单' : kind === 'accept' ? '已接单，去接客吧' : '已取消';
+      await refresh();
+    } else {
+      const detail = (res && (res.detail || res.error)) || 'unknown';
+      feedback = `出租车操作失败：${detail}`;
+    }
+    taxiBusy = false;
   }
 
   async function accept(id: string) {
@@ -410,6 +456,43 @@
         距下一档（{careerNextRankLabel} {careerNextThreshold}）还差 {careerRemaining}
       {:else}
         已达最高档位（大师）
+      {/if}
+    </div>
+  </section>
+
+  <!-- 出租车卡片：叫车（乘客）/ 接单（司机，仅在班时可见）。不是新 App，就在任务页里。 -->
+  <section class="taxi-card" aria-label="出租车">
+    <div class="taxi-head">
+      <strong>🚕 出租车</strong>
+      <span class="chip">
+        {taxiDriverActive ? '司机行程中' : taxiOnShift ? '司机在班' : taxiPassengerActive ? '叫车中' : '可叫车'}
+      </span>
+    </div>
+    <p class="taxi-sub">
+      {#if taxiDriverActive}
+        载客中 · {TAXI_PHASE_LABELS[taxiStatus.driver?.phase ?? ''] ?? '行程进行中'}
+      {:else if taxiOnShift}
+        {taxiOffer ? `新单 · 距离 ${taxiOffer.distance_m ?? 0} m` : '在班 · 等待派单'}
+      {:else if taxiPassengerActive}
+        {TAXI_PHASE_LABELS[taxiStatus.passenger?.phase ?? ''] ?? '行程进行中'}
+      {:else}
+        呼叫一位在线出租车司机
+      {/if}
+    </p>
+    <div class="taxi-actions">
+      {#if taxiDriverActive}
+        <button class="ghost" onclick={() => taxiAction('cancel', taxiStatus.driver?.trip_id)}
+                disabled={taxiBusy}>取消行程</button>
+      {:else if taxiOnShift}
+        <button class="primary" onclick={() => taxiAction('accept', taxiOffer?.trip_id)}
+                disabled={taxiBusy || !taxiOffer}>
+          {taxiOffer ? '接单' : '等待派单'}
+        </button>
+      {:else if taxiPassengerActive}
+        <button class="ghost" onclick={() => taxiAction('cancel', taxiStatus.passenger?.trip_id)}
+                disabled={taxiBusy}>取消叫车</button>
+      {:else}
+        <button class="primary" onclick={() => taxiAction('request')} disabled={taxiBusy}>叫车</button>
       {/if}
     </div>
   </section>
@@ -584,6 +667,12 @@
   .pro-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(34,197,94,.16); color: #86efac; }
   .profile-rep { margin-left: auto; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .profile-next { font-size: 10.5px; opacity: 0.7; }
+  .taxi-card { background: rgba(251,191,36,.07); border: 1px solid rgba(251,191,36,.22);
+    border-radius: 10px; padding: 9px 10px; margin-bottom: 8px; }
+  .taxi-head { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .taxi-sub { font-size: 11px; opacity: 0.75; margin: 5px 0 7px; line-height: 1.4; }
+  .taxi-actions { display: flex; gap: 6px; }
+  .taxi-actions button { flex: 1; }
   .tabs { display: flex; gap: 6px; margin: 8px 0 12px; }
   .tabs button { flex: 1; font-size: 12px; padding: 7px 0; border-radius: 9px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.04); color: inherit; }
   .tabs button.active { background: rgba(37,99,235,.35); border-color: rgba(37,99,235,.6); }

@@ -1,0 +1,74 @@
+-- config/quests/taxi_shift.lua — 出租车正式班次（S4 / #480）
+--
+-- 与旧壳 taxi_fare 的区别：
+--   * 乘客是**另一个在线玩家**（手机 Quests 卡片「叫车」），不是固定坐标的 3 秒进度条；
+--   * 里程由服务端在 on_trip 期间每 5 s 采样司机车辆坐标累加（server/taxi_trip.lua）；
+--   * 车费按 起步价 + 里程 + 等待 结算，司机 85% / 市政 15%，6 行账单走 QuestSettle。
+--
+-- 班次口径（参照热狗）：
+--   接任务 → 到出租车行报到（step_report_in）→ 接单载客（step_serve_trips，完成 3 趟）
+--   → 回出租车行收班（step_return_depot）。max_minutes = 20：到点后 taxi_trip 不再向该司机
+--   派新单（仍在途的行程可以跑完）。收入来自每趟行程结算；任务奖励只有象征性的 $1，
+--   避免完成/放弃时多出一笔与载客无关的钱。
+--
+-- 司机资格：职业 taxi（市政厅申请）+ 在勤。required_tags 与 conditions.require_job 双写：
+-- 前者给手机列表显示「职业：taxi」，后者在 TriggerQuest 里直接查 PlayerData.job。
+
+local TAXI_DEPOT = { x = 200.0, y = -1000.0, z = 29.0 }   -- 出租车行 / 报到点（旧 taxi_fare 接客点）
+
+return {
+    {
+        id = 'taxi_shift',
+        title = '出租车 · 一班',
+        description = '到出租车行报到后，打开手机「任务」接乘客叫车；把乘客送到目的地，按里程结算车费。完成 3 趟后回出租车行收班。',
+        category = 'civilian',
+        level = 1,
+        required_tags = { job = 'taxi' },
+        conditions = {
+            cooldown_hours = 0,
+            min_police = 0,
+            daily_limit = 12,
+            require_job = 'taxi',
+            max_minutes = 20,
+        },
+        rewards = {
+            -- 象征性完成奖励：本班收入来自每趟行程结算，不靠任务完成发钱。
+            money = { type = 'bank', min = 1, max = 1 },
+        },
+        steps = {
+            {
+                id = 'step_report_in',
+                title = '到出租车行报到',
+                description = '在出租车行签到上班，之后手机「任务」里会出现「接单」。',
+                type = 'interact',
+                data = {
+                    coords = TAXI_DEPOT,
+                    radius = 6.0,
+                    duration = 1500,
+                    label = '签到上班',
+                },
+            },
+            {
+                id = 'step_serve_trips',
+                title = '接单载客',
+                description = '等待乘客叫车；接单后把乘客安全送到目的地，每趟按里程结算。',
+                type = 'custom_event',
+                data = {
+                    event_name = 'taxi_trip_completed',
+                    -- 必须带 match：main.lua 的 OnCustomEvent 索引路径只有在 match 存在时才走
+                    -- required_count 累加；没有 match 会被当成「无条件的 custom_event」直接推进。
+                    match = { kind = 'ride' },
+                    required_count = 3,
+                    progress_key = 'trips',
+                },
+            },
+            {
+                id = 'step_return_depot',
+                title = '回出租车行收班',
+                description = '完成本班后回到出租车行收班。',
+                type = 'reach',
+                data = { coords = TAXI_DEPOT, radius = 8.0 },
+            },
+        },
+    },
+}
