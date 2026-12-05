@@ -19,15 +19,16 @@ local function validQuestId(value)
 end
 
 --- 调用另一个资源的导出，失败时返回 nil（不让一次异常打掉整个手机请求）。
+--- 第三个返回值是可选的机器可读原因（AbandonQuest 用它区分 not_active / not_found）。
 local function questExport(method, ...)
-    local ok, result, extra = pcall(function(...)
+    local ok, result, extra, code = pcall(function(...)
         return exports['custom-quest'][method](exports['custom-quest'], ...)
     end, ...)
     if not ok then
         print(('[custom-phone][apps] quests %s failed: %s'):format(method, tostring(result)))
-        return nil, nil
+        return nil, nil, nil
     end
-    return result, extra
+    return result, extra, code
 end
 
 PhoneApps.Register({
@@ -84,8 +85,19 @@ PhoneApps.Register({
         abandon = function(source, params)
             local questId = validQuestId(params and params.quest_id)
             if not questId then return { ok = false, error = 'bad_id' } end
-            local ok, message = questExport('AbandonQuest', source, questId)
+            local ok, message, code = questExport('AbandonQuest', source, questId)
             if ok == true then return { ok = true, quest_id = questId } end
+            if ok == nil then
+                -- 导出异常/资源不在：结构化返回，UI 不会拿到一句空白的 export 异常
+                return { ok = false, error = 'quest_unavailable' }
+            end
+            if code == 'not_active' or code == 'not_found' then
+                -- 任务已经结束或根本不存在：带可读原因回去，UI 显示「任务已结束」
+                return { ok = false, error = code, detail = tostring(message or '') }
+            end
+            if code == 'unavailable' then
+                return { ok = false, error = 'quest_unavailable', detail = tostring(message or '') }
+            end
             return { ok = false, error = 'rejected', detail = tostring(message or '') }
         end,
     },

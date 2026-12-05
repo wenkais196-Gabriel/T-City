@@ -12,6 +12,8 @@ __state = {
     trigger_ok = true,
     trigger_message = 'Quest on cooldown for 9 more minutes',
     detail = { id = 'q_a', title = 'A', steps = { { index = 1, title = 'reach' } } },
+    -- AbandonQuest 的返回形状就是 (success, message, code)；默认成功。
+    abandon_result = { true },
 }
 
 PhoneApps = {
@@ -32,7 +34,10 @@ exports = setmetatable({}, {
                 if __state.trigger_ok then return true, 'Quest started' end
                 return false, __state.trigger_message
             end,
-            AbandonQuest = function(_, _, questId) __calls.abandon = __calls.abandon + 1 return true end,
+            AbandonQuest = function(_, _, questId)
+                __calls.abandon = __calls.abandon + 1
+                return table.unpack(__state.abandon_result)
+            end,
         }
     end,
 })
@@ -84,8 +89,28 @@ local badAccept = reg.actions.accept(1, { quest_id = string.rep('x', 200) })
 emit('accept_long_id_error', badAccept and badAccept.error)
 emit('accept_long_id_no_downstream_call', __calls.trigger == triggerBefore)
 
--- abandon
+-- abandon 正常
 local ab = reg.actions.abandon(1, { quest_id = 'q_a' })
 emit('abandon_ok', ab and ab.ok)
+
+-- abandon 已结束：服务端给 (false, 'Quest already completed', 'not_active')
+-- 手机侧要回结构化结果（error=not_active），UI 才能显示「任务已结束」而不是空白。
+__state.abandon_result = { false, 'Quest already completed', 'not_active' }
+local ended = reg.actions.abandon(1, { quest_id = 'q_a' })
+emit('abandon_not_active_ok', ended and ended.ok)
+emit('abandon_not_active_error', ended and ended.error)
+emit('abandon_not_active_detail', ended and ended.detail)
+
+-- abandon 不存在
+__state.abandon_result = { false, 'Quest not found', 'not_found' }
+local missing = reg.actions.abandon(1, { quest_id = 'q_a' })
+emit('abandon_not_found_error', missing and missing.error)
+
+-- abandon 导出异常：必须结构化降级，不能把异常原样抛给 UI
+__state.abandon_result = { true }
+__state.quests_export_missing = true
+local brokenAbandon = reg.actions.abandon(1, { quest_id = 'q_a' })
+emit('abandon_unavailable_error', brokenAbandon and brokenAbandon.error)
+__state.quests_export_missing = false
 
 print(table.concat(__out, "\n"))
