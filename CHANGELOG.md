@@ -73,6 +73,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   （miner 回归用例 + 删日志 / 加回职业锁 / 拆幂等的反向控制都会变红）；
   两个出租车探针的 state / native 桩 / 输出骨架统一上收到 `probe_lib.lua`，
   单探针 302→196、350→196 行，消除 SonarCloud 新代码重复。
+  玩家单与 NPC 单对称的账单行/结算/阶段迁移/进度上报/采样收成 `buildFareRows`、
+  `settleOrder`、`applyOrderPhase`、`finishNpcFare`、`finishPlayerTrip` 等共享函数；
+  行为与 `[taxi]` 日志行格式不变（玩家 5 行账、NPC 6 行账）。
 - **启动时不再把已知限制报成字体加载失败（#492）**：本 build 的 RegisterFontFile 不生效
   （FiveM 只回 unknown font file），中文一直由 NUI 渲染；热狗两个客户端里
   「中文字体加载失败」的启动告警已删除，注释写清本 build 不支持、别指望 DrawText。
