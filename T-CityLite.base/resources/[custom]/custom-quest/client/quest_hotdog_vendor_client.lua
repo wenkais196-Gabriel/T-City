@@ -436,6 +436,27 @@ local function InboundHint(distance)
     return ('顾客正在走来（约 %d 米）'):format(rounded)
 end
 
+--- 租借到期预警（#509）：服务端每秒推一次 vendorState，HUD 用它带的 expiresAtMs
+--- （Unix epoch ms）减同一包的 serverNowMs 算剩余，剩 ≤ 120 s 时提醒一次。
+--- 标记按「会话」记（questId + 截止时刻）：同一会话不刷屏，换新会话会重新提醒。
+--- 不用客户端 os.time() 直接减 expiresAtMs —— 两边时钟不同源。
+local RENTAL_WARN_MS = 120 * 1000
+local RentalWarnedKey = nil
+
+local function WarnRentalExpiry(booth)
+    local expiresAtMs = tonumber(booth and booth.expiresAtMs) or 0
+    if expiresAtMs <= 0 then return end
+    local serverNowMs = tonumber(booth.serverNowMs) or 0
+    if serverNowMs <= 0 then serverNowMs = os.time() * 1000 end
+    local remainingMs = expiresAtMs - serverNowMs
+    if remainingMs <= 0 or remainingMs > RENTAL_WARN_MS then return end
+
+    local key = ('%s|%s'):format(tostring(booth.questId), tostring(expiresAtMs))
+    if RentalWarnedKey == key then return end
+    RentalWarnedKey = key
+    Notify('⏰ 还剩 2 分钟，超时将没收押金', 'error', 8000)
+end
+
 local function PushStatus(booth, now)
     local pending = booth.pendingUntil and now < booth.pendingUntil
     local inbound = ActiveOffer and not ActiveOffer.arrived
@@ -819,6 +840,9 @@ RegisterNetEvent('quest:client:vendorState', function(payload)
         pendingUntil = sameState and previous.pendingUntil or nil,
     }
     Booths[boothNetId] = booth
+
+    -- 到期预警走既有 state 推送：服务端每秒推一次，只有摊主会收到 expiresAtMs。
+    WarnRentalExpiry(booth)
 
     if payload.reason == 'opened' then
         -- 新一轮会话的 offer 序号从 1 重新开始（offerId 是 citizenid + seq）。

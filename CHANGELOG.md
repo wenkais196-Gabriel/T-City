@@ -62,6 +62,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Fixed
+- **租赁到期没有任何收摊路径：到点强制失败并没收押金（#509）**：
+  `QuestRental.Open` 按 `max_minutes` 排一次性 `SetTimeout`（不新开轮询）；
+  到点 `QuestRental.HandleTimeout` 先重新校验会话仍在且 `questId + startedAt` 一致
+  （玩家已还车 / 放弃 / 换任务时什么都不做），再 `Close('timeout')` 把押金全额抵扣租金
+  （`refund = 0`、`rent = deposit`、`capped = true`），随后走 `FailQuest('rental_timeout')`
+  与既有 `CloseFor → RemoveBooth` 路径回收摊位/推车，并照常发 6 行账单。
+  客户端用 `vendorState.expiresAtMs` 算剩余，≤120 s 时 HUD 计时变红、每会话只提醒一次。
+  新增 `tests/unit/layer3_business/test_rental_timeout.py`（8 条不变量 + 删 timeout 分支 /
+  删 startedAt 校验两条反向控制）。
 - **热狗钱路零日志：成交 / 拒单 / 制作 / 结算不可 grep（#500）**：
   `quest_vendor_bridge.lua` 补四类可 grep 行 —— 成交成功
   `[vendor] 售出 <item> ×<count> $<金额> 现金 <before>→<after> 成品 <stock>`、
