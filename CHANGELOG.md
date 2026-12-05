@@ -75,7 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   「顾客在等您」，只有顾客在途且没有到店报价时才显示距离；距离提示超过 60 秒或 ped 被删即清空。
   两个纯函数放在 `-- [quest-hotdog-readout]` 标记块里，新增
   `T-CityLite.base/tests/unit/layer3_business/test_hotdog_readout.py` 真跑源码
-  （删除「有报价」分支的反向控制必须变红）。
+  （删除「有报价」分支的反向控制必须变红）。三个热狗探针（departure / vendor-keys / readout）
+  的公共骨架抽到 `T-CityLite.base/tests/unit/layer3_business/fixtures/probe_lib.lua`，
+  统一读源码 / 抽标记块 / 输出一行 JSON，消除 SonarCloud 新代码重复告警。
 - **手机「已结算」恒报 bad_id：GetQuestReceipts 只认 citizenid，手机传的是 source（#511）**：
   `T-CityLite.base/resources/[custom]/custom-quest/server/main.lua` 的导出现在同时接受
   number(source) 与 string(citizenid)：number 经 `exports['qb-core']:GetPlayer` 解析

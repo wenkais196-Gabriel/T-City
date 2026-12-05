@@ -12,33 +12,20 @@ custom-ui 的全局输入层上。修复把「vk + 面板状态 → action」抽
 """
 from __future__ import annotations
 
-import shutil
-import subprocess
 from pathlib import Path
+
+from probe_runner import assert_failed, assert_green, payload, result_of, run_probe
 
 BASE = Path(__file__).resolve().parents[3]
 CLIENT = BASE / "resources/[custom]/custom-quest/client/quest_hotdog_vendor_client.lua"
 PROBE = Path(__file__).with_name("fixtures") / "hotdog_vendor_keys_probe.lua"
 
-#: 优先 .exe：Windows PATH 里裸名 lua5.4 会被当成 .4 文档弹「选择一个应用」。
-LUA = shutil.which("lua5.4.exe") or shutil.which("lua5.4")
 
-
-def run_probe(source: Path) -> subprocess.CompletedProcess[str]:
-    assert LUA, "需要 lua5.4 / lua5.4.exe"
-    return subprocess.run(
-        [LUA, str(PROBE), str(source)],
-        capture_output=True, encoding="utf-8", errors="replace",
-        timeout=60, stdin=subprocess.DEVNULL,
-    )
-
-
-def assert_green(source: Path) -> str:
-    proc = run_probe(source)
-    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
-    assert "SUMMARY" in proc.stdout
-    assert "FAIL" not in proc.stdout
-    return proc.stdout
+def assert_green_source(source: Path) -> dict:
+    proc = run_probe(PROBE, source)
+    data = payload(proc)
+    assert_green(proc, data)
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -47,14 +34,14 @@ def assert_green(source: Path) -> str:
 
 
 def test_vendor_key_map_detects_panel_state_matrix():
-    stdout = assert_green(CLIENT)
+    data = assert_green_source(CLIENT)
     # 映射表本身必须真的跑了，不能是「0 个用例也算过」。
     for name in ("offer_y_accepts", "offer_n_rejects", "menu_enter_buys", "near_g_cooks"):
-        assert name in stdout, f"探针没有跑到 {name}：\n{stdout}"
+        assert result_of(data, name) is not None, f"探针没有跑到 {name}：\n{data}"
 
 
 def test_vendor_key_poll_wiring_detects_missing_raw_path():
-    stdout = assert_green(CLIENT)
+    data = assert_green_source(CLIENT)
     for name in (
         "raw_key_native_used",
         "poll_called_from_main_loop",
@@ -62,7 +49,7 @@ def test_vendor_key_poll_wiring_detects_missing_raw_path():
         "offer_does_not_acquire_focus",
         "resolve_sends_vendor_action",
     ):
-        assert name in stdout, f"探针没有跑到 {name}：\n{stdout}"
+        assert result_of(data, name) is not None, f"探针没有跑到 {name}：\n{data}"
 
 
 # ---------------------------------------------------------------------------
@@ -77,10 +64,9 @@ def test_reverse_wrong_y_vk_is_rejected(tmp_path: Path):
     target = tmp_path / "quest_hotdog_vendor_client_wrong_y.lua"
     target.write_text(mutated, encoding="utf-8")
 
-    proc = run_probe(target)
-    assert proc.returncode != 0, (
-        "把 Y 的 VK 改错后探针仍然通过 —— 映射断言没有咬住\n" + proc.stdout)
-    assert "offer_y_accepts" in proc.stdout and "FAIL" in proc.stdout
+    proc = run_probe(PROBE, target)
+    data = payload(proc)
+    assert_failed(proc, data, "offer_y_accepts")
 
 
 def test_reverse_offer_focus_regrab_is_rejected(tmp_path: Path):
@@ -91,7 +77,6 @@ def test_reverse_offer_focus_regrab_is_rejected(tmp_path: Path):
     target = tmp_path / "quest_hotdog_vendor_client_focus_regrab.lua"
     target.write_text(mutated, encoding="utf-8")
 
-    proc = run_probe(target)
-    assert proc.returncode != 0, (
-        "报价重新抢焦点后探针仍然通过 —— #490 的焦点修复没有咬住\n" + proc.stdout)
-    assert "offer_does_not_acquire_focus" in proc.stdout and "FAIL" in proc.stdout
+    proc = run_probe(PROBE, target)
+    data = payload(proc)
+    assert_failed(proc, data, "offer_does_not_acquire_focus")

@@ -20,37 +20,24 @@
 """
 from __future__ import annotations
 
-import shutil
-import subprocess
 from pathlib import Path
+
+from probe_runner import assert_failed, assert_green, payload, result_of, run_probe
 
 BASE = Path(__file__).resolve().parents[3]
 CLIENT = BASE / "resources/[custom]/custom-quest/client/quest_hotdog_vendor_client.lua"
 PROBE = Path(__file__).with_name("fixtures") / "hotdog_readout_probe.lua"
 
-#: 优先 .exe：Windows PATH 里裸名 lua5.4 会被当成 .4 文档弹「选择一个应用」。
-LUA = shutil.which("lua5.4.exe") or shutil.which("lua5.4")
 
-
-def run_probe(source: Path) -> subprocess.CompletedProcess[str]:
-    assert LUA, "需要 lua5.4 / lua5.4.exe"
-    return subprocess.run(
-        [LUA, str(PROBE), str(source)],
-        capture_output=True, encoding="utf-8", errors="replace",
-        timeout=60, stdin=subprocess.DEVNULL,
-    )
-
-
-def assert_case(name: str) -> str:
+def assert_case(name: str) -> dict:
     """真实仓库必须全绿，且指定用例真的跑到了。"""
-    proc = run_probe(CLIENT)
-    assert proc.returncode == 0, f"{proc.stdout}\n{proc.stderr}"
-    assert "SUMMARY" in proc.stdout
-    line = next((row for row in proc.stdout.splitlines()
-                 if row.startswith(name + " ")), None)
-    assert line is not None, f"探针没有跑到 {name}：\n{proc.stdout}"
-    assert " OK " in line, line
-    return line
+    proc = run_probe(PROBE, CLIENT)
+    data = payload(proc)
+    assert_green(proc, data)
+    row = result_of(data, name)
+    assert row is not None, f"探针没有跑到 {name}：\n{proc.stdout}"
+    assert row["ok"] is True, row
+    return row
 
 
 # ---------------------------------------------------------------------------
@@ -100,7 +87,6 @@ def test_reverse_removing_offer_branch_is_rejected(tmp_path: Path):
     target = tmp_path / "quest_hotdog_vendor_client_no_offer_priority.lua"
     target.write_text(source.replace(branch, "", 1), encoding="utf-8")
 
-    proc = run_probe(target)
-    assert proc.returncode != 0, (
-        "删掉「有报价」分支后探针仍然通过 —— 到店优先没有咬住\n" + proc.stdout)
-    assert "hint_offer_wins" in proc.stdout and "FAIL" in proc.stdout
+    proc = run_probe(PROBE, target)
+    data = payload(proc)
+    assert_failed(proc, data, "hint_offer_wins")
