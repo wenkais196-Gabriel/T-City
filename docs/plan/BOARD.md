@@ -30,6 +30,7 @@
 | [计划：产业 × 犯罪双轨闭环（脏钱载体 → 洗钱前台 → 风险 → 警匪动态）](industry-ops/14-plan.md) | active | 5 | 0 | 0 | S0 未开始 | 2026-11-30 |
 | [热狗摊：开发计划（据 UX 规格 §10 拆片）](jobs-content/11-hotdog-dev-plan.md) | active | 7 | 6 | 0 | S6 wip | 2026-11-17 |
 | [热狗摊：剩余工作分片计划（2026-11-17 分工版）](jobs-content/13-hotdog-remaining-plan.md) | active | 10 | 6 | 0 | C 未开始 | 2026-12-04 |
+| [职业完整度：执行计划（epic #473）](jobs-content/15-career-completeness-plan.md) | active | 8 | 5 | 0 | X 未开始 | 2026-12-05 |
 | [方案 B 落地计划（已拍板）](../police/B_PLAN.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-11-17 |
 | [优化批次（P6）调研与方案](../police/OPTIMIZATION_PLAN.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-11-17 |
 | [P4 — 警察调度 Agent 工具（实现清单）](../police/P4_AGENT.md) | active | 单片 | 1 | 0 | - | 2026-11-17 |

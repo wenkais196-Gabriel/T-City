@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Added
+- **职业完整度执行计划落库（epic #473 / #481）**：`docs/plan/jobs-content/15-career-completeness-plan.md` —— 7 条判据（入口/班次/产出物/结算/身份/风险/城市接口）、5 个已完成切片与其验收读数、3 条只差真机的未验证项、8 条明确不做、逐片回滚方式，以及施工中抓到并修掉的 6 类问题形状。
 - **环卫按件产出 + 废料变现（S2 / #477）**：
   - custom-market 的 config.lua 新增 `metalscrap`（basePrice 12 / minPrice 3 / maxPrice 40）与
     `glass`（basePrice 8 / minPrice 2 / maxPrice 30），卖出走既有 `service_market_Sell`；
