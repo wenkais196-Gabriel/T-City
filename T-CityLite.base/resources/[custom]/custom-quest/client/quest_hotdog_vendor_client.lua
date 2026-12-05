@@ -75,6 +75,7 @@ local BUY_DEBOUNCE_MS = 1500    -- 本地防连点；真正的频率闸在服务
 local WAIT_IDLE      = 500      -- 没有任何摊位时
 local WAIT_FAR       = 150      -- 有摊位但玩家不在范围内
 local WAIT_NEAR      = 0        -- 玩家在范围内 / 报价 / 菜单
+local WAIT_DEPART    = 250      -- 有顾客在离场：走位是 native 任务，250 ms 够用
 
 -- 服务端时间戳与客户端 GetGameTimer 不同源时的兜底耐心。
 -- 45s 是 server/quest_vendor.lua 的默认 patience_ms；只有在接线方既没给
@@ -121,6 +122,7 @@ local Booths = {}          -- [boothNetId] = booth 记录
 local ActiveOffer = nil    -- 当前报价（同一时刻只显示一个）
 local BuyMenu = nil        -- 购买菜单
 local ResolvedOffers = {}  -- 已按过 Y/N 的 offerId，防止重复事件把面板弹回来
+local DepartingCustomers = {} -- [ped] = 离场记录；不挂在 ActiveOffer 上，不占进店名额
 
 -- ==============================================================
 -- 小工具
@@ -342,6 +344,205 @@ local function PickSpawnPoint(boothCoords, angleDeg, distanceM)
     }
 end
 -- [quest-hotdog-inbound] end
+
+-- ==============================================================
+-- 顾客离场：到店 → 交易 → 走人，完整生命周期（#507）
+--
+-- 真机：成交后 NPC 原地不动，后来的顾客继续刷，最后十几个人挤在摊前。
+-- 现在每位顾客都要走完「等待 → 离场」，由既有主循环增量推进：
+--   * 成交：短动作（≤1.5 s）→ 沿来路方向走 25–40 m → 到达或 15 s 超时删 ped；
+--   * 拒绝：不满动作（≤1 s）→ 同上；
+--   * 报价超时：不播动作，直接走；
+--   * 会话结束（收摊 / 失败 / 断线 / 资源停止）：一次删掉本摊全部顾客。
+-- 离场记录与 ActiveOffer 分开存：离场中的 ped 不占下一位顾客的进店名额。
+-- ==============================================================
+
+-- [quest-hotdog-departure] begin
+-- 动作只有四种（调用方按 kind 执行 native）：
+--   clear_all  会话结束：一次清掉本摊全部顾客（含离场中的）
+--   pose_leave 先原地播动作，动作结束再走（pose = 'wave' | 'sulk'）
+--   leave      不播动作，直接走
+--   delete     这一位走完（到达或超时），删掉
+local DEPART_POSE_DEAL_MS = 1200       -- 成交动作，上限 1.5 s
+local DEPART_POSE_REJECT_MS = 900      -- 拒绝动作，上限 1 s
+local DEPART_WALK_TIMEOUT_MS = 15000   -- 离场走位上限
+
+--- 纯状态机：顾客记录 + 事件 → 动作（nil = 不用做事）。
+---@param customer table|nil { state='waiting'|'posing'|'walking', walkDeadlineMs=number|nil }
+---@param event string 'deal'|'reject'|'timeout'|'pose_done'|'arrived'|'tick'|'session_end'
+---@param now number|nil 主循环时钟（GetGameTimer）
+---@return table|nil action
+local function DepartureAction(customer, event, now)
+    if type(customer) ~= 'table' then return nil end
+
+    -- 会话结束优先于个人状态：等待 / 播动作 / 走到一半的都一起清。
+    if event == 'session_end' then return { kind = 'clear_all' } end
+
+    local state = customer.state
+    if state == 'walking' then
+        if event == 'arrived' then return { kind = 'delete' } end
+        if event == 'tick' then
+            local deadline = tonumber(customer.walkDeadlineMs) or 0
+            local clock = tonumber(now) or 0
+            if deadline > 0 and clock >= deadline then return { kind = 'delete' } end
+        end
+        return nil
+    end
+
+    if state == 'posing' then
+        if event == 'pose_done' then return { kind = 'leave' } end
+        return nil
+    end
+
+    if state == 'waiting' then
+        if event == 'deal' then
+            return { kind = 'pose_leave', pose = 'wave', poseMs = DEPART_POSE_DEAL_MS }
+        end
+        if event == 'reject' then
+            return { kind = 'pose_leave', pose = 'sulk', poseMs = DEPART_POSE_REJECT_MS }
+        end
+        if event == 'timeout' then return { kind = 'leave' } end
+    end
+    return nil
+end
+-- [quest-hotdog-departure] end
+
+local DEPART_WALK_MIN_M = 25.0        -- 离场点距摊位至少这么远
+local DEPART_WALK_MAX_M = 40.0        -- 离场点距摊位最多这么远
+local DEPART_ARRIVE_M = 2.0           -- 走到离场点这么近就算到达
+
+--- 删除一个顾客 ped，并从离场登记表里删掉。
+local function DeleteCustomerPed(ped)
+    if not ped then return end
+    if NativeBool(DoesEntityExist(ped)) then
+        pcall(function()
+            SetEntityAsMissionEntity(ped, true, true)
+            DeleteEntity(ped)
+        end)
+    end
+    DepartingCustomers[ped] = nil
+end
+
+--- 会话结束：一次删掉本摊全部顾客。filter=nil 清全部（资源停止）。
+--- filter 可带 questId / boothNetId，命中任一就算本摊。
+local function ClearDepartingCustomers(filter)
+    for ped, record in pairs(DepartingCustomers) do
+        local match = filter == nil
+            or (filter.questId ~= nil and record.questId == filter.questId)
+            or (filter.boothNetId ~= nil and filter.boothNetId ~= 0
+                and record.boothNetId == filter.boothNetId)
+        if match then DeleteCustomerPed(ped) end
+    end
+end
+
+--- 执行状态机动作。所有 native 都 pcall：ped 可能在动作落地前被别的脚本删掉。
+local function ApplyDepartureAction(record, action, now)
+    if type(record) ~= 'table' or type(action) ~= 'table' then return end
+    local ped = record.ped
+    if not ped then return end
+
+    if action.kind == 'pose_leave' then
+        record.state = 'posing'
+        record.pose = action.pose
+        record.poseUntilMs = now + (tonumber(action.poseMs) or 0)
+        -- 成交用开心动作，拒绝用不满动作；动作结束后由主循环切到走位。
+        local scenario = action.pose == 'wave'
+            and 'WORLD_HUMAN_CHEERING' or 'WORLD_HUMAN_STAND_IMPATIENT'
+        pcall(function()
+            FreezeEntityPosition(ped, true)
+            TaskStartScenarioInPlace(ped, scenario, 0, true)
+        end)
+        return
+    end
+
+    if action.kind == 'leave' then
+        record.state = 'walking'
+        record.walkDeadlineMs = now + DEPART_WALK_TIMEOUT_MS
+
+        local origin = record.boothCoords
+        if not origin then
+            local ok, coords = pcall(GetEntityCoords, ped)
+            if ok then origin = coords end
+        end
+        if not origin then
+            -- 连自己的坐标都拿不到：直接删，别留一个永远走不完的登记。
+            DeleteCustomerPed(ped)
+            return
+        end
+
+        -- 沿来路返回：生成点与摊位连线的同一角度，距离 25–40 m。
+        local angle = tonumber(record.angleDeg) or math.random(0, 359)
+        local distance = math.random(math.floor(DEPART_WALK_MIN_M),
+            math.floor(DEPART_WALK_MAX_M))
+        record.exit = PickSpawnPoint(origin, angle, distance)
+
+        -- 不瞬移：离场只发走位任务；途中被删是允许的。
+        pcall(function()
+            ClearPedTasks(ped)
+            FreezeEntityPosition(ped, false)
+            TaskGoToCoordAnyMeans(ped, record.exit.x, record.exit.y, record.exit.z,
+                1.0, 0, false, 786603, 0.0)
+        end)
+        return
+    end
+
+    if action.kind == 'delete' then
+        DeleteCustomerPed(ped)
+        return
+    end
+
+    if action.kind == 'clear_all' then
+        ClearDepartingCustomers()
+    end
+end
+
+--- 开始离场。offer 只用于拿摊位坐标 / 来路角度 / questId / boothNetId。
+local function BeginCustomerDeparture(ped, event, offer)
+    if not ped or not NativeBool(DoesEntityExist(ped)) then return end
+    if DepartingCustomers[ped] then return end   -- 已经在离场，不重复登记
+
+    local record = {
+        ped = ped,
+        state = 'waiting',
+        questId = offer and offer.questId or nil,
+        boothNetId = offer and offer.boothNetId or 0,
+        boothCoords = offer and offer.boothCoords or nil,
+        angleDeg = offer and offer.inboundAngleDeg or nil,
+    }
+    DepartingCustomers[ped] = record
+    local now = GetGameTimer()
+    ApplyDepartureAction(record, DepartureAction(record, event, now), now)
+end
+
+--- 主循环每轮调用：动作结束 → 走位 → 到达/超时删除。不新开轮询。
+local function UpdateDepartingCustomers(now)
+    for ped, record in pairs(DepartingCustomers) do
+        if not NativeBool(DoesEntityExist(ped)) then
+            -- 已被别的路径删掉（例如玩家死亡 / 会话清理）：只删登记。
+            DepartingCustomers[ped] = nil
+        else
+            local event = nil
+            if record.state == 'posing' then
+                if now >= (record.poseUntilMs or 0) then event = 'pose_done' end
+            elseif record.state == 'walking' then
+                local exit = record.exit
+                if exit then
+                    local coords = GetEntityCoords(ped)
+                    local dx, dy = coords.x - exit.x, coords.y - exit.y
+                    if (dx * dx + dy * dy) <= DEPART_ARRIVE_M * DEPART_ARRIVE_M then
+                        event = 'arrived'
+                    end
+                end
+                if not event and now >= (record.walkDeadlineMs or 0) then
+                    event = 'tick'
+                end
+            end
+            if event then
+                ApplyDepartureAction(record, DepartureAction(record, event, now), now)
+            end
+        end
+    end
+end
 
 local INBOUND_ARRIVE_M = 2.4          -- 走到摊位外这么远就进 WAITING
 local INBOUND_TIMEOUT_MS = 45000      -- 走位上限；超时拉到位，不让面板永远等
@@ -584,6 +785,18 @@ local function HideBuyerHint()
     NuiMirror.hintSig = nil
     NuiSend({ action = 'hint', visible = false })
 end
+-- 会话结束类原因：顾客不等 15 s 走位，随会话一起清掉。
+-- 其余原因（timeout / server_cleared / dead / nui_close / replaced）走正常离场。
+local SESSION_END_REASONS = {
+    booth_closed = true,
+    reopened = true,
+    completed = true,
+    failed = true,
+    abandoned = true,
+    dropped = true,
+    resourceStop = true,
+}
+
 local function ClearOffer(reason)
     local offer = ActiveOffer
     ActiveOffer = nil
@@ -592,8 +805,22 @@ local function ClearOffer(reason)
 
     -- localPed 归客户端（走位顾客）；npcOwned 是接线方明确把网络 ped 的
     -- 删除权交给客户端时才动，避免和服务端生成方重复删除打架。
-    if offer.localPed and NativeBool(DoesEntityExist(offer.localPed)) then
-        DeleteEntity(offer.localPed)
+    if offer.localPed then
+        if SESSION_END_REASONS[reason] then
+            -- 会话结束：不演离场动作，本摊顾客一次清完。
+            ClearDepartingCustomers({
+                questId = offer.questId,
+                boothNetId = offer.boothNetId,
+            })
+            if NativeBool(DoesEntityExist(offer.localPed)) then
+                DeleteEntity(offer.localPed)
+            end
+            DepartingCustomers[offer.localPed] = nil
+        else
+            -- 成交 / 拒绝在 ResolveOffer 里已经先登记；这里兜住超时、换人、
+            -- 玩家死亡、Esc 关面板等路径：顾客直接走，不播动作。
+            BeginCustomerDeparture(offer.localPed, 'timeout', offer)
+        end
     end
     if offer.npcOwned and offer.npcNetId > 0 then
         local entity = NetworkGetEntityFromNetworkId(offer.npcNetId)
@@ -725,12 +952,17 @@ local function CleanupQuest(questId, reason)
         for netId, booth in pairs(Booths) do
             if booth.questId == questId then
                 Booths[netId] = nil
+                -- 会话结束：本摊还在离场的顾客也一起删掉。
+                ClearDepartingCustomers({ boothNetId = netId })
             end
         end
+        -- 摊位记录已经不在时，按 questId 兜底收掉离场登记。
+        ClearDepartingCustomers({ questId = questId })
     else
         ClearOffer(reason)
         ClearBuyMenu()
         Booths = {}
+        ClearDepartingCustomers()
     end
 end
 
@@ -863,6 +1095,8 @@ RegisterNetEvent('quest:client:vendorState', function(payload)
         if BuyMenu and BuyMenu.boothNetId == boothNetId then
             ClearBuyMenu()
         end
+        -- 收摊 = 会话结束：本摊所有顾客（含已经走到一半的）一次删完。
+        ClearDepartingCustomers({ questId = questId, boothNetId = boothNetId })
         if booth.isOwner then
             ResolvedOffers = {}
         end
@@ -953,6 +1187,8 @@ RegisterNetEvent('quest:client:vendorOffer', function(payload)
         ClearOffer('replaced')
     end
 
+    local boothCoords = CoordsFromPayload(payload, math.floor(NumberOr(payload.boothNetId, 0)))
+
     ActiveOffer = {
         offerId = offerId,
         questId = type(payload.questId) == 'string' and payload.questId or nil,
@@ -973,6 +1209,9 @@ RegisterNetEvent('quest:client:vendorOffer', function(payload)
         receivedAt = now,
         initialMs = math.max(1000, remaining),
         npcOwned = payload.npcOwned == true or payload.npc_owned == true,
+        -- 离场要用：摊位坐标 + 生成时的来路角度（SpawnCustomerPed 回来后补）。
+        boothCoords = boothCoords,
+        inboundAngleDeg = nil,
         localPed = nil,
     }
 
@@ -980,7 +1219,6 @@ RegisterNetEvent('quest:client:vendorOffer', function(payload)
     -- 回调里直接调。生成完先确认「还是这一张报价」再挂上去，否则会把刚被替换掉的
     -- 报价的 ped 挂到新报价上（然后两边都不会删）。
     local wantOfferId = offerId
-    local boothCoords = CoordsFromPayload(payload, math.floor(NumberOr(payload.boothNetId, 0)))
     CreateThread(function()
         local ped, inbound = SpawnCustomerPed(boothCoords)
         if not ped then
@@ -999,6 +1237,8 @@ RegisterNetEvent('quest:client:vendorOffer', function(payload)
         end
         ActiveOffer.localPed = ped
         ActiveOffer.inboundDistance = inbound and inbound.distance or nil
+        -- 来路角度：从摊位指向生成点；离场沿同一角度走回去。
+        ActiveOffer.inboundAngleDeg = inbound and inbound.angleDeg or nil
         -- 生成后的前 3 秒由主循环每帧续期「不与玩家碰撞」，避免把玩家挤飞。
         ActiveOffer.noCollisionUntil = GetGameTimer() + INBOUND_NO_COLLISION_MS
         -- 从生成那一刻开始算走位预算；到位/超时后面板才会出现。
@@ -1111,6 +1351,11 @@ local function ResolveOffer(accept)
     ActiveOffer = nil
     ResolvedOffers[offer.offerId] = true
     HideOffer()
+
+    -- #507：交易结束先登记离场（成交播短动作、拒绝播不满动作），
+    -- 之后由主循环推进走位与删除。客户端没有成交回执事件，这里按玩家的
+    -- 选择处理；服务端拒绝只会影响钱/库存，不会把已经在走的顾客留下。
+    BeginCustomerDeparture(offer.localPed, accept and 'deal' or 'reject', offer)
 
     -- 唯一一条客户端 → 服务端出口：服务端按 offerId 反查会话，再判过期 / 库存 /
     -- 距离 / 归属。客户端只报“我选了哪个”，不带金额和库存结论。
@@ -1499,12 +1744,18 @@ CreateThread(function()
     while true do
         local boothCount = 0
         for _ in pairs(Booths) do boothCount = boothCount + 1 end
+        local departingCount = 0
+        for _ in pairs(DepartingCustomers) do departingCount = departingCount + 1 end
 
         local sleep = WAIT_IDLE
         if ActiveOffer or BuyMenu then
             sleep = WAIT_NEAR
         elseif boothCount > 0 then
             sleep = WAIT_FAR
+        end
+        -- 有人还在离场：250 ms 推进一次（走位本身是 native 任务）。
+        if departingCount > 0 and sleep > WAIT_DEPART then
+            sleep = WAIT_DEPART
         end
 
         local now = GetGameTimer()
@@ -1520,6 +1771,10 @@ CreateThread(function()
 
         -- 旁观者记录没有服务端更新来源之后（离开广播半径），必须清掉。
         PruneBystanderBooths(pedCoords)
+
+        -- #507：离场状态机复用这条主循环（不新开 while true）：
+        -- 动作结束 → 走位；到达或 15 s 超时 → 删 ped。
+        UpdateDepartingCustomers(now)
 
         -- 报价到 0 自动消失；不替玩家成交（服务端 Tick 也会判过期）。
         if ActiveOffer and (dead or now >= ActiveOffer.expiresAt) then
