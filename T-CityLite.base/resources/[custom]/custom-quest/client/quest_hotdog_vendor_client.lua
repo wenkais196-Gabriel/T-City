@@ -11,8 +11,9 @@
 --   * 价格、库存、能不能买全部由 server/quest_vendor.lua 决定；本文件用
 --     vendorState 的数字只做显示。按下 Enter 时不带金额、不带库存判断结果，
 --     也不把本地禁用当成权限（面板隐藏 ≠ 授权）。
---   * 唯一的客户端 → 服务端出口是 quest:server:vendorAction（action='purchase'）。
---     开卖/收摊/成交/拒绝都走本地 TriggerEvent，由接线方转成服务端动作。
+--   * 客户端 → 服务端的动作全部走 quest:server:vendorAction
+--     （accept / reject / purchase / cook / close）；服务端按 offerId / boothNetId
+--     反查会话后再裁决。本文件不自己算价格、库存或成交结果。
 --
 -- 事件契约（只接收两条下行事件）：
 --   quest:client:vendorState { questId, boothNetId, coords, state, stock, raw,
@@ -21,7 +22,9 @@
 --                              expiresAt, remainingMs, inboundMs, patienceMs }
 --
 -- 键位（RegisterKeyMapping，玩家可在游戏设置里改）：
---   E = 摊主开卖/收摊；Y = 成交；N = 拒绝；ALT = 玩家购买菜单。
+--   E = 摊主开卖/收摊；G = 做热狗；Y = 成交；N = 拒绝；ALT = 玩家购买菜单。
+--   面板可见时 RegisterKeyMapping 可能因 NUI 焦点不再派发，主循环另有
+--   IsRawKeyDown 边沿轮询兜底（见 [quest-hotdog-vendor-keys] 标记块）。
 --   ⚠️ 与 UX 规格 §5.1 的差异：规格用 G 开卖/打烊、ALT 走 qb-target；
 --      本片按任务书用 E / ALT。ALT 会同时触发 qb-target（它默认也绑 LMENU），
 --      真机如果两套 UI 打架，应改成 qb-target 的一个选项或换键。
@@ -65,6 +68,7 @@ local CONTROL_FRONTEND_CANCEL2 = 202
 
 local OWNER_DISTANCE = 3.0      -- 摊主状态条 / 开卖收摊
 local BUYER_DISTANCE = 2.5      -- 玩家购买菜单
+local KEY_POLL_DISTANCE = 3.0   -- #490：距任一摊位这么近就轮询原始按键（E/G）
 local PUBLIC_CLEAR_DISTANCE = 12.0  -- 超过它就不再收到广播，清掉旁观者记录（服务端半径 10 m + 2 m 余量）
 local PENDING_MS     = 3000     -- 发出开卖/收摊请求后等新 vendorState 的窗口
 local BUY_DEBOUNCE_MS = 1500    -- 本地防连点；真正的频率闸在服务端
@@ -171,6 +175,13 @@ local function UiHasFocus()
     local nui = type(IsNuiFocused) == 'function' and NativeBool(IsNuiFocused())
     local pause = type(IsPauseMenuActive) == 'function' and NativeBool(IsPauseMenuActive())
     return nui or pause
+end
+
+--- 报价面板开着（且顾客已到位）时，E/G 必须无效。
+--- #490 起报价不再申请 NUI 焦点，旧代码靠 Focus.IsActive() 顺带挡住 E/G 的前提没了；
+--- UX §3.7「报价打开时不能做热狗/打烊」必须显式判，否则 E 会把摊子关了、G 会开小游戏。
+local function OfferModalActive()
+    return ActiveOffer ~= nil and ActiveOffer.arrived == true
 end
 
 local function IsDeadPed(ped)
@@ -492,7 +503,8 @@ local function PushOffer()
             NuiMirror.offerSig = ''
             NuiSend({ action = 'offer', visible = false })
         end
-        -- 报价被 ResolveOffer 直接置空时不会走 HideOffer；这里兜底放焦点。
+        -- 报价被 ResolveOffer 直接置空时不会走 HideOffer；这里兜底释放可能残留的
+        -- owner（#490 起报价不再申请焦点，Release 是幂等的，留着防旧版本热重载）。
         Focus.ReleaseOwner('offer')
         return
     end
@@ -522,9 +534,11 @@ local function PushOffer()
         })
     end
 
-    -- 先渲染、再抢焦点（story-engine 的焦点顺序红线）。sig 没变也要登记一次：
-    -- 登记是幂等的，焦点被别的资源改掉后下一帧能补回来。
-    Focus.Acquire('offer')
+    -- 报价面板是纯展示 + 键位提示，#490 起**不再申请 NUI 焦点**：
+    --   * 面板不需要 CEF 输入，按键由主循环的 IsRawKeyDown 轮询负责；
+    --   * 一旦抢焦点，RegisterKeyMapping 不再派发，而 CEF 的 keydown 又可能落在
+    --     custom-ui 的全局输入层上 —— 两条路径会同时死（真机已取证）。
+    -- 购买菜单仍然申请焦点（它有鼠标行点击），但菜单键同样有原始按键兜底。
 end
 
 --- 买家提示（ALT 购买 / 摊主不在 / 打烊）
@@ -973,8 +987,8 @@ end)
 -- ==============================================================
 
 local function HandleOwnerInteract()
-    -- 报价面板拿着焦点时 E 不该穿透到摊位（面板里的 Y/N 才是当前动作）。
-    if UiHasFocus() or Focus.IsActive() then return end
+    -- 报价面板开着时 E 不该穿透到摊位（面板里的 Y/N 才是当前动作）。
+    if UiHasFocus() or Focus.IsActive() or OfferModalActive() then return end
 
     local now = GetGameTimer()
     local ped = PlayerPedId()
@@ -1011,7 +1025,7 @@ end
 local cookPending = false
 
 local function HandleCook(ped)
-    if UiHasFocus() or Focus.IsActive() then return end
+    if UiHasFocus() or Focus.IsActive() or OfferModalActive() then return end
     local booth = NearestBooth(GetEntityCoords(ped), OWNER_DISTANCE, true)
     if not booth or booth.state ~= 'open' then return end
     if cookPending then return end
@@ -1048,7 +1062,11 @@ end)
 -- ==============================================================
 
 local function ResolveOffer(accept)
-    if UiHasFocus() then return end
+    -- 不查 IsNuiFocused：本服 custom-ui 的全局输入层可能持有 NUI 焦点，而报价面板
+    -- 自己不需要 CEF 输入（#490）。暂停菜单期间仍然不响应，避免 Y/N 穿透。
+    if type(IsPauseMenuActive) == 'function' and NativeBool(IsPauseMenuActive()) then
+        return
+    end
     if IsDeadPed(PlayerPedId()) then
         ClearOffer('dead')
         return
@@ -1068,12 +1086,14 @@ local function ResolveOffer(accept)
     -- 先本地收起，避免连按 Y/N 对同一 offerId 发两次。
     ActiveOffer = nil
     ResolvedOffers[offer.offerId] = true
+    HideOffer()
 
-    if accept then
-        TriggerEvent('quest:hotdog:acceptOffer', offer.offerId)
-    else
-        TriggerEvent('quest:hotdog:rejectOffer', offer.offerId)
-    end
+    -- 唯一一条客户端 → 服务端出口：服务端按 offerId 反查会话，再判过期 / 库存 /
+    -- 距离 / 归属。客户端只报“我选了哪个”，不带金额和库存结论。
+    -- （#490 前这里是本地 TriggerEvent，但全仓没有任何监听者，服务端永远收不到
+    -- accept/reject —— 真机表现为面板超时、库存和收入都不动。）
+    TriggerServerEvent('quest:server:vendorAction',
+        accept and 'accept' or 'reject', { offerId = offer.offerId })
 end
 
 -- ==============================================================
@@ -1211,10 +1231,11 @@ end
 -- ==============================================================
 -- 键盘动作去重：CEF keydown 与 Lua 原生按键是两条路径
 --
--- 焦点开着（keepInput=true）时，同一颗键可能同时被：
---   * HTML 的 keydown 收到 → post('vendorKey' / 'offerAction')
---   * 游戏侧 RegisterKeyMapping / 控制号轮询收到 → 同一个 Lua 函数
--- 两条都执行会双发（成交两次、菜单跳两格）。这里按“动作”做 250ms 去重：
+-- 同一颗键可能同时被三条路径收到：
+--   * HTML 的 keydown → post('vendorKey' / 'offerAction')
+--   * 游戏侧 RegisterKeyMapping / 控制号轮询 → 同一个 Lua 函数
+--   * 主循环的 IsRawKeyDown 边沿轮询 → DispatchVendorAction
+-- 多条都执行会双发（成交两次、菜单跳两格）。这里按“动作”做 250ms 去重：
 -- 先到的那条执行，后到的丢弃。只有一条路径能到时，它照常工作。
 -- ==============================================================
 
@@ -1258,9 +1279,117 @@ local function DispatchVendorAction(action)
         end
     elseif action == 'menu_close' then
         handler = function() ClearBuyMenu() end
+    elseif action == 'owner_interact' then
+        handler = function() HandleOwnerInteract() end
+    elseif action == 'owner_cook' then
+        handler = function() HandleCook(PlayerPedId()) end
     end
     if not handler then return false end
     return DispatchAction(action, handler)
+end
+
+-- ==============================================================
+-- 原始按键边沿（#490 的可靠路径）
+--
+-- 为什么不用 IsControlJustPressed：报价 / 购买菜单打开时，本服 custom-ui 的全局
+-- 输入层可能拿着 NUI 焦点；此时 RegisterKeyMapping 不派发，CEF 的 keydown 也落在
+-- 它自己的根文档上。IsRawKeyDown 读的是硬件按键，不经过控制映射和 NUI 焦点 ——
+-- 与 custom-phone/client/core/nav.lua 的写法一致（[custom]/AGENTS.md 已知坑第 2 条）。
+--
+-- 轮询挂在既有主循环上（不新开 while true）：只有报价 / 购买菜单可见，或玩家距
+-- 摊位 ≤ 3 m 时才读键；其余时候直接返回，不产生任何原生调用。
+-- 所有动作仍汇到 DispatchVendorAction，由 DispatchAction 做 250 ms 去重。
+-- ==============================================================
+
+-- [quest-hotdog-vendor-keys] begin
+-- Windows 虚拟键码（UX 规格：E/G/Y/N 不许改键）。
+local VK_E = 0x45
+local VK_G = 0x47
+local VK_Y = 0x59
+local VK_N = 0x4E
+local VK_ESC = 0x1B
+local VK_UP = 0x26
+local VK_DOWN = 0x28
+local VK_ENTER = 0x0D
+
+--- 纯函数：原始按键 + 当前面板状态 → 动作（nil = 不派发）。
+--- 状态优先级：购买菜单 > 报价 > 仅靠近摊位。
+---   * 菜单：↑/↓/Enter/Esc（鼠标行点击仍走 NUI 回调）；
+---   * 报价：Y/N/Esc。UX §3.7 明确“报价打开时不能做热狗/打烊”，所以 G/E 返回 nil；
+---   * 仅靠近：E=开卖/收摊，G=做热狗。
+---@param vk number|nil
+---@param state table|nil { offerVisible:boolean, menuVisible:boolean, nearBooth:boolean }
+---@return string|nil action
+local function VendorKeyAction(vk, state)
+    if type(vk) ~= 'number' or type(state) ~= 'table' then return nil end
+    local menu = state.menuVisible == true
+    local offer = state.offerVisible == true
+    local near = state.nearBooth == true
+
+    if menu then
+        if vk == VK_UP then return 'menu_up' end
+        if vk == VK_DOWN then return 'menu_down' end
+        if vk == VK_ENTER then return 'menu_buy' end
+        if vk == VK_ESC then return 'menu_close' end
+        return nil
+    end
+    if offer then
+        if vk == VK_Y then return 'offer_accept' end
+        if vk == VK_N then return 'offer_reject' end
+        if vk == VK_ESC then return 'offer_close' end
+        return nil
+    end
+    if near then
+        if vk == VK_E then return 'owner_interact' end
+        if vk == VK_G then return 'owner_cook' end
+    end
+    return nil
+end
+-- [quest-hotdog-vendor-keys] end
+
+local RAW_KEYS = { VK_E, VK_G, VK_Y, VK_N, VK_ESC, VK_UP, VK_DOWN, VK_ENTER }
+local RawPrev = {}
+local RawArmed = false
+
+--- 主循环每轮调用一次。state = { offerVisible, menuVisible, nearBooth }。
+local function PollVendorKeys(state)
+    if type(state) ~= 'table' then return end
+    local active = state.offerVisible == true or state.menuVisible == true
+        or state.nearBooth == true
+    if not active then
+        RawPrev = {}
+        RawArmed = false
+        return
+    end
+
+    -- 暂停菜单期间不派发：原始按键绕过控制映射，必须自己挡。
+    if type(IsPauseMenuActive) == 'function' and NativeBool(IsPauseMenuActive()) then
+        RawPrev = {}
+        RawArmed = false
+        return
+    end
+
+    -- 首帧只记基线：避免面板出现前就按住的键被补发一次。
+    if not RawArmed then
+        for index = 1, #RAW_KEYS do
+            local vk = RAW_KEYS[index]
+            RawPrev[vk] = IsRawKeyDown ~= nil and IsRawKeyDown(vk) == true or false
+        end
+        RawArmed = true
+        return
+    end
+
+    for index = 1, #RAW_KEYS do
+        local vk = RAW_KEYS[index]
+        local down = IsRawKeyDown ~= nil and IsRawKeyDown(vk) == true or false
+        if down and not RawPrev[vk] then
+            local action = VendorKeyAction(vk, state)
+            if action then
+                DispatchVendorAction(action)
+            end
+        end
+        RawPrev[vk] = down
+    end
 end
 
 local function UpdateBuyMenu(pedCoords, now)
@@ -1376,6 +1505,23 @@ CreateThread(function()
             ClearBuyMenu()
         end
 
+        -- #490：报价 / 菜单 / 距摊位 ≤ 3 m 时才轮询原始按键。
+        -- 放在绘制之前，菜单导航和 Y/N 在同一帧就能生效，不用再等一帧。
+        -- 这不是新轮询：复用本主循环，inactive 时直接返回、不调任何原生。
+        local keyState = {
+            offerVisible = ActiveOffer ~= nil and ActiveOffer.arrived == true,
+            menuVisible = BuyMenu ~= nil,
+            nearBooth = false,
+        }
+        for _, booth in pairs(Booths) do
+            if booth.coords and #(pedCoords - booth.coords) <= KEY_POLL_DISTANCE then
+                keyState.nearBooth = true
+                break
+            end
+        end
+        PollVendorKeys(keyState)
+        if keyState.nearBooth and not dead then sleep = WAIT_NEAR end
+
         if ActiveOffer then
             SustainInboundNoCollision(now)
             DrawOffer(now)
@@ -1424,16 +1570,17 @@ end)
 -- 为什么用 RegisterKeyMapping 而不是每帧 IsControlJustPressed(0, 38)：
 --   E / ALT 在别的资源里已经有绑定（qb-doorlock、qb-target），按键映射至少
 --   允许玩家在设置里改键。菜单导航同时支持 CEF keydown（上下/Enter/Esc）与
---   原生控制号；两条路径都汇到 DispatchAction 做 250ms 去重，不会双发。
+--   原生控制号；这些路径和 #490 的 IsRawKeyDown 轮询都汇到 DispatchVendorAction，
+--   由 DispatchAction 做 250ms 去重，不会双发。
 -- ==============================================================
 
 RegisterCommand('quest_hotdog_vendor_interact', function()
-    HandleOwnerInteract()
+    DispatchVendorAction('owner_interact')
 end, false)
 RegisterKeyMapping('quest_hotdog_vendor_interact', '热狗摊 · 开卖/收摊', 'keyboard', 'E')
 
 RegisterCommand('quest_hotdog_vendor_cook', function()
-    HandleCook(PlayerPedId())
+    DispatchVendorAction('owner_cook')
 end, false)
 RegisterKeyMapping('quest_hotdog_vendor_cook', '热狗摊 · 做热狗', 'keyboard', 'G')
 

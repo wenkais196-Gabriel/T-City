@@ -50,6 +50,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   持平（$335,840 vs $336,000）、有效税率单调、休闲 < 20%、重度 > 30%。同批修正了 12/22/30/38
   少收 6% 的初版档位。
 
+### Fixed
+- **热狗报价面板打开时 Y/N/G 全部失效（#490）**：报价不再抢 `SetNuiFocus`（纯展示 + 键位提示），
+  Y/N/Esc 改由既有主循环的 `IsRawKeyDown` 边沿轮询驱动，购买菜单保留焦点但同样有原始按键兜底，
+  所有路径仍汇入 250 ms 去重；同时把 `ResolveOffer` 从无人监听的本地事件接到既有的
+  `quest:server:vendorAction`（accept/reject），否则按键恢复后也不会成交。新增
+  `tests/unit/layer3_business/test_hotdog_vendor_keys.py`（Y vk 改错 / 报价重新抢焦点两条反向控制）。
+
 ### Added
 - **职业完整度执行计划落库（epic #473 / #481）**：`docs/plan/jobs-content/15-career-completeness-plan.md` —— 7 条判据（入口/班次/产出物/结算/身份/风险/城市接口）、5 个已完成切片与其验收读数、3 条只差真机的未验证项、8 条明确不做、逐片回滚方式，以及施工中抓到并修掉的 6 类问题形状。
 - **环卫按件产出 + 废料变现（S2 / #477）**：
