@@ -119,7 +119,11 @@ def test_taxi_config_is_wired_and_old_shell_is_hidden_from_catalog():
     config = CONFIG.read_text(encoding="utf-8")
     assert "id = 'taxi_shift'" in config
     assert "max_minutes = 20" in config
-    assert "require_job = 'taxi'" in config
+    # 班次制打工（2026-12-05 定）：与热狗摊一致，任何 civilian 都能接；
+    # 职业锁 `require_job` 必须**不在**，否则普通玩家在任务列表里看不到这个班次。
+    code = chr(10).join(line for line in config.splitlines() if not line.strip().startswith("--"))
+    assert "role = 'civilian'" in code
+    assert "require_job" not in code, "职业锁回来了 —— 普通玩家会在任务列表里看不到这个班次"
 
     old = OLD_SHELL.read_text(encoding="utf-8")
     assert "id = 'taxi_fare'" in old, "旧壳被删了 —— quest_econ 的受闸清单会解析不到"
