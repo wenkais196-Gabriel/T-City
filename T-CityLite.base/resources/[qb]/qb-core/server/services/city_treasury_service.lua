@@ -498,3 +498,9 @@ end)
 exports('CityTreasuryBalance', function(cb)
     return City.GetBalance(cb)
 end)
+
+-- 跨资源市政入账（如 custom-quest 的出租车抽成）：复用同一套 Deposit（审计 + ref 幂等），
+-- 不新写 SQL，也不允许别的资源直接写 bank_accounts 的 city 行。
+exports('CityTreasuryDeposit', function(amount, reason, ref, cb)
+    return City.Deposit(amount, reason, ref, cb)
+end)

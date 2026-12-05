@@ -155,6 +155,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tests/unit/layer3_business/test_hotdog_vendor_keys.py`（Y vk 改错 / 报价重新抢焦点两条反向控制）。
 
 ### Added
+- **出租车玩家乘客 + 里程计价（S4 / #480）**：custom-quest 的 server/taxi_trip.lua 把 taxi_fare 旧壳换成真正的玩家载客 ——
+  乘客在手机任务页叫车，在班且有 taxi 职业的司机收到**单播**派单；状态机 requested → accepted → arrived → on_trip →
+  completed / cancelled，非法迁移返回 (false, code)。里程由服务端在 on_trip 每 5 s 采样司机车辆坐标：相邻 >50 m 视为瞬移、
+  速度 <2 m/s 视为堵车，两段都不计；起步 $12（含首 500 m）、$1.8/km、等待 $0.3/s（超过 60 s 起算）。结算 5 行明细 + 净额
+  （起步 / 里程 / 等待 / 平台抽成 15% / 税 0），司机 85% / 市政 15%（按分取整、差额进市政；市政走 qb-core 的 CityTreasuryDeposit，
+  复用既有审计与 ref 幂等，不新写 SQL）；重复 complete 只结算一次。新增 config/quests/taxi_shift.lua（20 分钟班次、3 趟、
+  职业 taxi）与手机任务页的出租车卡片（叫车 / 接单 / 取消）+ 行程 HUD（复用 custom-quest 的 html/vendor.html）。
+  taxi_fare 标 deprecated、不进 catalog，但保留模板供 quest_econ 受闸；新增 tests/unit/layer3_business/test_taxi_trip.py 与探针
+  （含瞬移分支删除、分账向上取整、重复结算三条反向控制）。
 - **职业完整度执行计划落库（epic #473 / #481）**：`docs/plan/jobs-content/15-career-completeness-plan.md` —— 7 条判据（入口/班次/产出物/结算/身份/风险/城市接口）、5 个已完成切片与其验收读数、3 条只差真机的未验证项、8 条明确不做、逐片回滚方式，以及施工中抓到并修掉的 6 类问题形状。
 - **环卫按件产出 + 废料变现（S2 / #477）**：
   - custom-market 的 config.lua 新增 `metalscrap`（basePrice 12 / minPrice 3 / maxPrice 40）与
