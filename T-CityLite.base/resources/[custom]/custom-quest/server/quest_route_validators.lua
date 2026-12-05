@@ -89,9 +89,10 @@ end
 --- 无背包桩的纯离线探测环境返回 true（允许会话记录继续）。
 local function grantStopItems(source, Player, grantedMap)
     if next(grantedMap) == nil then return true end
-    local hasPlayerAdd = type(Player.Functions) == 'table' and type(Player.Functions.AddItem) == 'function'
+    -- 本 build 的 Functions 成员可能是可调用表：只判 nil，调用一律 pcall（别写 type(...)=='function'）
+    local hasPlayerAdd = type(Player.Functions) == 'table' and Player.Functions.AddItem ~= nil
     local inv = (not hasPlayerAdd) and exports and exports['qb-inventory'] or nil
-    local hasInvAdd = inv and type(inv.AddItem) == 'function'
+    local hasInvAdd = inv ~= nil and inv.AddItem ~= nil
     if not hasPlayerAdd and not hasInvAdd then
         return true
     end

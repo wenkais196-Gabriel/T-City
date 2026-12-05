@@ -52,14 +52,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **环卫按件产出 + 废料变现（S2 / #477）**：
-  - `custom-market/config.lua` 新增 `metalscrap`（basePrice 12 / minPrice 3 / maxPrice 40）与
+  - custom-market 的 config.lua 新增 `metalscrap`（basePrice 12 / minPrice 3 / maxPrice 40）与
     `glass`（basePrice 8 / minPrice 2 / maxPrice 30），卖出走既有 `service_market_Sell`；
     不纳入 `plastic`，避免给 `qb-houserobbery` 开合法洗白口。
   - `quest_garbage.lua` 与 `quest_route_validators.lua`：每站由服务端按 50/50 权重 roll 1–2 件
     `metalscrap`/`glass`（三档合计 4–8 / 6–12 / 8–16 件）并走 `Player.Functions.AddItem` 发放；
     新增 `carry_cap`（10/16/20）按本趟服务端会话计数拦截满仓（「车满了，先回场卸货」）；
     底薪调至 $200/$240/$520，复用 `QuestSettle.ComputeRoute` 在完工时按件数×市场折价出账单。
-  - `tools/dev/quest_econ.py` 现读 `custom-market/config.lua` 将 `rewards.items` 按
+  - `tools/dev/quest_econ.py` 现读 custom-market 的 config.lua 将 `rewards.items` 按
     `basePrice × 0.95` 并入 `per_hour_mid`，并展开 `buildSteps(N)` 路线模板；
     环卫三档实算 **1,523 / 1,613 / 1,689 $/h**，受闸条数保持 15，新增 `metalscrap × 1000`
     反向控制测试。

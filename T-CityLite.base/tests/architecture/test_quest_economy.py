@@ -190,7 +190,7 @@ def test_item_conversion_rejects_overvalued_scrap_rewards(monkeypatch):
         f"metalscrap × 1000 进受闸清单后未被判红（实际 {inflated.per_hour_mid:.0f} $/h）"
     )
 
-def test_garbage_items_are_estimator_only_not_completion_rewards():
+def test_garbage_items_guard_rejects_a_completion_count():
     """环卫的 `rewards.items` 只给估算器看，**不能带 count** —— 带了就会被
     `QuestRewards` 在完工时再发一次（`server/quest_rewards.lua:119-127`），
     而真正的发放是每站服务端 AddItem。这条钉住那个坑。"""
