@@ -191,21 +191,17 @@ local function IsDeadPed(ped)
 end
 
 -- ==============================================================
--- 中文必须用自带字体：GTA 内置字体没有 CJK 字形
+-- 中文一律走 NUI（html/vendor.html 由 CEF + 系统字体渲染）
 --
--- 真机实测：原来的状态条整排画成 □□□（中文全丢），因为 SetTextFont(4) 只有拉丁字形。
--- FiveM 的 RegisterFontFile 可以从资源里加载字体并返回一个 id，把它交给 SetTextFont
--- 就能正常显示中文。字体是 NotoSansSC 的子集（约 450 KB，见 tools/dev/build_quest_font.py）。
+-- 本 build 不支持 RegisterFontFile：真机实测调用只回 FiveM 的 unknown font file，
+-- 中文交给 DrawText / DrawText3D 仍然整排方块。这是已知限制，不是启动故障。
+-- 注册调用保留给将来支持该 API 的 build；失败不打印告警，别指望原生 DrawText。
 -- ==============================================================
 
-local UI_FONT = 4   -- 回退值：字体加载失败时至少英文数字还能看
+local UI_FONT = 4   -- 回退值：只有英文/数字会走原生绘制
 CreateThread(function()
     local ok, id = pcall(function() return RegisterFontFile('fonts/hotdog_ui.ttf') end)
-    if ok and type(id) == 'number' and id > 0 then
-        UI_FONT = id
-    else
-        print('[quest-hotdog-vendor] ⚠️ 中文字体加载失败，界面文字会显示成方块')
-    end
+    if ok and type(id) == 'number' and id > 0 then UI_FONT = id end
 end)
 
 -- ==============================================================

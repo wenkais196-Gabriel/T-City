@@ -62,6 +62,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Fixed
+- **启动时不再把已知限制报成字体加载失败（#492）**：本 build 的 RegisterFontFile 不生效
+  （FiveM 只回 unknown font file），中文一直由 NUI 渲染；热狗两个客户端里
+  「中文字体加载失败」的启动告警已删除，注释写清本 build 不支持、别指望 DrawText。
+  字体注册调用与字体文件保留（将来换 build 可直接生效；不新增/删除任何 NUI 渲染路径）。
+  新增 `T-CityLite.base/tests/unit/layer3_business/test_hotdog_font_notice.py`
+  静态断言两个客户端都不再出现该 print，把同一句 print 加回去的反向控制必须变红。
 - **热狗状态板读数不实：剩余时间改成「mm:ss / 已到期」，顾客到店不再报走位距离（#510）**：
   状态板的剩余时间统一由 `expiresAtMs - serverNowMs` 得出，抽成纯函数 `FormatRentRemaining`：
   ≤0 显示「已到期」（与服务端强制收摊同一口径），不足 1 秒也不会提前归零，拿不到租借会话则
