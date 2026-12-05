@@ -100,12 +100,28 @@ function Get-ResourceList {
     } catch { return $null }
 }
 
+# 真正的"起来了"判据是**端口在听**，不是 PID 存在。
+# 端口冲突 / licence 429 / server.cfg 写错都会让进程 3 秒内退出，
+# 只打印 PID 会让脚本把失败当成功（2026-12-05 实测：Docker 引擎停掉后 FXServer 跟着退）。
+function Wait-ServerPort($proc, [int]$TimeoutSeconds = 30) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if ($proc -and $proc.HasExited) { return $false }
+        if (Test-Tcp '127.0.0.1' 30130) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    return (Test-Tcp '127.0.0.1' 30130)
+}
+
 # ── 0. 状态 ────────────────────────────────────────────────────────────────
 function Show-Status {
     Write-Step 'Docker 引擎'
     $dockerUp = $false
     try { docker info *> $null; $dockerUp = ($LASTEXITCODE -eq 0) } catch { $dockerUp = $false }
-    if ($dockerUp) { Write-Ok '引擎在跑' } else { Write-Bad '引擎没起（Docker Desktop 未开）' }
+    if ($dockerUp) { Write-Ok '引擎在跑' } else {
+        Write-Bad '引擎没起（Docker Desktop 未开）'
+        Write-Warn2 '引擎停 → 容器停 → FXServer 会跟着退；先跑 .\start.cmd 起整套，别单独重起 FXServer'
+    }
 
     if ($dockerUp) {
         Write-Step "容器 $Container"
@@ -118,6 +134,15 @@ function Show-Status {
     if (Test-Tcp $db.Host $db.Port) { Write-Ok '可连接' } else { Write-Bad '连不上' }
 
     Write-Step 'FXServer (:30130)'
+    # 进程与端口要分开报：引擎停掉时 FXServer 会跟着退，只报"端口不开"会被误判成端口冲突。
+    $fx = @(Get-Process -Name FXServer -ErrorAction SilentlyContinue)
+    if ($fx.Count -gt 0) {
+        if ($fx.Count -gt 1) { Write-Warn2 "进程有 $($fx.Count) 个（PID $(($fx | ForEach-Object { $_.Id }) -join ',')）—— 多实例会烧 licence 配额" }
+        else { Write-Ok "进程在（PID $($fx[0].Id)）" }
+    } else {
+        Write-Bad '进程不存在'
+    }
+
     $res = Get-ResourceList
     if ($null -eq $res) {
         Write-Bad '未响应'
@@ -266,6 +291,20 @@ function Start-Server {
         -RedirectStandardError (Join-Path $env:TEMP 'tcity_console.err.log') `
         -PassThru -WindowStyle Hidden
     Write-Ok "已拉起（PID $($proc.Id)），日志 $LogFile"
+
+    # 只打印 PID 不算"起来了"：端口冲突 / licence 429 / cfg 写错都会让进程 3 秒内退出，
+    # 而旧流程接着走 `if (Test-Tcp ...) { Wait-Ready }` —— 端口不通就**静默 exit 0**。
+    # 2026-12-05 实测：Docker 引擎停掉后 FXServer 跟着退，脚本报成功，半小时后才发现服没起。
+    if (-not (Wait-ServerPort $proc 30)) {
+        $state = if ($proc.HasExited) { "exit=$($proc.ExitCode)" } else { '进程在但 30 秒内没监听' }
+        Write-Bad "FXServer 起不来（$state）"
+        if (Test-Path $LogFile) {
+            Write-Host '      日志尾 20 行：' -ForegroundColor Yellow
+            Get-Content $LogFile -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "      $_" }
+        }
+        throw 'FXServer 进程已退出或未监听 30130 —— 看上面的日志尾'
+    }
+    Write-Ok '端口 30130 已监听'
 }
 
 # 自检只看**本次启动之后**写进日志的行：日志文件跨启动复用（不删），
