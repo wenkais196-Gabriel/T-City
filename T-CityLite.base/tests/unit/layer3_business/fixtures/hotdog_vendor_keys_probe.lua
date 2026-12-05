@@ -1,67 +1,31 @@
--- hotdog_vendor_keys_probe.lua — 真跑源码里的 [quest-hotdog-vendor-keys] 块
+-- hotdog_vendor_keys_probe.lua — 真跑 [quest-hotdog-vendor-keys] 块
 --
 -- 用法:
 --   lua5.4.exe hotdog_vendor_keys_probe.lua <quest_hotdog_vendor_client.lua>
 --
--- 断言：
---   1. 纯函数映射：vk + 面板状态 → action（报价 / 菜单 / 仅靠近 / 空闲 / 坏形状）；
---   2. 接线：主循环真的调用 PollVendorKeys，轮询用 IsRawKeyDown 读硬件按键；
---   3. #490 焦点修复：报价不再调用 Focus.Acquire；
---   4. Y/N 真的发到 quest:server:vendorAction（而不是没人监听的本地事件）；
---   5. 250 ms 去重仍在，且轮询没有新开 while true。
--- 输出：`<name> OK|FAIL <detail>`，末尾 `SUMMARY n/n`；全过退出码 0。
+-- 断言：按键映射矩阵 / 坏形状 / 主循环接线 / #490 焦点 / Y/N 服务端通道。
+-- 输出：一行 JSON（results/total/passed/failed/ok）；全过退出码 0。
+-- 骨架（读源码 / 抽块 / JSON）在 probe_lib.lua，本文件只留断言。
 
-local source = arg[1]
-assert(source, '缺少源码路径')
-
-local file = assert(io.open(source, 'r'))
-local text = file:read('a')
-file:close()
-
-local function extract(name)
-    local pattern = '%-%- %[' .. name .. '%] begin\n(.-)\n%-%- %[' .. name .. '%] end'
-    local body = text:match(pattern)
-    if not body then error('找不到标记块: ' .. name) end
-    return body
-end
-
-local results = {}
-local function check(name, ok, detail)
-    results[#results + 1] = { name = name, ok = ok and true or false, detail = detail or '' }
-end
-
-local function contains(needle)
-    return text:find(needle, 1, true) ~= nil
-end
-
---- 截取 `marker` 到列 0 的 `end`（本仓库的局部函数写法）。
-local function function_block(marker)
-    local at = text:find(marker, 1, true)
-    if not at then return nil end
-    local body = text:sub(at)
-    local end_at = body:find('\nend\n', 1, true)
-    if not end_at then return nil end
-    return body:sub(1, end_at + 4)
-end
-
--- ---------------------------------------------------------------------------
--- 1) 纯函数：真跑源码里的块（不复制实现）
--- ---------------------------------------------------------------------------
-
-local body = extract('quest%-hotdog%-vendor%-keys')
-local chunk = assert(load(body .. '\n_G.__probeVendorKeyAction = VendorKeyAction\n',
-    'vendor-keys'))
-chunk()
-local Action = _G.__probeVendorKeyAction
+local here = (arg[0] or ''):match('^(.*)[/\\][^/\\]*$') or '.'
+local lib = dofile(here .. '/probe_lib.lua')
+local text = lib.load_source(arg[1])
+local fns = lib.load_block(text, 'quest-hotdog-vendor-keys', { 'VendorKeyAction' })
+local Action = fns.VendorKeyAction
 assert(type(Action) == 'function', '标记块没有导出 VendorKeyAction')
 
-local OFFER = { offerVisible = true, menuVisible = false, nearBooth = false }
-local MENU = { offerVisible = false, menuVisible = true, nearBooth = false }
-local NEAR = { offerVisible = false, menuVisible = false, nearBooth = true }
-local IDLE = { offerVisible = false, menuVisible = false, nearBooth = false }
-local OFFER_NEAR = { offerVisible = true, menuVisible = false, nearBooth = true }
-local MENU_NEAR = { offerVisible = false, menuVisible = true, nearBooth = true }
+local results = {}
+local function check(name, ok, detail) lib.check(results, name, ok, detail) end
+local function has(name, needle) check(name, lib.contains(text, needle), needle) end
 
+local OFFER  = { offerVisible = true, menuVisible = false, nearBooth = false }
+local MENU   = { offerVisible = false, menuVisible = true, nearBooth = false }
+local NEAR   = { offerVisible = false, menuVisible = false, nearBooth = true }
+local IDLE   = { offerVisible = false, menuVisible = false, nearBooth = false }
+local OFFER_NEAR = { offerVisible = true, menuVisible = false, nearBooth = true }
+local MENU_NEAR  = { offerVisible = false, menuVisible = true, nearBooth = true }
+
+-- 1) 纯函数映射：面板优先级 = 菜单 > 报价 > 仅靠近
 local CASES = {
     { 'offer_y_accepts', 0x59, OFFER, 'offer_accept' },
     { 'offer_n_rejects', 0x4E, OFFER, 'offer_reject' },
@@ -85,75 +49,49 @@ local CASES = {
     { 'idle_g_is_ignored', 0x47, IDLE, nil },
 }
 for _, case in ipairs(CASES) do
-    local name, vk, state, want = case[1], case[2], case[3], case[4]
-    local got = Action(vk, state)
-    check(name, got == want,
-        ('vk=0x%02X got=%s want=%s'):format(vk, tostring(got), tostring(want)))
+    local got = Action(case[2], case[3])
+    check(case[1], got == case[4],
+        ('vk=0x%02X got=%s want=%s'):format(case[2], tostring(got), tostring(case[4])))
 end
 
--- ---------------------------------------------------------------------------
 -- 2) 坏形状不许崩：vk / state 非预期类型一律 nil
--- ---------------------------------------------------------------------------
-
-local BAD_SHAPES = {
+for _, case in ipairs({
     { 'bad_vk_nil', nil, OFFER },
     { 'bad_vk_string', '0x59', OFFER },
     { 'bad_vk_table', {}, OFFER },
     { 'bad_state_nil', 0x59, nil },
     { 'bad_state_string', 0x59, 'offer' },
     { 'bad_state_number', 0x59, 1 },
-}
-for _, case in ipairs(BAD_SHAPES) do
+}) do
     local ok, got = pcall(Action, case[2], case[3])
-    check(case[1], ok and got == nil,
-        ('pcall=%s got=%s'):format(tostring(ok), tostring(got)))
+    check(case[1], ok and got == nil, 'pcall=' .. tostring(ok) .. ' got=' .. tostring(got))
 end
 
--- ---------------------------------------------------------------------------
 -- 3) 接线：轮询挂在主循环上，不是全局常开的新 while true
--- ---------------------------------------------------------------------------
+has('raw_key_native_used', 'IsRawKeyDown')
+has('poll_function_exists', 'local function PollVendorKeys(')
+has('poll_called_from_main_loop', 'PollVendorKeys(keyState)')
+has('poll_uses_mapping', 'VendorKeyAction(vk, state)')
+has('poll_dispatches_through_dedupe', 'DispatchVendorAction(action)')
+has('dedupe_250ms_intact', 'ACTION_DEDUPE_MS = 250')
 
-check('raw_key_native_used', contains('IsRawKeyDown'), 'IsRawKeyDown')
-check('poll_function_exists', contains('local function PollVendorKeys('), 'PollVendorKeys')
-check('poll_called_from_main_loop', contains('PollVendorKeys(keyState)'), 'keyState')
-check('poll_uses_mapping', contains('VendorKeyAction(vk, state)'), 'VendorKeyAction(vk, state)')
-check('poll_dispatches_through_dedupe', contains('DispatchVendorAction(action)'),
-    'DispatchVendorAction(action)')
-check('dedupe_250ms_intact', contains('ACTION_DEDUPE_MS = 250'), 'ACTION_DEDUPE_MS = 250')
-
-local poll = function_block('local function PollVendorKeys(')
+local poll = lib.function_block(text, 'local function PollVendorKeys(')
 check('poll_has_no_while_true',
-    poll ~= nil and poll:find('while', 1, true) == nil,
-    poll and 'PollVendorKeys 内出现 while' or '找不到 PollVendorKeys')
+    poll ~= nil and not lib.contains(poll, 'while'), 'PollVendorKeys')
 
--- ---------------------------------------------------------------------------
 -- 4) #490 焦点修复：报价是纯展示，不再抢焦点
--- ---------------------------------------------------------------------------
+check('offer_does_not_acquire_focus',
+    not lib.contains(text, "Focus.Acquire('offer')"), "Focus.Acquire('offer')")
 
-check('offer_does_not_acquire_focus', not contains("Focus.Acquire('offer')"),
-    "仍存在 Focus.Acquire('offer')")
-
--- ---------------------------------------------------------------------------
 -- 5) Y/N 必须发到服务端唯一的 vendorAction 通道
--- ---------------------------------------------------------------------------
-
-local resolve = function_block('local function ResolveOffer(')
+local resolve = lib.function_block(text, 'local function ResolveOffer(')
 check('resolve_sends_vendor_action',
-    resolve ~= nil
-        and resolve:find("TriggerServerEvent('quest:server:vendorAction'", 1, true) ~= nil,
-    resolve and 'ResolveOffer 没有 TriggerServerEvent' or '找不到 ResolveOffer')
+    resolve ~= nil and lib.contains(resolve, "TriggerServerEvent('quest:server:vendorAction'"),
+    'ResolveOffer 没有 TriggerServerEvent')
 check('resolve_sends_accept_and_reject',
-    resolve ~= nil and resolve:find("'accept'", 1, true) ~= nil
-        and resolve:find("'reject'", 1, true) ~= nil,
+    resolve ~= nil and lib.contains(resolve, "'accept'") and lib.contains(resolve, "'reject'"),
     'accept/reject 动作名不全')
 check('resolve_hides_panel',
-    resolve ~= nil and resolve:find('HideOffer()', 1, true) ~= nil,
-    'ResolveOffer 没有收起面板')
+    resolve ~= nil and lib.contains(resolve, 'HideOffer()'), 'ResolveOffer 没有收起面板')
 
-local failures = 0
-for _, row in ipairs(results) do
-    if not row.ok then failures = failures + 1 end
-    print(('%-34s %s  %s'):format(row.name, row.ok and 'OK' or 'FAIL', row.detail))
-end
-print(('SUMMARY %d/%d'):format(#results - failures, #results))
-os.exit(failures == 0 and 0 or 1)
+lib.emit(results)
