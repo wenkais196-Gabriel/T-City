@@ -119,6 +119,75 @@ function QuestSettle.Compute(parts)
     }
 end
 
+--- 纯计算（多站路线按件结算）：底薪 + 按件产出 × 市场折价 − 税。
+--- 复用 QuestSettle 账本与幂等回执，不新建账单表。
+---@param parts table {
+---   cashBase   = number|nil,
+---   items      = table|nil,   -- { itemName = count }
+---   itemPrices = table|nil,   -- { itemName = unitPrice }
+---   itemLabels = table|nil,   -- { itemName = displayName }
+---   taxRate    = number|nil,
+--- }
+---@return table receipt
+function QuestSettle.ComputeRoute(parts)
+    parts = type(parts) == 'table' and parts or {}
+    local cashBase = money(parts.cashBase)
+    local items = type(parts.items) == 'table' and parts.items or {}
+    local prices = type(parts.itemPrices) == 'table' and parts.itemPrices or {}
+    local labels = type(parts.itemLabels) == 'table' and parts.itemLabels or {}
+
+    local names = {}
+    for itemName, count in pairs(items) do
+        if (tonumber(count) or 0) > 0 then
+            names[#names + 1] = tostring(itemName)
+        end
+    end
+    table.sort(names)
+
+    local rows = {
+        { id = 'cash_base', label = '任务底薪', amount = cashBase, kind = 'in' },
+    }
+    local itemsTotal = 0
+    for _, itemName in ipairs(names) do
+        local count = math.floor(tonumber(items[itemName]) or 0)
+        local unit = money(prices[itemName] or 0)
+        local subtotal = money(count * unit)
+        itemsTotal = itemsTotal + subtotal
+        local label = labels[itemName] or itemName
+        local priceText = (unit == math.floor(unit))
+            and tostring(math.floor(unit))
+            or ('%.2f'):format(unit)
+        rows[#rows + 1] = {
+            id = 'item_' .. itemName,
+            label = ('%s（%d 件 × @$%s）'):format(label, count, priceText),
+            amount = subtotal,
+            kind = 'in',
+        }
+    end
+    itemsTotal = money(itemsTotal)
+
+    local taxRate = ratio(parts.taxRate or 0)
+    local tax = money((cashBase + itemsTotal) * taxRate)
+    rows[#rows + 1] = {
+        id = 'tax',
+        label = taxRate > 0 and ('税（%s%%）'):format(tostring(math.floor(taxRate * 100 + 0.5)))
+            or '税（0% · 未启用）',
+        amount = -tax,
+        kind = 'out',
+        muted = taxRate <= 0,
+    }
+
+    local net = money(cashBase + itemsTotal - tax)
+    return {
+        rows = rows,
+        net = net,
+        soldTotal = 0,
+        itemsTotal = itemsTotal,
+        taxRate = taxRate,
+        cashInHand = net,
+    }
+end
+
 local function copyTable(source)
     local out = {}
     for key, value in pairs(source) do out[key] = value end

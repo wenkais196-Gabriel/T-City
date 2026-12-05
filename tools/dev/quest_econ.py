@@ -14,6 +14,9 @@ garbage_collection / news_report / recycle）一直停在 $150–800/次，
     interact_s = 配置里所有 `duration`（毫秒）之和
     overhead_s = 接单 + 结算 + 上下车的固定开销
     hours      = (travel_s + interact_s + overhead_s) / 3600
+    items_val  = rewards.items 中每种可交易商品数量中值 × custom-market basePrice × 0.95
+                 （价格表从 custom-market/config.lua 现读；0.95 为市场卖出折价）
+    per_hour   = (money_mid + items_val) / hours
 
 校准点（2026-11-14 真机，旧壳 `hotdog_vendor` 已于 #476 下线）：同一地点连做 4 步，实测 **0.9 分钟**
 （估算 0.6 分钟 = 12 s 交互 + 25 s 开销，差异是玩家操作/对话时间）。
@@ -34,6 +37,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 QUESTS_DIR = REPO / "T-CityLite.base/resources/[custom]/custom-quest/config/quests"
+MARKET_CONFIG = REPO / "T-CityLite.base/resources/[custom]/custom-market/config.lua"
+
+#: custom-market 卖出折价（见 custom-market/server/main.lua MarketService.Sell）
+SELL_DISCOUNT = 0.95
 
 # 物流任务的目的地在 destCoords（不是 coords）；漏掉它的话距离会少算一个数量级
 # 注意：只认 "ords" 结尾的小写/驼峰写法，destCoords / returnCoords / coords 都能命中，
@@ -81,6 +88,11 @@ GATED_TIERS = {
     "bus_route": "low",
     "tow_service": "low",
     "garbage_collection": "low",
+    # S2 #477：环卫三档改成「按件产出 + 废料变现」，现金下调、物品按市场价折算；
+    # 登记进受闸清单，否则下一轮改价没人拦。
+    "garbage_v1_city": "low",
+    "garbage_v1_district": "low",
+    "garbage_v1_full": "low",
     "recycle_run": "low",
     "news_report": "low",
     # 欧卡物流 9 条：短途/单件/无货损 → low；重型/冷链/有货损或时效 → mid
@@ -112,12 +124,155 @@ class QuestEcon:
     money_max: int
     category: str = ""
     once: bool = False
+    items_value_min: float = 0.0
+    items_value_max: float = 0.0
 
     @property
     def per_hour_mid(self) -> float:
         if self.minutes <= 0:
             return 0.0
-        return ((self.money_min + self.money_max) / 2) / self.minutes * 60
+        cash_mid = (self.money_min + self.money_max) / 2
+        items_mid = (self.items_value_min + self.items_value_max) / 2
+        return (cash_mid + items_mid) / self.minutes * 60
+
+
+def _braced_block(text: str, open_at: int) -> str | None:
+    """从左花括号位置起配对截取整段 `{ ... }`。"""
+    depth = 0
+    for pos in range(open_at, len(text)):
+        ch = text[pos]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_at:pos + 1]
+    return None
+
+
+def load_market_base_prices(path: Path = MARKET_CONFIG) -> dict[str, float]:
+    """从 custom-market/config.lua 现读商品 basePrice 表，避免工具内另抄一份价格。"""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    marker = re.search(r"Config\.Market\.Commodities\s*=\s*\{", text)
+    if not marker:
+        return {}
+    block = _braced_block(text, marker.end() - 1)
+    if not block:
+        return {}
+    prices: dict[str, float] = {}
+    entry_re = re.compile(r"([a-z0-9_]+)\s*=\s*\{([^}]*?)\}", re.S)
+    base_re = re.compile(r"basePrice\s*=\s*([\d.]+)")
+    for match in entry_re.finditer(block):
+        bp = base_re.search(match.group(2))
+        if bp:
+            prices[match.group(1)] = float(bp.group(1))
+    return prices
+
+
+def expand_route_builders(text: str) -> str:
+    """展开 `steps = buildSteps(N, ...)` 路线模板（quest_garbage / quest_bus）。
+
+    这类配置把 `DEPOT` 与 `STOPS` 放在文件顶部、用函数拼接 steps，模板块里只有
+    `steps = buildSteps(4, ...)`。直接扫模板块会拿到 0 个坐标，所以按顶部表展开成等价
+    的静态坐标与 duration 列表，再交回 `template_blocks` / `measure`。
+    """
+    call_re = re.compile(r"\bsteps\s*=\s*buildSteps\s*\(\s*(\d+)(?:\s*,[^)]*)?\)")
+    if not call_re.search(text):
+        return text
+
+    depot_m = re.search(
+        r"local\s+DEPOT\s*=\s*\{\s*x\s*=\s*(-?[\d.]+)\s*,\s*y\s*=\s*(-?[\d.]+)\s*,\s*z\s*=\s*(-?[\d.]+)",
+        text,
+    )
+    stops_m = re.search(r"local\s+STOPS\s*=\s*\{", text)
+    fn_m = re.search(r"local\s+function\s+buildSteps\b", text)
+    if not depot_m or not stops_m or not fn_m:
+        return text
+
+    stops_block = _braced_block(text, stops_m.end() - 1)
+    if not stops_block:
+        return text
+    point_re = re.compile(r"\{\s*x\s*=\s*(-?[\d.]+)\s*,\s*y\s*=\s*(-?[\d.]+)\s*,\s*z\s*=\s*(-?[\d.]+)")
+    stops = point_re.findall(stops_block)
+    if not stops:
+        return text
+
+    depot = depot_m.groups()
+    # 从 buildSteps 函数体拆出进站 / 单站循环 / 回站三段的 duration
+    fn_tail = text[fn_m.start():]
+    loop_m = re.search(r"for\s+\w+\s*=\s*1\s*,\s*\w+\s+do", fn_tail)
+    end_loop_m = re.search(r"\n    end\b", fn_tail[loop_m.end():]) if loop_m else None
+    pre_durs = post_durs = loop_durs = []
+    if loop_m and end_loop_m:
+        pre_src = fn_tail[:loop_m.start()]
+        loop_src = fn_tail[loop_m.end():loop_m.end() + end_loop_m.start()]
+        post_src = fn_tail[loop_m.end() + end_loop_m.end():]
+        pre_durs = [int(d) for d in DURATION_RE.findall(pre_src)]
+        loop_durs = [int(d) for d in DURATION_RE.findall(loop_src)]
+        post_durs = [int(d) for d in DURATION_RE.findall(post_src)]
+
+    def _fmt_pt(pt: tuple[str, str, str], dur: int | None = None) -> str:
+        dur_part = f", duration = {dur}" if dur else ""
+        return f"{{ coords = {{ x = {pt[0]}, y = {pt[1]}, z = {pt[2]} }}{dur_part} }}"
+
+    def _replace(match: re.Match[str]) -> str:
+        n = min(int(match.group(1)), len(stops))
+        entries = [_fmt_pt(depot, sum(pre_durs) if pre_durs else None)]
+        per_stop_dur = sum(loop_durs) if loop_durs else None
+        for idx in range(n):
+            entries.append(_fmt_pt(stops[idx], per_stop_dur))
+        entries.append(_fmt_pt(depot, sum(post_durs) if post_durs else None))
+        return "steps = { " + ", ".join(entries) + " }"
+
+    return call_re.sub(_replace, text)
+
+
+def _items_value_range(block: str, market_prices: dict[str, float]) -> tuple[float, float]:
+    """解析模板 `rewards.items` 并按 `basePrice * SELL_DISCOUNT` 折算最小/最大现金价值。"""
+    rewards_m = re.search(r"\brewards\s*=\s*\{", block)
+    if not rewards_m:
+        return 0.0, 0.0
+    rewards_block = _braced_block(block, rewards_m.end() - 1)
+    if not rewards_block:
+        return 0.0, 0.0
+    items_m = re.search(r"\bitems\s*=\s*\{", rewards_block)
+    if not items_m:
+        return 0.0, 0.0
+    items_block = _braced_block(rewards_block, items_m.end() - 1)
+    if not items_block:
+        return 0.0, 0.0
+
+    val_min = 0.0
+    val_max = 0.0
+    entry_re = re.compile(r"\{([^{}]*?)\}")
+    name_re = re.compile(r"name\s*=\s*'([a-z0-9_]+)'")
+    count_re = re.compile(r"\bcount\s*=\s*(\d+)")
+    min_re = re.compile(r"\bmin\s*=\s*(\d+)")
+    max_re = re.compile(r"\bmax\s*=\s*(\d+)")
+
+    for entry_m in entry_re.finditer(items_block):
+        body = entry_m.group(1)
+        nm = name_re.search(body)
+        if not nm:
+            continue
+        base_price = market_prices.get(nm.group(1), 0.0)
+        if base_price <= 0:
+            continue
+        cm = count_re.search(body)
+        if cm:
+            lo = hi = int(cm.group(1))
+        else:
+            min_m = min_re.search(body)
+            max_m = max_re.search(body)
+            if min_m:
+                lo = int(min_m.group(1))
+                hi = int(max_m.group(1)) if max_m else lo
+            else:
+                lo = hi = 1
+        unit_sell = base_price * SELL_DISCOUNT
+        val_min += lo * unit_sell
+        val_max += hi * unit_sell
+    return val_min, val_max
 
 
 def template_blocks(text: str) -> dict[str, str]:
@@ -140,13 +295,21 @@ def template_blocks(text: str) -> dict[str, str]:
     return out
 
 
-def measure(name: str, filename: str, block: str) -> QuestEcon | None:
+def measure(
+    name: str,
+    filename: str,
+    block: str,
+    market_prices: dict[str, float] | None = None,
+) -> QuestEcon | None:
     points = [(float(x), float(y)) for x, y, _ in COORD_RE.findall(block)]
     reward = REWARD_RE.search(block)
     # 少于 2 个坐标就量不出路程（矿工/洗衣这类是运行时用变量拼步骤的），
     # 强行按 0 距离算会把它们全判成"印钞"——那不是事实，是估算器看不见。
     if len(points) < 2 or not reward:
         return None
+    if market_prices is None:
+        market_prices = load_market_base_prices()
+    items_min, items_max = _items_value_range(block, market_prices)
     distance = sum(math.dist(points[i], points[i + 1]) for i in range(len(points) - 1))
     interact_s = sum(int(d) for d in DURATION_RE.findall(block)) / 1000.0
     seconds = distance * ROAD_FACTOR / SPEED_MPS + interact_s + OVERHEAD_S
@@ -159,15 +322,19 @@ def measure(name: str, filename: str, block: str) -> QuestEcon | None:
         money_min=int(reward.group(2)), money_max=int(reward.group(3)),
         category=cat.group(1) if cat else "",
         once=once,
+        items_value_min=items_min,
+        items_value_max=items_max,
     )
 
 
-def all_quests() -> list[QuestEcon]:
+def all_quests(market_prices: dict[str, float] | None = None) -> list[QuestEcon]:
+    if market_prices is None:
+        market_prices = load_market_base_prices()
     out: list[QuestEcon] = []
     for cfg in sorted(QUESTS_DIR.rglob("*.lua")):
-        text = cfg.read_text(encoding="utf-8", errors="replace")
+        text = expand_route_builders(cfg.read_text(encoding="utf-8", errors="replace"))
         for name, block in template_blocks(text).items():
-            row = measure(name, cfg.name, block)
+            row = measure(name, cfg.name, block, market_prices=market_prices)
             if row:
                 out.append(row)
     return out
@@ -222,8 +389,12 @@ def render_table(rows: list[QuestEcon]) -> None:
             verdict = "豁免"
         else:
             verdict = "待决策" if not in_band else "OK"
+        items_mid = (row.items_value_min + row.items_value_max) / 2
+        price_str = f"${row.money_min}-{row.money_max}"
+        if items_mid > 0:
+            price_str += f"+{items_mid:.0f}"
         print(f"{row.name:<28}{row.points:>3}{row.distance_m:>7.0f}{row.interact_s:>6.0f}"
-              f"{row.minutes:>9.1f}{f'${row.money_min}-{row.money_max}':>13}"
+              f"{row.minutes:>9.1f}{price_str:>13}"
               f"{row.per_hour_mid:>8.0f}  {verdict}")
 
 

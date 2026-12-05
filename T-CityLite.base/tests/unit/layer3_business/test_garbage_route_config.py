@@ -24,11 +24,11 @@ from lua_probe import BASE, run_probe  # noqa: E402
 RES = "[custom]/custom-quest"
 CONFIG_DIR = BASE / "resources/[custom]/custom-quest/config/quests"
 
-#: 三档的期望值（站数 / 金额）—— 金额 = 站×30 + 袋×25，见 02-design.md §2.3
+#: 三档的期望值（站数 / 现金底薪）—— 现金底薪 + 每站废料折算见 02-design.md §2.3（#477）
 EXPECTED = {
-    "garbage_v1_city": (4, 370),
-    "garbage_v1_district": (6, 705),
-    "garbage_v1_full": (8, 1140),
+    "garbage_v1_city": (4, 200),
+    "garbage_v1_district": (6, 240),
+    "garbage_v1_full": (8, 520),
 }
 
 

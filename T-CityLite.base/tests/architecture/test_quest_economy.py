@@ -16,7 +16,7 @@
 清单外一律跳过。改名/换 category 不会让闸门静默失效，新增模板必须同时登记档位。
 
 这一条自证用例（名字带 rejects）同时断言两件事，所以它不是"存在即正确"的静态断言：
-  1. **真实仓库**：清单与期望逐条一致；15 条受闸任务（6 条旧壳 + 9 条欧卡物流）
+  1. **真实仓库**：清单与期望逐条一致；18 条受闸任务（9 条旧壳/环卫 + 9 条欧卡物流）
      $/h 都在各自档位带内；一次性剧情章节不受约束；miner_mid 因时长不可见显式豁免。
   2. **坏形状**：清单外不判红；把 ~200,000 $/h 的合成模板塞进受闸清单后，
      `band_violations` 必须把它抓出来（monkeypatch 结束自动恢复）。
@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+
+import pytest
 
 BASE = Path(__file__).resolve().parents[2]
 REPO = BASE.parent
@@ -42,6 +44,9 @@ SHELLS = {
     "garbage_collection": "low",
     "recycle_run": "low",
     "news_report": "low",
+    "garbage_v1_city": "low",
+    "garbage_v1_district": "low",
+    "garbage_v1_full": "low",
 }
 
 #: 欧卡物流 9 条：短途/单件/无货损 → low；重型/冷链/有货损或时效 → mid
@@ -97,13 +102,13 @@ def test_quest_economy_gate_rejects_out_of_band_templates(monkeypatch):
     assert quest_econ.GATED_TIERS.get("miner_mid") == "exempt", (
         "miner_mid 必须显式登记为 exempt（配置里没有 duration，估算器看不见采矿时长）")
 
-    # ---- 2) 真实仓库：受闸集合严格一致，15 条全在各自档位带内 ----
+    # ---- 2) 真实仓库：受闸集合严格一致，18 条全在各自档位带内 ----
     # 清单外的不许被自动收编，清单内的也不许漏
     gated = {name: row for name, row in rows.items() if quest_econ.is_gated(row)}
     assert set(gated) == set(EXPECTED), (
         f"受闸集合不对：多出 {sorted(set(gated) - set(EXPECTED))}，"
         f"缺少 {sorted(set(EXPECTED) - set(gated))}")
-    assert len(gated) == 15, f"受闸条数应为 15（6 旧壳 + 9 欧卡物流），实际 {len(gated)}"
+    assert len(gated) == 18, f"受闸条数应为 18（9 旧壳/环卫 + 9 欧卡物流），实际 {len(gated)}"
     assert "miner_mid" not in gated, "miner_mid 是显式豁免，不该受 $/h 闸门约束"
     assert quest_econ.is_exempt(rows["miner_mid"])
 
@@ -146,3 +151,55 @@ def test_quest_economy_gate_rejects_out_of_band_templates(monkeypatch):
 def test_injected_template_is_not_in_registry():
     """注入用例是临时的：清单里不留脏数据（失败时这条会先红）。"""
     assert "injected_overpaid" not in quest_econ.GATED_TIERS
+
+
+def test_item_conversion_rejects_overvalued_scrap_rewards(monkeypatch):
+    """物品折算反向控制：garbage 三档含废料折算在 1,400–2,000 $/h 偏下；
+    把其中一档 items 换成 metalscrap × 1000 后，$/h 必须被判越带。"""
+    prices = quest_econ.load_market_base_prices()
+    assert prices.get("metalscrap") == 12.0, f"metalscrap 市场基准价应从 config.lua 现读为 12：{prices.get('metalscrap')}"
+    assert prices.get("glass") == 8.0, f"glass 市场基准价应从 config.lua 现读为 8：{prices.get('glass')}"
+
+    rows = _rows()
+    for qid in ("garbage_v1_city", "garbage_v1_district", "garbage_v1_full"):
+        assert qid in rows, f"quest_econ 未识别到 {qid}"
+        row = rows[qid]
+        assert row.items_value_min > 0 and row.items_value_max >= row.items_value_min, (
+            f"{qid}: items_value 未计入（{row.items_value_min}..{row.items_value_max}）"
+        )
+        assert 1400.0 <= row.per_hour_mid <= 2000.0, (
+            f"{qid}: 含物品折算后 $/h={row.per_hour_mid:.0f} 不在 1,400–2,000 区间"
+        )
+
+    garbage_path = BASE / "resources/[custom]/custom-quest/config/quests/quest_garbage.lua"
+    expanded = quest_econ.expand_route_builders(garbage_path.read_text(encoding="utf-8"))
+    blocks = quest_econ.template_blocks(expanded)
+    city_block = blocks["garbage_v1_city"]
+    # 把 items 替换成 metalscrap × 1000（按 12 × 0.95 = $11,400 → 远超低技能带上限）
+    start = city_block.index("items = {")
+    end = start + len(quest_econ._braced_block(city_block, city_block.index("{", start)))
+    inflated_block = city_block[:start] + "items = { { name = 'metalscrap', count = 1000 } }" + city_block[end:]
+
+    inflated = quest_econ.measure("garbage_v1_city", "quest_garbage.lua", inflated_block, market_prices=prices)
+    assert inflated is not None
+    assert inflated.items_value_min == pytest.approx(1000 * prices["metalscrap"] * quest_econ.SELL_DISCOUNT)
+    assert inflated.per_hour_mid > 50_000, f"物品折算后应暴涨，实际 {inflated.per_hour_mid:.0f}"
+
+    monkeypatch.setitem(quest_econ.GATED_TIERS, "garbage_v1_city", "low")
+    assert [r.name for r in quest_econ.band_violations([inflated])] == ["garbage_v1_city"], (
+        f"metalscrap × 1000 进受闸清单后未被判红（实际 {inflated.per_hour_mid:.0f} $/h）"
+    )
+
+def test_garbage_items_guard_rejects_a_completion_count():
+    """环卫的 `rewards.items` 只给估算器看，**不能带 count** —— 带了就会被
+    `QuestRewards` 在完工时再发一次（`server/quest_rewards.lua:119-127`），
+    而真正的发放是每站服务端 AddItem。这条钉住那个坑。"""
+    src = (BASE / "resources/[custom]/custom-quest/config/quests/quest_garbage.lua").read_text(encoding="utf-8")
+    blocks = quest_econ.template_blocks(quest_econ.expand_route_builders(src))
+    for qid in ("garbage_v1_city", "garbage_v1_district", "garbage_v1_full"):
+        block = blocks[qid]
+        assert "items = {" in block, f"{qid} 没有 items 条目（估算器就看不见废料了）"
+        items_block = block[block.index("items = {"):]
+        items_block = items_block[:items_block.index("}") + 1]
+        assert "count" not in items_block, (
+            f"{qid} 的 items 写了 count —— 完工时 QuestRewards 会再发一次，和每站发放重复")

@@ -1584,7 +1584,7 @@
     "reason": "全仓 0 个 Bus.Plugin.Register 调用"
   },
   "review": {
-    "external_call_sites": 37,
+    "external_call_sites": 38,
     "allowlisted_call_sites": 11,
     "services": [
       "atmosphere",

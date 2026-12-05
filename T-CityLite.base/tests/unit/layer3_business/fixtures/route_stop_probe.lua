@@ -190,4 +190,31 @@ emit('COLD_START_ADOPTS_INDEX', tostring(okCold == true))
 local okColdReplay = validate(1, step({ index = 7 }), questData)
 emit('COLD_START_THEN_MONOTONIC', tostring(okColdReplay == false))
 
+-- ── 13. 载具容量上限 carry_cap + 按站服务端发物品（不读背包总量）──
+QuestRouteValidators.ResetSession('CID1', 'garbage_v1_city')
+local addedItems = {}
+state.players[1].PlayerData.items = { { name = 'metalscrap', amount = 999 } }
+state.players[1].Functions = {
+    AddItem = function(itemName, qty)
+        addedItems[#addedItems + 1] = { name = itemName, count = qty }
+        return true
+    end,
+}
+local lootCfg = {
+    min_count = 1,
+    max_count = 1,
+    weights = { { name = 'metalscrap', weight = 50 }, { name = 'glass', weight = 50 } },
+}
+local okCap1 = validate(1, step({ index = 1, carry_cap = 2, stop_loot = lootCfg }), questData)
+local okCap2 = validate(1, step({ index = 2, carry_cap = 2, stop_loot = lootCfg }), questData)
+local okCap3, codeCap3 = validate(1, step({ index = 3, carry_cap = 2, stop_loot = lootCfg }), questData)
+local summary = QuestRouteValidators.GetSessionSummary('CID1', 'garbage_v1_city')
+local validLootNames = (#addedItems == 2)
+    and (addedItems[1].name == 'metalscrap' or addedItems[1].name == 'glass')
+    and (addedItems[2].name == 'metalscrap' or addedItems[2].name == 'glass')
+emit('CARRY_CAP_ALLOWS_UNDER_CAP', tostring(okCap1 == true and okCap2 == true))
+emit('CARRY_CAP_BLOCKS_AT_CAP', tostring(okCap3 == false and codeCap3 == '车满了，先回场卸货'))
+emit('CARRY_CAP_BLOCK_NO_ADVANCE', tostring(QuestRouteValidators.ExpectedIndex('CID1', 'garbage_v1_city') == 3))
+emit('STOP_LOOT_SERVER_ADD_ITEM', tostring(validLootNames and summary ~= nil and summary.loadedCount == 2))
+
 io.write(table.concat(OUT, '\n'), '\n')

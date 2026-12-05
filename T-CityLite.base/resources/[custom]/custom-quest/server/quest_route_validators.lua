@@ -20,13 +20,100 @@ QuestRouteValidators = QuestRouteValidators or {}
 -- 而 pcall 只把这句话回给客户端 —— 表现就是一句被截断的 "Validator error: @…"。
 local QBCore = exports['qb-core']:GetCoreObject()
 
---- key → { index = 下一站站号, startedAt = os.time() }
+--- key → { index = 下一站站号, startedAt = os.time(), loadedCount = 0, loadedItems = {}, stopsDone = 0 }
 QuestRouteValidators.Sessions = QuestRouteValidators.Sessions or {}
 
 local Sessions = QuestRouteValidators.Sessions
 
 local function sessionKey(citizenid, questId)
     return tostring(citizenid) .. ':' .. tostring(questId)
+end
+
+local function copyItemCounts(items)
+    local out = {}
+    if type(items) ~= 'table' then return out end
+    for k, v in pairs(items) do
+        local n = tonumber(v) or 0
+        if n > 0 then out[k] = n end
+    end
+    return out
+end
+
+--- 按权重表 roll 一件产出物品名（默认 50/50 metalscrap / glass）
+local function pickWeightedItem(weights)
+    if type(weights) ~= 'table' or #weights == 0 then
+        return math.random(1, 2) == 1 and 'metalscrap' or 'glass'
+    end
+    local total = 0
+    for _, entry in ipairs(weights) do
+        local w = tonumber(entry.weight) or 0
+        if w > 0 and type(entry.name) == 'string' and entry.name ~= '' then
+            total = total + w
+        end
+    end
+    if total <= 0 then
+        return weights[1] and weights[1].name or 'metalscrap'
+    end
+    local roll = math.random() * total
+    local acc = 0
+    for _, entry in ipairs(weights) do
+        local w = tonumber(entry.weight) or 0
+        if w > 0 and type(entry.name) == 'string' and entry.name ~= '' then
+            acc = acc + w
+            if roll <= acc then return entry.name end
+        end
+    end
+    return weights[#weights].name
+end
+
+--- 在服务端按站点配置 roll 本站产出件数与品类（绝不信任客户端数量）
+local function rollStopLoot(lootCfg, remainingCap)
+    if type(lootCfg) ~= 'table' then return {}, 0 end
+    local minCount = math.max(1, math.floor(tonumber(lootCfg.min_count) or 1))
+    local maxCount = math.max(minCount, math.floor(tonumber(lootCfg.max_count) or minCount))
+    local count = (maxCount > minCount) and math.random(minCount, maxCount) or minCount
+    if remainingCap and remainingCap >= 0 then
+        count = math.min(count, remainingCap)
+    end
+    if count <= 0 then return {}, 0 end
+
+    local granted = {}
+    for _ = 1, count do
+        local itemName = pickWeightedItem(lootCfg.weights)
+        granted[itemName] = (granted[itemName] or 0) + 1
+    end
+    return granted, count
+end
+
+--- 服务端标准入口发物品：优先 Player.Functions.AddItem，回退 qb-inventory export。
+--- 无背包桩的纯离线探测环境返回 true（允许会话记录继续）。
+local function grantStopItems(source, Player, grantedMap)
+    if next(grantedMap) == nil then return true end
+    -- 本 build 的 Functions 成员可能是可调用表：只判 nil，调用一律 pcall（别写 type(...)=='function'）
+    local hasPlayerAdd = type(Player.Functions) == 'table' and Player.Functions.AddItem ~= nil
+    local inv = (not hasPlayerAdd) and exports and exports['qb-inventory'] or nil
+    local hasInvAdd = inv ~= nil and inv.AddItem ~= nil
+    if not hasPlayerAdd and not hasInvAdd then
+        return true
+    end
+
+    local names = {}
+    for name in pairs(grantedMap) do names[#names + 1] = name end
+    table.sort(names)
+
+    for _, itemName in ipairs(names) do
+        local qty = grantedMap[itemName]
+        local ok, added
+        if hasPlayerAdd then
+            ok, added = pcall(Player.Functions.AddItem, itemName, qty, nil, nil, 'quest_route_stop')
+        else
+            ok, added = pcall(inv.AddItem, inv, source, itemName, qty, nil, nil, 'quest_route_stop')
+        end
+        if not ok or added == false then
+            return false, '背包已满，先回场卸货'
+        end
+    end
+    return true
 end
 
 --- 当前会话的下一站站号（没有会话时是第一站）
@@ -38,6 +125,22 @@ function QuestRouteValidators.ExpectedIndex(citizenid, questId)
     local index = session and tonumber(session.index)
     if not index or index < 1 then return 1 end
     return index
+end
+
+--- 读取当前路线会话的装车统计副本（供回场结算账单使用）
+---@param citizenid string
+---@param questId string
+---@return table|nil
+function QuestRouteValidators.GetSessionSummary(citizenid, questId)
+    local session = Sessions[sessionKey(citizenid, questId)]
+    if type(session) ~= 'table' then return nil end
+    return {
+        index = tonumber(session.index) or 1,
+        startedAt = session.startedAt,
+        loadedCount = tonumber(session.loadedCount) or 0,
+        stopsDone = tonumber(session.stopsDone) or 0,
+        loadedItems = copyItemCounts(session.loadedItems),
+    }
 end
 
 --- 清掉一个会话（任务完成 / 放弃 / 失败时调用；重复调用无害）
@@ -126,11 +229,33 @@ function QuestRouteValidators.ValidateStop(source, stepData, questData)
         if not vehicle or vehicle == 0 then return false, 'no_vehicle' end
     end
 
-    -- 全部判据通过之后才落账
+    -- 9. 载具容量上限（读取本趟服务端会话的已装件数，不读背包总量）
+    local loadedCount = (session and tonumber(session.loadedCount)) or 0
+    local carryCap = tonumber(stepData.carry_cap)
+    if carryCap and carryCap >= 0 and loadedCount >= carryCap then
+        return false, '车满了，先回场卸货'
+    end
+
+    -- 全部判据通过之后才 roll 产出、发物品并落账
+    local remainingCap = carryCap and (carryCap - loadedCount) or nil
+    local grantedMap, grantedTotal = rollStopLoot(stepData.stop_loot, remainingCap)
+    local itemOk, itemErr = grantStopItems(source, Player, grantedMap)
+    if not itemOk then
+        return false, itemErr or '背包已满，先回场卸货'
+    end
+
+    local updatedItems = copyItemCounts(session and session.loadedItems)
+    for itemName, qty in pairs(grantedMap) do
+        updatedItems[itemName] = (updatedItems[itemName] or 0) + qty
+    end
+
     local key = sessionKey(citizenid, questId)
     Sessions[key] = {
         index = index + 1,
         startedAt = (session and session.startedAt) or os.time(),
+        loadedCount = loadedCount + grantedTotal,
+        loadedItems = updatedItems,
+        stopsDone = ((session and tonumber(session.stopsDone)) or 0) + 1,
     }
     return true, 'ok'
 end

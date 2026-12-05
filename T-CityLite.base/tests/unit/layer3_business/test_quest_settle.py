@@ -157,3 +157,32 @@ def test_receipt_uses_money_format_not_percent_d():
     block = block[:block.index("\nend\n")]
     assert "QuestMoney(" in block
     assert "$%d" not in block
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_route_bill_matches_items_times_market_price():
+    """#477：多站路线结算复用 QuestSettle.ComputeRoute，账单行对上「每件 × 市场折价」。"""
+    script = f"""
+dofile({str(SETTLE)!r})
+local r = QuestSettle.ComputeRoute({{
+    cashBase = 200,
+    items = {{ metalscrap = 3, glass = 2 }},
+    itemPrices = {{ metalscrap = 11.4, glass = 7.6 }},
+    itemLabels = {{ metalscrap = '废金属', glass = '废玻璃' }},
+    taxRate = 0,
+}})
+assert(r.itemsTotal == 49.4, 'itemsTotal=' .. tostring(r.itemsTotal))
+assert(r.net == 249.4, 'net=' .. tostring(r.net))
+assert(#r.rows == 4, 'rows=' .. tostring(#r.rows))
+assert(r.rows[1].id == 'cash_base' and r.rows[1].amount == 200)
+assert(r.rows[2].id == 'item_glass' and r.rows[2].amount == 15.2)
+assert(r.rows[3].id == 'item_metalscrap' and r.rows[3].amount == 34.2)
+local issued = QuestSettle.Issue('cid-g', 'garbage_v1_city', 'garbage_v1_city:complete:1', r)
+local replayed = QuestSettle.Issue('cid-g', 'garbage_v1_city', 'garbage_v1_city:complete:1', r)
+assert(issued.replayed == false and replayed.replayed == true and replayed.net == 249.4)
+"""
+    proc = subprocess.run(
+        [LUA, "-e", script],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+    )
+    assert proc.returncode == 0, f"ComputeRoute 失败：\n{proc.stdout}\n{proc.stderr}"

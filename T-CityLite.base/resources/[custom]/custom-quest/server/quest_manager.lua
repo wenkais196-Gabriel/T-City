@@ -122,7 +122,22 @@ local function settleRunToken(citizenid, questId, rentalResult)
     return nil
 end
 
---- 结算回执：六行明细推到玩家聊天框。
+local ROUTE_ITEM_LABELS = {
+    metalscrap = '废金属',
+    glass = '废玻璃',
+}
+
+local function marketSellPriceOf(itemName)
+    if not exports or not exports['custom-market'] then return 0 end
+    local ok, price = pcall(function()
+        return exports['custom-market']:service_market_GetPrice(itemName)
+    end)
+    local num = ok and tonumber(price) or nil
+    if not num or num <= 0 then return 0 end
+    return math.floor(num * 0.95 * 100 + 0.5) / 100
+end
+
+--- 结算回执：六行明细（或路线按件明细）推到玩家聊天框。
 -- 为什么用 chat 而不是新开一条 net event：S5 只负责「算对 + 只发一次」，
 -- 账单 UI（手机里的卡片）属于 S6 的 UX 收口；先让数据能到玩家眼前，
 -- 而且 chat:addMessage 是全仓既有的通道，不增加事件面。
@@ -135,15 +150,38 @@ local function issueSettleReceipt(src, citizenid, questId, rentalResult, vendorS
         if ok then template = resolved end
     end
 
-    local receipt = QuestSettle.Compute({
-        depositRefund = rentalResult and rentalResult.refund or 0,
-        rent = rentalResult and rentalResult.rent or 0,
-        soldTotal = vendorSummary and vendorSummary.revenue or 0,
-        leftover = vendorSummary and vendorSummary.stock or nil,
-        prices = vendorPricesOf(questId),
-        raw = vendorSummary and vendorSummary.raw or 0,
-        taxRate = 0,   -- 还没有税率来源；有税率时这里换成配置
-    })
+    local routeSummary = (QuestRouteValidators and type(QuestRouteValidators.GetSessionSummary) == 'function')
+        and QuestRouteValidators.GetSessionSummary(citizenid, questId) or nil
+    local hasRouteItems = type(routeSummary) == 'table'
+        and type(routeSummary.loadedItems) == 'table'
+        and next(routeSummary.loadedItems) ~= nil
+
+    local receipt
+    if hasRouteItems and type(QuestSettle.ComputeRoute) == 'function' and not vendorSummary and not rentalResult then
+        local itemPrices = {}
+        for itemName in pairs(routeSummary.loadedItems) do
+            itemPrices[itemName] = marketSellPriceOf(itemName)
+        end
+        local moneyCfg = type(template) == 'table' and type(template.rewards) == 'table' and template.rewards.money
+        local cashBase = type(moneyCfg) == 'table' and tonumber(moneyCfg.min) or 0
+        receipt = QuestSettle.ComputeRoute({
+            cashBase = cashBase,
+            items = routeSummary.loadedItems,
+            itemPrices = itemPrices,
+            itemLabels = ROUTE_ITEM_LABELS,
+            taxRate = 0,
+        })
+    else
+        receipt = QuestSettle.Compute({
+            depositRefund = rentalResult and rentalResult.refund or 0,
+            rent = rentalResult and rentalResult.rent or 0,
+            soldTotal = vendorSummary and vendorSummary.revenue or 0,
+            leftover = vendorSummary and vendorSummary.stock or nil,
+            prices = vendorPricesOf(questId),
+            raw = vendorSummary and vendorSummary.raw or 0,
+            taxRate = 0,   -- 还没有税率来源；有税率时这里换成配置
+        })
+    end
 
     -- 账单上下文：手机端只渲染这些字段，不自己算钱、也不自己格式化金额。
     -- Compute 保持纯钱计算；展示所需的事实由调用方组装（A19 的净额口径不受影响）。
@@ -153,10 +191,11 @@ local function issueSettleReceipt(src, citizenid, questId, rentalResult, vendorS
         sold_count = vendorSummary and tonumber(vendorSummary.sold) or 0,
         leftover = vendorSummary and vendorSummary.stock or nil,
         raw_count = vendorSummary and tonumber(vendorSummary.raw) or 0,
-        -- 只有真的开了摊 / 真的结算了租借，才算一张「已结算」历史账单；
+        -- 只有真的开了摊 / 真的结算了租借 / 按站产出了废料，才算一张「已结算」历史账单；
         -- 纯剧情任务的 0 元回执仍进聊天框，但不进 Recent 列表。
         billable = (vendorSummary ~= nil)
-            or (type(rentalResult) == 'table' and rentalResult.idempotent == false),
+            or (type(rentalResult) == 'table' and rentalResult.idempotent == false)
+            or hasRouteItems,
     }
 
     local runToken = settleRunToken(citizenid, questId, rentalResult)
@@ -1099,6 +1138,9 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
                 closeBoothFor(citizenid, questId, 'completed')
                 local rentalResult = closeRentalFor(src, 'returned', questId)
                 issueSettleReceipt(src, citizenid, questId, rentalResult, vendorSummary)
+                if QuestRouteValidators and QuestRouteValidators.ResetSession then
+                    QuestRouteValidators.ResetSession(citizenid, questId)
+                end
 
                 -- v0.7.2: 奖励在完成事件之后发放，避免奖励异常阻断客户端清理
                 local rewardOk, rewardErr = xpcall(function()
@@ -1383,6 +1425,9 @@ function QuestManager.FailQuest(source, questId, reason)
     closeBoothFor(citizenid, questId, 'failed')
     clearLogisticsFor(citizenid, questId)
     closeRentalFor(source, 'failed', questId)
+    if QuestRouteValidators and QuestRouteValidators.ResetSession then
+        QuestRouteValidators.ResetSession(citizenid, questId)
+    end
 
     local src = getSourceFromCid(citizenid)
     if src then
@@ -1446,6 +1491,9 @@ function QuestManager.AbandonQuest(source, questId)
     closeBoothFor(citizenid, questId, 'abandoned')
     clearLogisticsFor(citizenid, questId)
     closeRentalFor(source, 'abandoned', questId)
+    if QuestRouteValidators and QuestRouteValidators.ResetSession then
+        QuestRouteValidators.ResetSession(citizenid, questId)
+    end
 
     local src = getSourceFromCid(citizenid)
     if src then
