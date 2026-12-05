@@ -4,7 +4,7 @@ type: meta
 status: active
 system: meta
 owner: hermes
-updated: 2026-11-15
+updated: 2026-12-05
 review_by: 2027-04-30
 ---
 
@@ -85,10 +85,12 @@ python3 tools/dev/release_check.py                             # 交付前
 
 ## 5. 环境事实（会变，但 agent 必须知道）
 
-- 运行中的服务器 = **本仓库的 `T-CityLite.base`**，`start.sh` 拉起，端口 `30120/tcp+udp`。
+- 运行中的服务器 = **本仓库的 `T-CityLite.base`**，`start-tcity.ps1` 拉起，端口 **`30130`/tcp+udp**
+  （`server.cfg` 的 `endpoint_add_tcp/udp`；**不是 30120** —— 宿主的 30120 被 VMware NAT 的端口转发规则
+  `30120 = 172.20.101.94:30120` 长期占用（这很可能就是本服当年改用 30130 的直接原因，未取证）。改端口前先 `Get-NetTCPConnection -LocalPort 30120` 看占用）。
 - 控制台**没有 RCON**：走 `screen` 注入（`tcity-cmd`）。控制台是裸 stdin，无行编辑；发送残留会和新命令拼成 `randomitemsrestart x`，工具会先发 80 个 DEL 清行。
 - `server.cfg`、`alpine/`、`cache/`、`txData/` 均 gitignored；`server.cfg` 含 DB 密码、license、token，**永不提交**。凭据只放在 `~/.hermes/.tcity.env`（600）。
-- 玩家重连后 server id 会变，按 id 操作前先查 `http://127.0.0.1:30120/players.json`。
+- 玩家重连后 server id 会变，按 id 操作前先查 `http://127.0.0.1:30130/players.json`。
 - 改 `fxmanifest` **新增**脚本文件时必须 `refresh`（不是 `restart`），否则清单不重读。
 - **POSIX 工具名在 PowerShell 里要带 `.exe`**：`luac5.4` / `lua5.4` 的扩展名被 Windows 读成 `.4`，该扩展名无关联程序，PowerShell 会把文件当“文档”交给 ShellExecute → 弹「选择一个应用以打开此 .4 文件」并**阻塞命令**（每个改过的 Lua 文件弹一次，看起来像“改一个文件弹一个框”）。bash/MSYS 与 Python `subprocess` 用裸名正常；`cmd` 则根本解析不到裸名。想根治可在 `PATHEXT` 追加 `.4`，但改机器环境前先确认；加 `lua5.4.cmd` 包装**无效**（`where` 顺序：字面文件 → `.cmd` → `.exe`）。
 
