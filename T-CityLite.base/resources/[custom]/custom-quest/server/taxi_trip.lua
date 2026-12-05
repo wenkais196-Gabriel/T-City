@@ -197,6 +197,76 @@ local function moneyText(value)
     return ('%.2f'):format(num)
 end
 
+-- ==============================================================
+-- 行程日志（#518 补）：可 grep、不落 PII、每个节点一行
+--
+-- citizenid 只留后 4 位；金额一律 tostring()（%d 遇到小数会抛
+-- number has no integer representation）；坐标/距离用 %.0f，速度用 %.1f。
+-- 一次行程的每个节点只打一行，绝不放在循环里。
+-- ==============================================================
+
+local function maskCitizenid(citizenid)
+    local text = tostring(citizenid or '')
+    if #text <= 4 then return '**' .. text end
+    return '**' .. text:sub(-4)
+end
+
+local function taxiCoord(value)
+    local num = tonumber(value)
+    if not num or num ~= num then return '0' end
+    return ('%.0f'):format(num)
+end
+
+local function taxiDistance(value)
+    local num = tonumber(value)
+    if not num or num ~= num then return '0' end
+    return ('%.0f'):format(num)
+end
+
+local function taxiSpeed(value)
+    local num = tonumber(value)
+    if not num or num ~= num then return '0.0' end
+    return ('%.1f'):format(num)
+end
+
+--- [taxi] <事件> mode=<player|npc> cid=**xxxx trip=<id> <fields>
+local function logTaxi(event, mode, citizenid, tripId, fields)
+    local parts = {
+        '[taxi]', tostring(event),
+        'mode=' .. tostring(mode),
+        'cid=' .. maskCitizenid(citizenid),
+        'trip=' .. tostring(tripId),
+    }
+    if type(fields) == 'string' and fields ~= '' then parts[#parts + 1] = fields end
+    print(table.concat(parts, ' '))
+end
+
+--- 结算行（两条路径共用）：金额全部 tostring()。
+local function logSettlement(mode, citizenid, tripId, base, distance, wait, tip, commission, net, city)
+    logTaxi('结算', mode, citizenid, tripId,
+        ('起步=$%s 里程=$%s 等待=$%s 小费=$%s 抽成=$%s 净=$%s 市政=$%s'):format(
+            tostring(base), tostring(distance), tostring(wait), tostring(tip),
+            tostring(commission), tostring(net), tostring(city)))
+end
+
+local function logNpcSettlement(order, fare, receipt, paid)
+    logSettlement('npc', order.driverCid, order.id, fare.base, fare.distance, fare.wait,
+        fare.tip, fare.commission, receipt.net, paid and fare.commission or 0)
+end
+
+local function logPlayerSettlement(trip, fare, split, receipt, paid)
+    logSettlement('player', trip.driverCid or trip.passengerCid, trip.id,
+        fare.base, fare.distance, fare.wait, 0, split.city, receipt.net,
+        paid and split.city or 0)
+end
+
+--- 取消原因归一到 timeout / dropped / abandoned（日志字段是可 grep 的机器值）。
+local function cancelReasonTag(reason)
+    if reason == 'offer_timeout' or reason == 'pickup_timeout' then return 'timeout' end
+    if reason == 'driver_dropped' or reason == 'player_dropped' then return 'dropped' end
+    return 'abandoned'
+end
+
 local function getPlayer(source, citizenid)
     if source then
         local ok, Player = pcall(function() return exports['qb-core']:GetPlayer(source) end)
@@ -783,6 +853,8 @@ local function settleTrip(trip, reason, baseOnly)
         end
     end
 
+    logPlayerSettlement(trip, fare, split, receipt, paid)
+
     if type(QuestSettle) == 'table' and type(QuestSettle.Issue) == 'function' then
         local issued = QuestSettle.Issue(trip.driverCid or trip.passengerCid or 'unknown',
             SETTLE_QUEST_ID, ('%s:trip:%s'):format(SETTLE_QUEST_ID, trip.id), receipt)
@@ -796,6 +868,7 @@ local function beginTrip(trip)
     if not ok then return false, 'illegal_transition' end
     trip.startedAt = os.time()
     trip.lastSampleAt = trip.startedAt
+    logTaxi('计费开始', 'player', trip.driverCid, trip.id, nil)
     local _, coords = readDriverVehicle(trip)
     if coords then
         trip.lastX, trip.lastY, trip.lastZ = coords.x, coords.y, coords.z
@@ -946,6 +1019,8 @@ local function cancelNpcOrder(order, reason, penalty, resume, silent)
     if not transitionNpc(order, 'cancelled') then return false, 'illegal_transition' end
     order.endedAt = os.time()
     order.cancelReason = reason
+    logTaxi('取消', 'npc', order.driverCid, order.id,
+        '原因=' .. cancelReasonTag(reason))
     releaseNpcOrder(order)
 
     local amount = math.abs(tonumber(penalty) or 0)
@@ -968,13 +1043,18 @@ end
 
 --- 完成 NPC 单：系统付净额给司机，市政拿抽成，6 行账单走 QuestSettle。
 --- 与玩家单的关键差别：没有乘客扣款；小费 100% 归司机，平台只抽车费 15%。
-local function completeNpcOrder(order, reason)
+local function completeNpcOrder(order, reason, remaining)
     if not order then return false, 'no_order' end
     if order.state == 'completed' or order.state == 'cancelled' then
         return true, order.receipt
     end
     if not transitionNpc(order, 'completed') then return false, 'illegal_transition' end
     order.endedAt = os.time()
+    local elapsed = math.max(1,
+        (order.endedAt or os.time()) - (order.startedAt or order.endedAt or os.time()))
+    logTaxi('到达', 'npc', order.driverCid, order.id,
+        ('目的距=%s 里程=%s 用时=%s'):format(
+            taxiDistance(remaining or 0), taxiDistance(order.distanceM or 0), tostring(elapsed)))
 
     local fare = TaxiTrip.ComputeNpcFare(order.distanceM, order.waitSec)
     local receipt = {
@@ -1024,6 +1104,7 @@ local function completeNpcOrder(order, reason)
         if issued then receipt = issued end
     end
     order.receipt = receipt
+    logNpcSettlement(order, fare, receipt, paid)
 
     if paid and TaxiTrip.IsDriverOnShift(order.driverSrc) then
         local okEvent, eventErr = pcall(function()
@@ -1116,6 +1197,12 @@ function TaxiTrip.GenerateNpcOrder(citizenid)
     NpcOrders[order.id] = order
     NpcByDriver[citizenid] = order.id
     ByDriver[citizenid] = order.id
+
+    logTaxi('派单', 'npc', order.driverCid, order.id,
+        ('上车点=(%s,%s) 目的=(%s,%s) 距离=%s'):format(
+            taxiCoord(pickup.x), taxiCoord(pickup.y),
+            taxiCoord(destination.x), taxiCoord(destination.y),
+            taxiDistance(npcDistance(coords, pickup))))
 
     pushNpcState(order, 'assigned',
         ('新乘客 · 前往接客点（约 %d m）'):format(math.floor(npcDistance(coords, pickup) + 0.5)))
@@ -1217,6 +1304,11 @@ function TaxiTrip.TickNpcOrder(orderId)
             order.startedAt = os.time()
             order.lastSampleAt = order.startedAt
             order.lastX, order.lastY, order.lastZ = coords.x, coords.y, coords.z
+            -- NPC 的「接客」与「计费开始」发生在同一次校验：合并成一行，
+            -- 保证一单恰好 4 行（派单/接客+计费/到达/结算）。
+            logTaxi('接客', 'npc', order.driverCid, order.id,
+                ('上车点距=%s 速度=%s 计费开始'):format(
+                    taxiDistance(distance), taxiSpeed(speed or 0)))
             pushNpcState(order, 'on_trip',
                 ('行程中 · 目的地还有 %d m'):format(
                     math.floor(npcDistance(coords, order.destination) + 0.5)))
@@ -1262,7 +1354,7 @@ function TaxiTrip.TickNpcOrder(orderId)
 
         local remaining = npcDistance(coords, order.destination)
         if TaxiTrip.CanFinishNpcFare(remaining, speed or 0) then
-            completeNpcOrder(order, 'arrived')
+            completeNpcOrder(order, 'arrived', remaining)
             return true
         end
         pushNpcState(order, 'on_trip',
@@ -1321,6 +1413,8 @@ local function cancelInternal(trip, reason)
     local ok = TaxiTrip.Transition(trip, 'cancelled')
     if not ok then return false, ('illegal_transition:%s->cancelled'):format(tostring(trip.state)) end
     trip.endedAt = os.time()
+    logTaxi('取消', 'player', trip.driverCid or trip.passengerCid, trip.id,
+        '原因=' .. cancelReasonTag(reason))
     clearPendingOffer(trip, reason)
     pushState(trip, 'passenger')
     if trip.driverSrc then pushState(trip, 'driver') end
@@ -1431,6 +1525,9 @@ function TaxiTrip.Accept(source, tripId)
     trip.offeredTo = {}
     ByDriver[citizenid] = trip.id
 
+    logTaxi('派单', 'player', citizenid, trip.id,
+        '乘客=' .. maskCitizenid(trip.passengerCid))
+
     pushState(trip, 'passenger')
     pushState(trip, 'driver')
     scheduleTick(trip.id, 2000)
@@ -1481,6 +1578,8 @@ function TaxiTrip.Cancel(source, tripId)
         local ok = TaxiTrip.Transition(trip, 'cancelled')
         if not ok then return false, 'trip_taken' end
         trip.endedAt = os.time()
+        logTaxi('取消', 'player', trip.driverCid or trip.passengerCid, trip.id,
+            '原因=' .. cancelReasonTag('driver_cancelled'))
         pushState(trip, 'passenger')
         pushState(trip, 'driver')
         finishTrip(trip)
@@ -1516,6 +1615,15 @@ function TaxiTrip.Complete(tripId, reason, baseOnly)
     local ok = TaxiTrip.Transition(trip, 'completed')
     if not ok then return false, 'illegal_transition' end
     trip.endedAt = os.time()
+    local elapsed = math.max(1,
+        (trip.endedAt or os.time()) - (trip.startedAt or trip.endedAt or os.time()))
+    if baseOnly == true or reason == 'passenger_left' or reason == 'vehicle_gone' then
+        logTaxi('取消', 'player', trip.driverCid or trip.passengerCid, trip.id,
+            '原因=' .. cancelReasonTag(reason or 'passenger_cancelled'))
+    else
+        logTaxi('到达', 'player', trip.driverCid or trip.passengerCid, trip.id,
+            ('里程=%s 用时=%s'):format(taxiDistance(trip.distanceM or 0), tostring(elapsed)))
+    end
 
     -- 结算失败不能把已经结束的行程卡回旧状态：状态照常落终端，回执记下错误。
     local settled, receipt = pcall(settleTrip, trip, reason or 'completed', baseOnly == true)
@@ -1688,6 +1796,8 @@ AddEventHandler('playerDropped', function()
                 local ok = TaxiTrip.Transition(trip, 'cancelled')
                 if ok then
                     trip.endedAt = os.time()
+                    logTaxi('取消', 'player', trip.driverCid or trip.passengerCid, trip.id,
+                        '原因=' .. cancelReasonTag('player_dropped'))
                     local other = trip.passengerSrc == src and trip.driverSrc or trip.passengerSrc
                     sendState(other, {
                         visible = true,

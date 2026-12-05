@@ -105,6 +105,10 @@ def test_taxi_npc_probe_invariants_hold():
         "NPC_TIMEOUT_CANCELLED",
         "NPC_TIMEOUT_NO_MONEY",
         "NPC_TIMEOUT_REP_MINUS_5",
+        "NPC_LOG_COMPLETE_4_LINES",
+        "NPC_LOG_FIELDS",
+        "NPC_LOG_TIMEOUT_ONE_LINE",
+        "NPC_LOG_TIMEOUT_REASON",
     } <= names
 
 
@@ -149,6 +153,21 @@ def test_reverse_removing_tip_row_breaks_the_bill(tmp_path: Path):
     failed = {row["name"] for row in data["results"] if not row["ok"]}
     assert "NPC_FARE_SIX_ROWS" in failed, failed
     assert "NPC_FARE_ROWS_SUM_TO_NET" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_removing_settlement_log_makes_the_probe_red(tmp_path: Path):
+    """反向控制：删掉结算日志后，完整一单只剩 3 行，日志用例必须红。"""
+    settlement_log = "    logNpcSettlement(order, fare, receipt, paid)\n"
+    resource = write_mutant(
+        tmp_path, settlement_log, "    -- settlement log removed by reverse control\n"
+    )
+    proc = run_probe(resource)
+    assert proc.returncode != 0, "删掉结算日志后探针仍然通过 —— 日志用例没有在计数"
+    data = parse_probe(proc)
+    failed = {row["name"] for row in data["results"] if not row["ok"]}
+    assert "NPC_LOG_COMPLETE_4_LINES" in failed, failed
+    assert "NPC_LOG_FIELDS" in failed, failed
 
 
 # ---------------------------------------------------------------------------

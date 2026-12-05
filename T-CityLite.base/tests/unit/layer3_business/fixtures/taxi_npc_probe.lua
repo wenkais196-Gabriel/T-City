@@ -46,7 +46,7 @@ local function dist(a, b)
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
-lib.stub({
+local captured = lib.stub({
     GetPlayers = function() return {} end,
     GetPlayerPed = function(src) return state.peds[src] or 0 end,
     GetPlayerName = function(src) return 'P' .. tostring(src) end,
@@ -77,6 +77,15 @@ lib.stub({
 
 local chunk = assert(load(source, 'taxi_trip.lua'))
 chunk()
+
+--- 只取本片新增的行程日志（启动 banner 是 [taxi-trip]，不会命中）。
+local function taxiLogs()
+    local out = {}
+    for _, line in ipairs(captured.output) do
+        if line:sub(1, 7) == '[taxi] ' then out[#out + 1] = line end
+    end
+    return out
+end
 
 -- ── 1. 配置与纯校验 ─────────────────────────────────────────────────
 local cfg = TaxiTrip.Config.npc or {}
@@ -136,19 +145,19 @@ lib.check(results, 'NPC_FARE_4000M', true,
 -- ── 3. 订单生命周期 ─────────────────────────────────────────────────
 math.randomseed(20261205)
 local started = os.date('%Y-%m-%d %H:%M:%S')
-state.players[2] = makePlayer(2, 'cid-d', { name = 'taxi', onduty = true }, 0)
+state.players[2] = makePlayer(2, 'cid-test50064', { name = 'taxi', onduty = true }, 0)
 state.peds[2] = 102
 state.coords[102] = vec3(200.0, -1000.0, 29.0)
 state.vehicles[102] = 500
 state.coords[500] = vec3(200.0, -1000.0, 29.0)
 state.speeds[500] = 0.0
-state.activeQuests['cid-d'] = {
+state.activeQuests['cid-test50064'] = {
     { quest_id = 'taxi_shift', current_step = 'step_serve_trips', started_at = started },
 }
 
 local cashBefore = state.players[2].money.cash
-local okStart = TaxiTrip.StartNpcShift('cid-d')
-local order = TaxiTrip.GetNpcOrderForDriver('cid-d')
+local okStart = TaxiTrip.StartNpcShift('cid-test50064')
+local order = TaxiTrip.GetNpcOrderForDriver('cid-test50064')
 lib.check(results, 'NPC_SHIFT_STARTS_AND_ASSIGNS',
     okStart == true and order ~= nil and order.state == 'assigned',
     ('start=%s order=%s state=%s'):format(tostring(okStart), tostring(order and order.id),
@@ -164,7 +173,7 @@ if order then
         destDistance >= 1500.0 and destDistance <= 6000.0,
         ('dest=%.1fm'):format(destDistance))
 
-    local okSecond, codeSecond = TaxiTrip.GenerateNpcOrder('cid-d')
+    local okSecond, codeSecond = TaxiTrip.GenerateNpcOrder('cid-test50064')
     lib.check(results, 'NPC_SINGLE_ACTIVE_ORDER',
         okSecond == false and codeSecond == 'order_active',
         ('second=%s code=%s'):format(tostring(okSecond), tostring(codeSecond)))
@@ -220,10 +229,10 @@ if order then
         (state.players[2].rep.taxi or 0) > 0,
         ('rep=%s'):format(tostring(state.players[2].rep.taxi)))
     lib.check(results, 'NPC_SETTLE_ISSUED',
-        #state.settled == 1 and state.settled[1].citizenid == 'cid-d',
+        #state.settled == 1 and state.settled[1].citizenid == 'cid-test50064',
         ('settled=%d'):format(#state.settled))
     lib.check(results, 'NPC_ORDER_RELEASED',
-        TaxiTrip.GetNpcOrderForDriver('cid-d') == nil, '完成后必须释放司机')
+        TaxiTrip.GetNpcOrderForDriver('cid-test50064') == nil, '完成后必须释放司机')
     local progress = state.customEvents[#state.customEvents]
     lib.check(results, 'NPC_PROGRESS_EVENT',
         progress ~= nil and progress.name == 'taxi_trip_completed'
@@ -231,8 +240,48 @@ if order then
         ('event=%s kind=%s'):format(tostring(progress and progress.name),
             tostring(progress and progress.data and progress.data.kind)))
 
+    -- 日志：完整一单恰好 4 行（派单 / 接客+计费 / 到达 / 结算），字段齐全且 cid 脱敏。
+    local completeLogs = taxiLogs()
+    lib.check(results, 'NPC_LOG_COMPLETE_4_LINES', #completeLogs == 4,
+        ('lines=%d: %s'):format(#completeLogs, table.concat(completeLogs, ' | ')))
+
+    local function findLog(word)
+        for _, line in ipairs(completeLogs) do
+            if line:find(word, 1, true) then return line end
+        end
+        return nil
+    end
+    local dispatchLog = findLog('派单')
+    local pickupLog = findLog('接客')
+    local arriveLog = findLog('到达')
+    local settleLog = findLog('结算')
+    lib.check(results, 'NPC_LOG_FIELDS',
+        dispatchLog ~= nil and pickupLog ~= nil and arriveLog ~= nil and settleLog ~= nil
+            and dispatchLog:find('mode=npc', 1, true) ~= nil
+            and dispatchLog:find('cid=**0064', 1, true) ~= nil
+            and dispatchLog:find('上车点=(', 1, true) ~= nil
+            and dispatchLog:find('目的=(', 1, true) ~= nil
+            and dispatchLog:find('距离=', 1, true) ~= nil
+            and pickupLog:find('上车点距=', 1, true) ~= nil
+            and pickupLog:find('速度=', 1, true) ~= nil
+            and pickupLog:find('计费开始', 1, true) ~= nil
+            and arriveLog:find('目的距=', 1, true) ~= nil
+            and arriveLog:find('里程=', 1, true) ~= nil
+            and arriveLog:find('用时=', 1, true) ~= nil
+            and settleLog:find('起步=$', 1, true) ~= nil
+            and settleLog:find('里程=$', 1, true) ~= nil
+            and settleLog:find('等待=$', 1, true) ~= nil
+            and settleLog:find('小费=$', 1, true) ~= nil
+            and settleLog:find('抽成=$', 1, true) ~= nil
+            and settleLog:find('净=$', 1, true) ~= nil
+            and settleLog:find('市政=$', 1, true) ~= nil,
+        table.concat(completeLogs, ' | '))
+    lib.check(results, 'NPC_LOG_NO_FULL_CID',
+        not table.concat(completeLogs, ' '):find('cid-test50064', 1, true),
+        '日志里出现了完整测试 cid')
+
     -- 上一单结束 → 可以派下一单。
-    local okNext, nextOrder = TaxiTrip.GenerateNpcOrder('cid-d')
+    local okNext, nextOrder = TaxiTrip.GenerateNpcOrder('cid-test50064')
     lib.check(results, 'NPC_NEXT_ORDER_AFTER_COMPLETE',
         okNext == true and nextOrder ~= nil and nextOrder.id ~= order.id,
         ('next=%s'):format(tostring(nextOrder and nextOrder.id)))
@@ -245,7 +294,20 @@ if order then
         local cashAtTimeout = state.players[2].money.cash
         local repAtTimeout = state.players[2].rep.taxi or 0
         local settledAtTimeout = #state.settled
+        local logsBeforeTimeout = #taxiLogs()
         TaxiTrip.TickNpcOrder(nextOrder.id)
+        local logsAfterTimeout = taxiLogs()
+        local newTimeoutLogs = {}
+        for index = logsBeforeTimeout + 1, #logsAfterTimeout do
+            newTimeoutLogs[#newTimeoutLogs + 1] = logsAfterTimeout[index]
+        end
+        lib.check(results, 'NPC_LOG_TIMEOUT_ONE_LINE', #newTimeoutLogs == 1,
+            ('new=%d: %s'):format(#newTimeoutLogs, table.concat(newTimeoutLogs, ' | ')))
+        lib.check(results, 'NPC_LOG_TIMEOUT_REASON',
+            #newTimeoutLogs == 1
+                and newTimeoutLogs[1]:find('取消', 1, true) ~= nil
+                and newTimeoutLogs[1]:find('原因=timeout', 1, true) ~= nil,
+            newTimeoutLogs[1] or 'missing')
         lib.check(results, 'NPC_TIMEOUT_CANCELLED',
             nextOrder.state == 'cancelled', ('state=%s'):format(tostring(nextOrder.state)))
         lib.check(results, 'NPC_TIMEOUT_NO_MONEY',
@@ -257,9 +319,9 @@ if order then
         lib.check(results, 'NPC_TIMEOUT_NO_RECEIPT',
             #state.settled == settledAtTimeout, ('settled=%d'):format(#state.settled))
         lib.check(results, 'NPC_TIMEOUT_RELEASES_DRIVER',
-            TaxiTrip.GetNpcOrderForDriver('cid-d') == nil, '超时后必须释放司机')
+            TaxiTrip.GetNpcOrderForDriver('cid-test50064') == nil, '超时后必须释放司机')
 
-        local okAfterTimeout, thirdOrder = TaxiTrip.GenerateNpcOrder('cid-d')
+        local okAfterTimeout, thirdOrder = TaxiTrip.GenerateNpcOrder('cid-test50064')
         lib.check(results, 'NPC_NEXT_ORDER_AFTER_TIMEOUT',
             okAfterTimeout == true and thirdOrder ~= nil,
             ('third=%s'):format(tostring(thirdOrder and thirdOrder.id)))
@@ -270,7 +332,7 @@ if order then
             state.coords[500] = vec3(thirdOrder.pickup.x, thirdOrder.pickup.y, thirdOrder.pickup.z)
             state.speeds[500] = 0.0
             TaxiTrip.TickNpcOrder(thirdOrder.id)
-            state.activeQuests['cid-d'] = {}
+            state.activeQuests['cid-test50064'] = {}
             local cashAtAbandon = state.players[2].money.cash
             state.coords[500] = vec3(thirdOrder.destination.x, thirdOrder.destination.y,
                 thirdOrder.destination.z)
@@ -287,7 +349,7 @@ end
 -- ── 4. Reset 必须清掉 NPC 内存态（资源重启/测试隔离） ───────────────
 TaxiTrip.Reset()
 lib.check(results, 'NPC_RESET_CLEARS_ORDERS',
-    TaxiTrip.GetNpcOrderForDriver('cid-d') == nil and #state.settled >= 1,
+    TaxiTrip.GetNpcOrderForDriver('cid-test50064') == nil and #state.settled >= 1,
     'Reset 后不应留下司机订单')
 
 lib.emit(results)

@@ -166,7 +166,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   订单取消/班次结束一次清空；推进用 SetTimeout 链，空闲不排下一拍。不新增 net event、不新增表/DB 列、DB 调用点
   不变（467）。新增 tests/unit/layer3_business/test_taxi_npc.py 与探针（用共享 probe_lib；接客 7 m 通过 / 9 m 拒绝 /
   3 m/s 拒绝、6 行账单自洽、quest_econ 口径 $/h 1,200–1,600、单订单、超时不扣钱；把 8 m 改成 80 m 或删掉小费行
-  的反向控制必须变红）。中文文案变了，已重跑 tools/dev/build_quest_font.py 更新字体子集与指纹。
+  的反向控制必须变红）。关键节点各打一行 `[taxi]` 日志（派单 / 接客+计费 / 到达 / 结算 / 取消，mode=player|npc，
+  cid 只留后 4 位，金额一律 tostring），真机跑单后可事后 grep 核对车费与分账。中文文案变了，已重跑
+  tools/dev/build_quest_font.py 更新字体子集与指纹。
 - **出租车玩家乘客 + 里程计价（S4 / #480）**：custom-quest 的 server/taxi_trip.lua 把 taxi_fare 旧壳换成真正的玩家载客 ——
   乘客在手机任务页叫车，在班且有 taxi 职业的司机收到**单播**派单；状态机 requested → accepted → arrived → on_trip →
   completed / cancelled，非法迁移返回 (false, code)。里程由服务端在 on_trip 每 5 s 采样司机车辆坐标：相邻 >50 m 视为瞬移、
