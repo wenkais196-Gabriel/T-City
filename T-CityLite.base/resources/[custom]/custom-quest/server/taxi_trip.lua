@@ -452,7 +452,7 @@ local function passengerInVehicle(trip)
     return passengerVehicle == driverVehicle
 end
 
-local function finish(trip)
+local function finishTrip(trip)
     if not trip then return end
     ByPassenger[trip.passengerCid] = nil
     if trip.driverCid then ByDriver[trip.driverCid] = nil end
@@ -652,7 +652,7 @@ local function cancelInternal(trip, reason)
     clearPendingOffer(trip, reason)
     pushState(trip, 'passenger')
     if trip.driverSrc then pushState(trip, 'driver') end
-    finish(trip)
+    finishTrip(trip)
     return true, { idempotent = false, reason = reason }
 end
 
@@ -790,7 +790,7 @@ function TaxiTrip.Cancel(source, tripId)
         trip.endedAt = os.time()
         pushState(trip, 'passenger')
         pushState(trip, 'driver')
-        finish(trip)
+        finishTrip(trip)
         return true, { idempotent = false, reason = 'driver_cancelled' }
     end
 
@@ -845,7 +845,7 @@ function TaxiTrip.Complete(tripId, reason, baseOnly)
             trip_id = trip.id,
         })
     end
-    finish(trip)
+    finishTrip(trip)
     return true, trip.receipt
 end
 
@@ -975,7 +975,7 @@ AddEventHandler('playerDropped', function()
                         detail = '对方已断线 · 行程取消',
                         trip_id = trip.id,
                     })
-                    finish(trip)
+                    finishTrip(trip)
                 end
             end
         end
