@@ -51,6 +51,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Fixed
+- **启动/重启链路的三个假信号（#497）**：
+  ① `start-tcity.ps1` 拉起 FXServer 后只打印 PID 就走（`if (Test-Tcp …) { Wait-Ready }`），
+  进程 3 秒内退出（端口冲突 / licence 429 / cfg 写错）会**静默 exit 0** —— 2026-12-05 实测
+  Docker 引擎停掉后 FXServer 跟着退，半小时后才发现服没起。现在拉起后等 30 秒看端口，
+  进程已退则打印 `exit=N` + 日志尾 20 行并 `exit 1`。
+  ② `-Status` 原来只报「端口不开」，像端口冲突；现在单独报 FXServer 进程是否存在，
+  且引擎停时直接提示「引擎停 → 容器停 → FXServer 跟着退」。
+  ③ `fivem_console.py` 把 MCP 的 5 秒 RCON 读超时当成失败（`restart custom-quest` 每次
+  都报 `timed out … is rcon_password set`，而资源其实起来了）；现在去控制台日志尾部找
+  `Started resource <res>` 整行相等复核，找到算成功，找不到才 `exit 5`，`--require-ack`
+  可强制要回执。新增 `tests/unit/test_console_effect_verify.py`（整行相等 → 子串的反向控制）。
 - **押金退款从未执行：`closeRentalFor` 只吃掉 pcall 的第一个返回值（#495）**：
   `QuestRental.Close` 的契约是两返回值 `(true, receipt)`，而 `local ok, result = pcall(...)`
   拿到的 `result` 是布尔 `true`，随后 `result.idempotent` 抛

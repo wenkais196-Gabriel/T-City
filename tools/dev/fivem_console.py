@@ -22,7 +22,7 @@
     FIVEM_RCON_PASSWORD  必填（Rcon 密码在 server.cfg 里，不入库）
     FIVEM_NPX            npx 可执行文件路径；默认自动探测
 
-退出码：0 成功、2 initialize 失败、3 工具调用失败、4 环境缺失。
+退出码：0 成功、2 initialize 失败、3 工具调用失败、4 环境缺失、5 回执超时且未证实生效。
 """
 
 from __future__ import annotations
@@ -31,11 +31,13 @@ import argparse
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 DEFAULT_NPX_CANDIDATES = [
     os.environ.get("FIVEM_NPX", ""),
@@ -109,6 +111,51 @@ def find_npx() -> str:
     raise SystemExit("找不到 npx：设置 FIVEM_NPX 指向 npx.cmd")
 
 
+# ── RCON 无回执 ≠ 命令没生效 ────────────────────────────────────────────────
+# fivem-mcp-server 的 RCON 读超时是 5s，而 `restart <res>` 经常 5s 内回不了执。
+# 2026-12-05 实测：每次 `restart custom-quest` 都打印
+#   rcon command "restart custom-quest" timed out after 5000ms — is rcon_password set ...
+# 而资源其实已经起来了 —— 假警报会让运维脚本（和看日志的人）误判成失败。
+TIMEOUT_RE = re.compile(r"timed out after \d+ms")
+
+
+def expected_markers(command: str) -> list[str]:
+    """命令生效后控制台日志里应该出现的**整行**（用于无回执时复核）。"""
+    parts = command.strip().split()
+    if not parts:
+        return []
+    verb = parts[0].lower()
+    target = parts[1] if len(parts) > 1 else ""
+    if verb in ("restart", "ensure", "start") and target:
+        return [f"Started resource {target}"]
+    if verb == "stop" and target:
+        return [f"Stopping resource {target}"]
+    if verb == "quit":
+        return ["Shutting down", "Shutting down server"]
+    return []
+
+
+def confirm_effect(command: str, log_path: str, wait_seconds: float = 20.0) -> bool:
+    """轮询日志尾部，看命令的效果行是否出现（整行相等，不做子串匹配）。"""
+    markers = expected_markers(command)
+    if not markers:
+        return False
+    path = Path(log_path)
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        try:
+            # 日志可能几 MB；只读尾部，避免每次轮询整份文件
+            with path.open("r", encoding="utf-8", errors="ignore") as fh:
+                tail = fh.readlines()[-400:]
+        except OSError:
+            tail = []
+        seen = {line.strip() for line in tail}
+        if any(marker in seen for marker in markers):
+            return True
+        time.sleep(0.5)
+    return False
+
+
 def call_tool(tool: str, arguments: dict, timeout: float) -> str:
     address = os.environ.get("FIVEM_RCON_ADDRESS", "127.0.0.1:30130")
     password = os.environ.get("FIVEM_RCON_PASSWORD", "")
@@ -144,6 +191,10 @@ def main() -> int:
     parser.add_argument("--hold-ms", type=int, default=80, help="按键保持毫秒（默认 80）")
     parser.add_argument("--wait", type=float, default=0.0, help="命令发出后再等几秒收输出")
     parser.add_argument("--timeout", type=float, default=60.0, help="单次工具调用超时")
+    parser.add_argument("--verify-within", type=float, default=20.0,
+                        help="回执超时后，最多等几秒在日志里找效果行（默认 20）")
+    parser.add_argument("--require-ack", action="store_true",
+                        help="强制要求 RCON 回执；超时即失败（默认会用日志复核效果）")
     args = parser.parse_args()
 
     if not args.command and not args.key:
@@ -156,6 +207,17 @@ def main() -> int:
 
     if output:
         print(output)
+
+    # MCP 的 RCON 读超时是 5s，短命命令（status）没问题，`restart`/`ensure` 却经常来不及回执。
+    # 这里的规矩：**没回执不等于没生效** —— 去日志里找效果行；找不到才算失败（退出码 5）。
+    if (not args.require_ack) and (not args.key) and TIMEOUT_RE.search(output or ""):
+        log_path = os.path.join(os.environ.get("TEMP") or ".", "tcity_console.log")
+        if confirm_effect(args.command, log_path, args.verify_within):
+            print(f"[console] 回执超时，但日志已证实命令生效：{args.command}")
+            return 0
+        print(f"[console] 回执超时，且日志里没看到效果：{args.command}", file=sys.stderr)
+        return 5
+
     if args.wait:
         time.sleep(args.wait)
     return 0
