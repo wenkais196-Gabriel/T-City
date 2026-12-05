@@ -62,6 +62,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Fixed
+- **热狗钱路零日志：成交 / 拒单 / 制作 / 结算不可 grep（#500）**：
+  `quest_vendor_bridge.lua` 补四类可 grep 行 —— 成交成功
+  `[vendor] 售出 <item> ×<count> $<金额> 现金 <before>→<after> 成品 <stock>`、
+  成交失败 / 玩家拒单 `[vendor] 拒单 <offerId> 原因=<reason>`、制作
+  `[vendor] 成品 +1 <quality> → 成品 <n> / 原料 <raw>`、收摊
+  `[vendor] 结算 售出=<n> 拒单=<n> 收入=$<x> 剩余成品=<n>`（金额走 `QuestMoney`；
+  现金取 `PlayerData.money.cash`，拿不到就整段省略；报价 id 掩码到 citizenid 后 4 位）。
+  `QuestVendor` 会话新增 `rejects` 观测计数（玩家按 N 次数，不参与金额），`Close` 汇总带出。
+  **收摊的 `QuestManager.AdvanceStep` 第 4 参由 `{}` 改为固定键
+  `{ sold, revenue, rejects, stock_left }`** —— 这是 `quest_event_log.metadata.data`
+  与 `player_quests.progress_data` 一直为 `[]` 的原因：`CloseFor` 已算出
+  `sold/revenue`，调用点却只拿去发通知。新增
+  `tests/unit/layer3_business/fixtures/vendor_audit_log_probe.lua` 与 5 条用例
+  （含两条反向控制：删掉售出 print、把第 4 参改回 `{}` 都必须红）。
 - **启动/重启链路的三个假信号（#497）**：
   ① `start-tcity.ps1` 拉起 FXServer 后只打印 PID 就走（`if (Test-Tcp …) { Wait-Ready }`），
   进程 3 秒内退出（端口冲突 / licence 429 / cfg 写错）会**静默 exit 0** —— 2026-12-05 实测
