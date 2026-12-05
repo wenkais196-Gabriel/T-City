@@ -16,10 +16,11 @@ MODULE = BASE / "resources/[custom]/custom-quest/server/quest_availability.lua"
 HARNESS = BASE / "tests/fixtures/quest_availability_harness.lua"
 
 
-def run() -> dict[str, dict]:
-    assert MODULE.is_file(), f"缺少服务端模块: {MODULE}"
+def run(module_override: Path | None = None) -> dict[str, dict]:
+    target = module_override or MODULE
+    assert target.is_file(), f"缺少服务端模块: {target}"
     # Windows 路径含反斜杠，注入 Lua 字面量会变成非法转义；统一用 POSIX 分隔符。
-    script = HARNESS.read_text(encoding="utf-8").replace("__MODULE__", str(MODULE).replace("\\", "/"))
+    script = HARNESS.read_text(encoding="utf-8").replace("__MODULE__", str(target).replace("\\", "/"))
     proc = subprocess.run(["lua5.4", "-"], input=script, capture_output=True, text=True, timeout=30)
     if proc.returncode != 0:
         raise AssertionError(f"Lua 执行失败:\n{proc.stdout}\n{proc.stderr}")
@@ -94,3 +95,29 @@ def test_blocked_quests_explain_what_is_missing():
     assert got["arc_done_text"]["ok"], f"要说明每轮只能玩一遍: {got['arc_done_text']}"
     # min_police = 0 不是约束，不许变成"在勤警力 ≥ 0（当前 0）"这种噪音
     assert got["zero_police_is_noise"]["ok"], "min_police = 0 不该产生需求项"
+
+    # rep_rank / rep 门槛
+    assert not got["rep_rank_locked"]["ok"], "rep_rank 未满足时必须被拒"
+    assert got["rep_rank_locked"]["code"] == "tags"
+    assert "职业档案：熟练" in got["rep_rank_locked"]["msg"]
+    assert not got["rep_locked"]["ok"], "rep 未满足时必须被拒"
+    assert got["rep_locked"]["code"] == "tags"
+    assert "职业声望 ≥ 250" in got["rep_locked"]["msg"]
+    assert got["rep_rank_ok"]["ok"], "rep_rank 满足时应放行"
+    assert "职业档案：熟练" in got["rep_rank_ok"]["msg"]
+
+
+def test_removing_rep_rank_from_order_fails_availability_gate(tmp_path):
+    """反向控制：把 order 里的 rep_rank 删掉，门槛会静默放行，必须让测试红。"""
+    source = MODULE.read_text(encoding="utf-8")
+    assert "'rep_rank'" in source
+    broken = source.replace("'rep_rank', ", "")
+    assert broken != source
+    mutated = tmp_path / "quest_availability_mutated.lua"
+    mutated.write_text(broken, encoding="utf-8")
+
+    got = run(mutated)
+    assert got["rep_rank_locked"]["ok"] is True, (
+        "删掉 order 里的 rep_rank 后本应静默放行（ok=true），反向控制未触发"
+    )
+    assert got["rep_rank_locked"]["msg"] == ""

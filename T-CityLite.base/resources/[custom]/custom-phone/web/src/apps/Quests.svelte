@@ -8,9 +8,61 @@
   import { onMount } from 'svelte';
   import { reportAppState } from '../utils/nui';
   import { queryApp, appAction } from '../stores/apps';
+  import { playerData } from '../stores/phone';
   import AppSurface from '../components/AppSurface.svelte';
   import Pane from '../components/Pane.svelte';
   import { PANE_CONTRACT as QUESTS_PANES } from './contracts/quests.panes';
+
+  type ProfessionalProfile = {
+    job?: string;
+    job_label?: string;
+    grade?: string;
+    org?: string;
+    org_label?: string;
+    rep?: number;
+    rep_gain?: number;
+    rep_effective?: number;
+    rank?: string;
+    next_threshold?: number | null;
+    professional?: boolean;
+  };
+
+  const RANK_LABELS: Record<string, string> = {
+    apprentice: '学徒',
+    journeyman: '熟练',
+    expert: '专家',
+    master: '大师',
+  };
+
+  const NEXT_RANK_LABELS: Record<string, string> = {
+    apprentice: '熟练',
+    journeyman: '专家',
+    expert: '大师',
+  };
+
+  const profile = $derived($playerData?.career?.professional_profile as ProfessionalProfile | undefined);
+  const careerJob = $derived(
+    profile?.job_label ||
+      $playerData?.career?.job_label ||
+      $playerData?.career?.job_name ||
+      $playerData?.career?.primary_role ||
+      '无业',
+  );
+  const careerRankKey = $derived(profile?.rank || 'apprentice');
+  const careerRankLabel = $derived(RANK_LABELS[careerRankKey] ?? careerRankKey);
+  const careerRepRaw = $derived(Number(profile?.rep_effective ?? profile?.rep ?? 0));
+  const careerRep = $derived(Number.isFinite(careerRepRaw) ? Math.round(careerRepRaw * 10) / 10 : 0);
+  const careerNextThreshold = $derived.by(() => {
+    if (profile && profile.next_threshold === null) return null;
+    const raw = profile?.next_threshold;
+    if (raw !== undefined && Number.isFinite(Number(raw))) return Number(raw);
+    return careerRankKey === 'master' ? null : 250;
+  });
+  const careerNextRankLabel = $derived(NEXT_RANK_LABELS[careerRankKey] ?? '');
+  const careerRemaining = $derived(
+    careerNextThreshold !== null ? Math.max(0, Math.ceil(careerNextThreshold - careerRepRaw)) : 0,
+  );
+  const isProfessional = $derived(profile?.professional === true);
 
   type Row = {
     id: string;
@@ -333,6 +385,26 @@
     <button class="refresh-btn" onclick={refresh} disabled={loading}>刷新</button>
   </header>
 
+  <section class="career-profile-card" aria-label="职业档案">
+    <div class="profile-row">
+      <span class="profile-job">{careerJob}</span>
+      <span class="profile-rank">
+        {careerRankLabel}
+        {#if isProfessional}
+          <span class="pro-badge">专业认证</span>
+        {/if}
+      </span>
+      <span class="profile-rep">声望 {careerRep}</span>
+    </div>
+    <div class="profile-next">
+      {#if careerNextThreshold !== null}
+        距下一档（{careerNextRankLabel} {careerNextThreshold}）还差 {careerRemaining}
+      {:else}
+        已达最高档位（大师）
+      {/if}
+    </div>
+  </section>
+
   <div class="tabs">
     <button class:active={tab === 'available'} onclick={() => switchTab('available')}>可接</button>
     <button class:active={tab === 'active'} onclick={() => switchTab('active')}>进行中</button>
@@ -495,6 +567,13 @@
   .quests-head h2 { font-size: 16px; margin: 0; }
   .quests-sub { margin: 2px 0 0; font-size: 11px; opacity: 0.65; }
   .refresh-btn { margin-left: auto; font-size: 11px; padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.08); color: inherit; }
+  .career-profile-card { background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; display: flex; flex-direction: column; gap: 3px; }
+  .profile-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .profile-job { font-weight: 700; }
+  .profile-rank { font-size: 11px; font-weight: 600; color: #93c5fd; display: inline-flex; align-items: center; gap: 5px; }
+  .pro-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(34,197,94,.16); color: #86efac; }
+  .profile-rep { margin-left: auto; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .profile-next { font-size: 10.5px; opacity: 0.7; }
   .tabs { display: flex; gap: 6px; margin: 8px 0 12px; }
   .tabs button { flex: 1; font-size: 12px; padding: 7px 0; border-radius: 9px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.04); color: inherit; }
   .tabs button.active { background: rgba(37,99,235,.35); border-color: rgba(37,99,235,.6); }
