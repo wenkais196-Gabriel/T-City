@@ -25,7 +25,6 @@ TaxiTrip = TaxiTrip or {}
 
 local SHIFT_QUEST_ID = 'taxi_shift'
 local SHIFT_SERVE_STEP = 'step_serve_trips'
-local TAXI_JOB = 'taxi'
 local SETTLE_QUEST_ID = 'taxi_shift'
 
 TaxiTrip.Config = {
@@ -130,6 +129,19 @@ TaxiTrip.Config.npc = {
     },
 }
 
+--- 班次出租车（#522）：报到后由服务端生成，任务结束/失败/断线由 entity-registry 回收。
+TaxiTrip.Config.shift = {
+    model = 'taxi',
+    spawnMinM = 8.0,          -- 车行周围采样环内径
+    spawnMaxM = 20.0,         -- 外径
+    spawnStepM = 3.0,         -- 每圈 8 / 11 / 14 / 17 / 20 m
+    spawnAngles = 12,         -- 每圈 12 个方向（30° 一格）
+    clearanceM = 4.0,         -- 候选点这个半径内有车就算占用
+    platePrefix = 'TX',
+    spawnAttempts = 8,        -- 非阻塞续做：实体/netId 最多复核 8 次
+    spawnRetryMs = 150,       -- 每次复核间隔（100–200 ms）
+}
+
 local STATES = {
     requested = { accepted = true, cancelled = true },
     accepted = { arrived = true, cancelled = true },
@@ -154,6 +166,10 @@ local NpcOrders = {}         -- orderId → npc order
 local NpcByDriver = {}       -- citizenid → orderId
 local NpcShiftActive = {}    -- citizenid → true（报告上班后启动 NPC 模式）
 local NpcSeq = 0
+
+--- 班次出租车（#522）：citizenid → { netId, plate, spawnedAt }
+local ShiftVehicles = {}
+local ShiftSpawnSeq = 0
 local NPC_NAMES = { 'Maya', 'Jonas', 'Rosa', 'Ethan', 'Priya', 'Marco', 'Nina', 'Cole' }
 
 --- NPC 状态机（独立于玩家单）：assigned → on_trip → completed | cancelled。
@@ -249,15 +265,42 @@ local function logSettlement(mode, citizenid, tripId, base, distance, wait, tip,
             tostring(commission), tostring(net), tostring(city)))
 end
 
-local function logNpcSettlement(order, fare, receipt, paid)
-    logSettlement('npc', order.driverCid, order.id, fare.base, fare.distance, fare.wait,
-        fare.tip, fare.commission, receipt.net, paid and fare.commission or 0)
+--- 班次进度上报（#522）：玩家单/NPC 单共用一次 OnCustomEvent 调用与失败日志。
+---@param source number
+---@param kind string 'player'|'npc'
+---@param tripId string
+---@param distanceM number|nil
+---@return boolean ok
+local function reportShiftTrip(source, kind, tripId, distanceM)
+    local okEvent, eventErr = pcall(function()
+        local payload = {
+            kind = 'ride',
+            trip_id = tripId,
+            distance_m = math.floor((tonumber(distanceM) or 0) + 0.5),
+        }
+        if kind == 'npc' then payload.mode = 'npc' end
+        exports['custom-quest']:OnCustomEvent(source, 'taxi_trip_completed', payload)
+    end)
+    if okEvent then return true end
+    if kind == 'npc' then
+        print(('[taxi-trip] ⚠️ NPC 班次进度上报失败 order=%s: %s'):format(
+            tostring(tripId), tostring(eventErr)))
+    else
+        print(('[taxi-trip] ⚠️ 班次进度上报失败 trip=%s: %s'):format(
+            tostring(tripId), tostring(eventErr)))
+    end
+    return false
 end
 
-local function logPlayerSettlement(trip, fare, split, receipt, paid)
-    logSettlement('player', trip.driverCid or trip.passengerCid, trip.id,
-        fare.base, fare.distance, fare.wait, 0, split.city, receipt.net,
-        paid and split.city or 0)
+--- 付款成功后的班次进度上报条件（玩家单/NPC 单共用）。
+---@param kind string 'player'|'npc'
+---@param target table trip / order
+---@param paid boolean
+---@param baseOnly boolean|nil 玩家单中途取消只收起步价时不推进班次
+local function reportShiftPaid(kind, target, paid, baseOnly)
+    if not paid or baseOnly == true then return end
+    if not TaxiTrip.IsDriverOnShift(target.driverSrc) then return end
+    reportShiftTrip(target.driverSrc, kind, target.id, target.distanceM)
 end
 
 --- 取消原因归一到 timeout / dropped / abandoned（日志字段是可 grep 的机器值）。
@@ -288,6 +331,272 @@ local function callPlayer(Player, method, ...)
     return result == true, result
 end
 
+-- ==============================================================
+-- 班次出租车（#522）：报到发车 / 收车
+--
+-- 服务端权威：车由服务端生成，钥匙只发临时钥匙，实体登记到 QuestEntityRegistry
+-- （recyclePolicy = on_quest_end）：任务完成/失败/断线时统一回收。
+-- 不走 QuestRental 的押金/租金逻辑 —— 班次车不是租车。
+-- ==============================================================
+
+--- 车行坐标只从模板读（config/quests/taxi_shift.lua 的 TAXI_DEPOT 写在步骤 data 里），
+--- 不在服务端另抄一份坐标。
+---@return table|nil { x, y, z }
+local function shiftDepot()
+    if type(QuestRegistry) ~= 'table' or type(QuestRegistry.GetTemplate) ~= 'function' then
+        return nil
+    end
+    local template = QuestRegistry.GetTemplate(SHIFT_QUEST_ID)
+    if type(template) ~= 'table' or type(template.steps) ~= 'table' then return nil end
+    for _, step in ipairs(template.steps) do
+        if type(step) == 'table' and step.id == 'step_report_in'
+            and type(step.data) == 'table' and type(step.data.coords) == 'table' then
+            local coords = step.data.coords
+            local x, y, z = tonumber(coords.x), tonumber(coords.y), tonumber(coords.z)
+            if x and y then return { x = x, y = y, z = z or 0.0 } end
+        end
+    end
+    return nil
+end
+
+--- 候选点周围有没有车。优先 GetClosestVehicle；原生不可用时退回 GetAllVehicles 扫描。
+---@param x number
+---@param y number
+---@param z number
+---@return boolean blocked
+local function shiftVehicleNear(x, y, z)
+    local radius = TaxiTrip.Config.shift.clearanceM
+    local okClosest, closest = pcall(GetClosestVehicle, x, y, z, radius, 0, 70)
+    if okClosest and type(closest) == 'number' and closest ~= 0 then return true end
+    local okList, vehicles = pcall(GetAllVehicles)
+    if okList and type(vehicles) == 'table' then
+        for _, vehicle in ipairs(vehicles) do
+            local okExists, exists = pcall(DoesEntityExist, vehicle)
+            if okExists and exists then
+                local coords = GetEntityCoords(vehicle)
+                if coords and #(vector3(x, y, z) - coords) < radius then return true end
+            end
+        end
+    end
+    return false
+end
+
+--- IsPointClearOfEntity 是补充判据（不同构建的参数顺序可能不同）：只在它明确说
+--- “false = 占用”时否决；签名不符/原生缺失都不影响 spawn，最终以车辆距离为准。
+---@param x number
+---@param y number
+---@param z number
+---@return boolean blocked
+local function shiftPointBlocked(x, y, z)
+    if IsPointClearOfEntity == nil then return false end
+    local ok, clear = pcall(IsPointClearOfEntity, x, y, z, TaxiTrip.Config.shift.clearanceM)
+    return ok and clear == false
+end
+
+--- 在车行 8–20 m 环上按 30° 采样，返回第一个空位。
+--- 若点判据（IsPointClearOfEntity）把所有候选都判占用（常见于签名不符），
+--- 退回第一个「车辆距离判空」的点，避免一个不可信的 native 让发车恒失败。
+---@param depot table { x, y, z }
+---@return table|nil { x, y, z, heading }
+local function shiftSpawnPoint(depot)
+    local cfg = TaxiTrip.Config.shift
+    local fallback = nil
+    for distance = cfg.spawnMinM, cfg.spawnMaxM, cfg.spawnStepM do
+        for index = 0, cfg.spawnAngles - 1 do
+            local angle = math.rad(index * (360.0 / cfg.spawnAngles))
+            local x = depot.x + math.cos(angle) * distance
+            local y = depot.y + math.sin(angle) * distance
+            if not shiftVehicleNear(x, y, depot.z) then
+                -- 车头朝车行：玩家报到后转身就能上车。
+                local spot = {
+                    x = x, y = y, z = depot.z,
+                    heading = math.deg(math.atan(depot.y - y, depot.x - x)),
+                }
+                if not shiftPointBlocked(x, y, depot.z) then return spot end
+                fallback = fallback or spot
+            end
+        end
+    end
+    return fallback
+end
+
+--- 服务端生成载具；CreateVehicleServerSetter 不可用时退回 CreateVehicle。
+--- 这里**不等实体落地**：实体/netId 由 verifyShiftSpawn 用 SetTimeout 链非阻塞续做。
+---@param model string
+---@param spot table
+---@return number|nil vehicle
+local function createShiftVehicle(model, spot)
+    if CreateVehicleServerSetter ~= nil then
+        local ok, created = pcall(CreateVehicleServerSetter,
+            model, 'automobile', spot.x, spot.y, spot.z, spot.heading)
+        if ok and type(created) == 'number' and created ~= 0 then return created end
+    end
+    if CreateVehicle ~= nil then
+        local ok, created = pcall(CreateVehicle,
+            model, spot.x, spot.y, spot.z, spot.heading, true, false)
+        if ok and type(created) == 'number' and created ~= 0 then return created end
+    end
+    return nil
+end
+
+--- 钥匙：优先 custom-vehicles 的服务端临时钥匙（下线自动释放）；
+--- 导出不可用时退回旧客户端事件（兼容 qb-vehiclekeys 桥）。
+---@param source number|nil
+---@param citizenid string
+---@param plate string
+---@return boolean
+local function giveShiftKeys(source, citizenid, plate)
+    local ok, granted = pcall(function()
+        return exports['custom-vehicles']:GiveTempKeys(plate, citizenid)
+    end)
+    if ok and granted ~= nil and granted ~= false then return true end
+    if source and source > 0 then
+        return pcall(TriggerClientEvent, 'vehiclekeys:client:SetOwner', source, plate)
+    end
+    return false
+end
+
+--- 同一玩家的班次车还在不在（pending 用实体 handle；已发车用 netId 反查）。
+---@param record table|nil
+---@return boolean
+local function shiftVehicleAlive(record)
+    if type(record) ~= 'table' then return false end
+    local entity = record.entity
+    if type(entity) ~= 'number' then
+        if type(record.netId) ~= 'number' then return false end
+        entity = NetworkGetEntityFromNetworkId(record.netId)
+    end
+    return type(entity) == 'number' and entity ~= 0 and DoesEntityExist(entity) == true
+end
+
+--- 非阻塞复核发车结果：实体落地 + netId 就绪后才登记/给钥匙/打日志。
+--- 生产上 CreateVehicleServerSetter 返回后实体有几帧延迟，所以用 SetTimeout 链续做，
+--- 绝不在事件线程里 Wait。attempt 从 0 起算，最多 cfg.spawnAttempts 次。
+---@param citizenid string
+---@param vehicle number
+---@param plate string
+---@param depot table
+---@param attempt number
+---@return boolean ok
+---@return string|nil reason pending / entity_not_ready / cancelled
+local function verifyShiftSpawn(citizenid, vehicle, plate, depot, attempt)
+    attempt = (attempt or 0) + 1
+    local record = ShiftVehicles[citizenid]
+    if type(record) ~= 'table' or record.entity ~= vehicle then
+        -- 等待期间任务结束/被收车/重开了一次发车：这次续做已过期。
+        pcall(DeleteEntity, vehicle)
+        return false, 'cancelled'
+    end
+
+    local netId = 0
+    if DoesEntityExist(vehicle) == true then
+        local okNet, value = pcall(NetworkGetNetworkIdFromEntity, vehicle)
+        if okNet and type(value) == 'number' and value ~= 0 then netId = value end
+    end
+
+    if netId ~= 0 then
+        pcall(SetVehicleNumberPlateText, vehicle, plate)
+        record.netId = netId
+        record.pending = false
+
+        local Player = getPlayer(nil, citizenid)
+        local source = Player and Player.PlayerData and Player.PlayerData.source
+        local keyOk = giveShiftKeys(source, citizenid, plate)
+        if QuestEntityRegistry ~= nil and QuestEntityRegistry.Register ~= nil then
+            pcall(QuestEntityRegistry.Register, citizenid, SHIFT_QUEST_ID, 'shift_taxi', netId, {
+                model = TaxiTrip.Config.shift.model,
+                recyclePolicy = 'on_quest_end',
+            })
+        end
+
+        print(('[taxi] 发车 cid=%s 车牌=%s 车行=(%.0f,%.0f,%.0f) 钥匙=%s'):format(
+            maskCitizenid(citizenid), plate, depot.x, depot.y, depot.z,
+            keyOk and 'ok' or 'none'))
+        return true
+    end
+
+    local cfg = TaxiTrip.Config.shift
+    if attempt >= cfg.spawnAttempts or not SetTimeout then
+        pcall(DeleteEntity, vehicle)
+        ShiftVehicles[citizenid] = nil
+        print(('[taxi] 发车失败 cid=%s 原因=entity_not_ready 车行=(%.0f,%.0f,%.0f)'):format(
+            maskCitizenid(citizenid), depot.x, depot.y, depot.z))
+        local Player = getPlayer(nil, citizenid)
+        local source = Player and Player.PlayerData and Player.PlayerData.source
+        if source and source > 0 then
+            TriggerClientEvent('QBCore:Notify', source, '班次车辆没准备好，请稍后再试', 'error')
+        end
+        return false, 'entity_not_ready'
+    end
+
+    SetTimeout(cfg.spawnRetryMs, function()
+        verifyShiftSpawn(citizenid, vehicle, plate, depot, attempt)
+    end)
+    return true, 'pending'
+end
+
+--- 报到发车。幂等：同一玩家已有存活班次车（或正在复核）时直接返回，不生成第二辆。
+---@param citizenid string
+---@return boolean ok
+---@return string|nil reason already_spawned / bad_citizenid / no_depot / no_spawn_point / spawn_failed / entity_not_ready / pending
+function TaxiTrip.SpawnShiftTaxi(citizenid)
+    if type(citizenid) ~= 'string' or citizenid == '' then return false, 'bad_citizenid' end
+    local existing = ShiftVehicles[citizenid]
+    if type(existing) == 'table' and (existing.pending == true or shiftVehicleAlive(existing)) then
+        return true, 'already_spawned'
+    end
+    ShiftVehicles[citizenid] = nil
+
+    local depot = shiftDepot()
+    if not depot then return false, 'no_depot' end
+    local spot = shiftSpawnPoint(depot)
+    if not spot then return false, 'no_spawn_point' end
+
+    local cfg = TaxiTrip.Config.shift
+    local vehicle = createShiftVehicle(cfg.model, spot)
+    if not vehicle then return false, 'spawn_failed' end
+
+    ShiftSpawnSeq = ShiftSpawnSeq + 1
+    local plate = ('%s%05d'):format(cfg.platePrefix, ShiftSpawnSeq % 100000)
+    ShiftVehicles[citizenid] = {
+        entity = vehicle,
+        plate = plate,
+        spawnedAt = os.time(),
+        pending = true,
+    }
+    return verifyShiftSpawn(citizenid, vehicle, plate, depot, 0)
+end
+
+--- 收车。实体删除交给 entity-registry（它同时通知客户端清引用）；注册表不可用时兜底直删。
+---@param citizenid string
+---@param reason string|nil
+---@return boolean ok
+---@return string|nil reason
+function TaxiTrip.ReleaseShiftTaxi(citizenid, reason)
+    if type(citizenid) ~= 'string' or citizenid == '' then return false, 'bad_citizenid' end
+    local record = ShiftVehicles[citizenid]
+    if not record then return false, 'not_spawned' end
+    ShiftVehicles[citizenid] = nil
+
+    local recycled = false
+    if QuestEntityRegistry ~= nil and QuestEntityRegistry.ForceRecycleAll ~= nil then
+        recycled = pcall(QuestEntityRegistry.ForceRecycleAll, citizenid, SHIFT_QUEST_ID)
+    end
+    -- 注册表不可用，或它根本没登记过这辆车（Register 曾失败 / 还在 pending）时兜底直删。
+    local entity = record.entity
+    if type(entity) ~= 'number' and type(record.netId) == 'number' then
+        entity = NetworkGetEntityFromNetworkId(record.netId)
+    end
+    local alive = type(entity) == 'number' and entity ~= 0 and DoesEntityExist(entity) == true
+    if not recycled or alive then
+        if alive then pcall(DeleteEntity, entity) end
+    end
+
+    print(('[taxi] 收车 cid=%s 车牌=%s 原因=%s'):format(
+        maskCitizenid(citizenid), tostring(record.plate), tostring(reason or 'shift_end')))
+    return true, nil
+end
+
 --- 市政入账：复用 qb-core 的市政账户服务（city_treasury + 审计 + 幂等 ref）。
 --- 不用 qb-banking 直接写余额，否则 city_treasury_audit 会漏掉这一笔。
 local function depositCity(amount, ref)
@@ -311,12 +620,12 @@ end
 -- 纯函数：计费 / 采样 / 状态机（测试直接喂数字）
 -- ==============================================================
 
---- 车费（纯计算）：起步价含首 500 m，超出部分按 km 计；等待只收超过 60 s 的部分。
+--- 起步价 + 里程 + 等待（纯计算，玩家单/NPC 单共用同一套计价口径）。
+---@param cfg table TaxiTrip.Config 或 TaxiTrip.Config.npc
 ---@param distanceM number
 ---@param waitSec number
----@return table { base, distance, wait, total, distanceM, waitSec }
-function TaxiTrip.ComputeFare(distanceM, waitSec)
-    local cfg = TaxiTrip.Config
+---@return table { base, distance, wait, metered, distanceM, waitSec }
+local function computeMetered(cfg, distanceM, waitSec)
     local dist = math.max(0, tonumber(distanceM) or 0)
     local wait = math.max(0, tonumber(waitSec) or 0)
     local billable = math.max(0, dist - cfg.baseDistanceM)
@@ -327,9 +636,25 @@ function TaxiTrip.ComputeFare(distanceM, waitSec)
         base = base,
         distance = distanceFare,
         wait = waitFare,
-        total = money(base + distanceFare + waitFare),
+        metered = money(base + distanceFare + waitFare),
         distanceM = dist,
         waitSec = wait,
+    }
+end
+
+--- 车费（纯计算）：起步价含首 500 m，超出部分按 km 计；等待只收超过 60 s 的部分。
+---@param distanceM number
+---@param waitSec number
+---@return table { base, distance, wait, total, distanceM, waitSec }
+function TaxiTrip.ComputeFare(distanceM, waitSec)
+    local metered = computeMetered(TaxiTrip.Config, distanceM, waitSec)
+    return {
+        base = metered.base,
+        distance = metered.distance,
+        wait = metered.wait,
+        total = metered.metered,
+        distanceM = metered.distanceM,
+        waitSec = metered.waitSec,
     }
 end
 
@@ -352,6 +677,33 @@ function TaxiTrip.SplitFare(total)
     }
 end
 
+--- 账单行（#522）：玩家单 5 行（无小费行），NPC 单 6 行（有小费）。
+--- 金额口径由调用方算好；这里只负责行顺序/标签/正负号。
+---@param kind string 'player'|'npc'
+---@param fare table { base, distance, wait, tip, commission }
+---@return table[]
+local function buildFareRows(kind, fare)
+    local rows = {
+        { id = 'base', label = '起步价（含首 500 m）', amount = fare.base, kind = 'in' },
+        { id = 'distance', label = '里程费', amount = fare.distance, kind = 'in' },
+        { id = 'wait', label = '等待费', amount = fare.wait, kind = 'in' },
+    }
+    if kind == 'npc' then
+        rows[#rows + 1] = { id = 'tip', label = '小费', amount = fare.tip, kind = 'in' }
+        rows[#rows + 1] = {
+            id = 'commission', label = '平台抽成（15% · 车费）',
+            amount = -fare.commission, kind = 'out',
+        }
+    else
+        rows[#rows + 1] = {
+            id = 'commission', label = '平台抽成（15%）',
+            amount = -fare.commission, kind = 'out',
+        }
+    end
+    rows[#rows + 1] = { id = 'tax', label = '税（0% · 未启用）', amount = 0, kind = 'out', muted = true }
+    return rows
+end
+
 --- NPC 订单计费（纯函数）：起步 + 里程 + 等待 + 小费 − 抽成 − 税。
 --- 抽成只算车费（不含小费）；按「分」结算，保证 司机净额 + 市政抽成 == 账单总额。
 ---@param distanceM number 司机真实行驶距离（服务端采样）
@@ -359,13 +711,8 @@ end
 ---@return table
 function TaxiTrip.ComputeNpcFare(distanceM, waitSec)
     local cfg = TaxiTrip.Config.npc
-    local dist = math.max(0, tonumber(distanceM) or 0)
-    local wait = math.max(0, tonumber(waitSec) or 0)
-
-    local base = money(cfg.baseFare)
-    local billable = math.max(0, dist - cfg.baseDistanceM)
-    local distanceFare = money(billable / 1000 * cfg.perKm)
-    local waitFare = money(math.max(0, wait - cfg.freeWaitSec) * cfg.waitPerSec)
+    local metered = computeMetered(cfg, distanceM, waitSec)
+    local dist, wait = metered.distanceM, metered.waitSec
 
     -- 小费按里程比例：起步里程段 $70 → tipFullAtM 的 $110，之后封顶。
     local tipRatio = 0
@@ -375,10 +722,9 @@ function TaxiTrip.ComputeNpcFare(distanceM, waitSec)
     if tipRatio > 1 then tipRatio = 1 end
     local tip = money(cfg.tipMin + (cfg.tipMax - cfg.tipMin) * tipRatio)
 
-    local metered = money(base + distanceFare + waitFare)
-    local total = money(metered + tip)
+    local total = money(metered.metered + tip)
 
-    local meteredCents = math.floor(metered * 100 + 0.5)
+    local meteredCents = math.floor(metered.metered * 100 + 0.5)
     local totalCents = math.floor(total * 100 + 0.5)
     local commissionCents = math.floor(meteredCents * cfg.commissionRate + 0.5)
     if commissionCents < 0 then commissionCents = 0 end
@@ -387,21 +733,20 @@ function TaxiTrip.ComputeNpcFare(distanceM, waitSec)
     local commission = commissionCents / 100
 
     return {
-        rows = {
-            { id = 'base', label = '起步价（含首 500 m）', amount = base, kind = 'in' },
-            { id = 'distance', label = '里程费', amount = distanceFare, kind = 'in' },
-            { id = 'wait', label = '等待费', amount = waitFare, kind = 'in' },
-            { id = 'tip', label = '小费', amount = tip, kind = 'in' },
-            { id = 'commission', label = '平台抽成（15% · 车费）', amount = -commission, kind = 'out' },
-            { id = 'tax', label = '税（0% · 未启用）', amount = 0, kind = 'out', muted = true },
-        },
-        base = base,
-        distance = distanceFare,
-        wait = waitFare,
+        rows = buildFareRows('npc', {
+            base = metered.base,
+            distance = metered.distance,
+            wait = metered.wait,
+            tip = tip,
+            commission = commission,
+        }),
+        base = metered.base,
+        distance = metered.distance,
+        wait = metered.wait,
         tip = tip,
         commission = commission,
         tax = 0,
-        metered = metered,
+        metered = metered.metered,
         total = total,
         net = netCents / 100,
         distanceM = dist,
@@ -410,6 +755,119 @@ function TaxiTrip.ComputeNpcFare(distanceM, waitSec)
         cityCents = commissionCents,
         totalCents = totalCents,
     }
+end
+
+--- 统一结算（#522）：扣款/入账/市政抽成/回执/`[taxi] 结算` 日志/QuestSettle 只有这一份实现。
+--- 玩家单：乘客先付、司机后收 bank；NPC 单：系统直接付司机 cash。
+--- opts 只放两条路径真正不同的输入；账户/文案/幂等键按 kind 与 target 派生。
+---@param kind string 'player'|'npc'
+---@param ownerCid string
+---@param orderId string
+---@param fare table { base, distance, wait, tip, commission, total, net }
+---@param opts table {
+---   target table|nil, payer table|nil, payee table|nil,
+---   logCid string|nil, issueCid string|nil, settleKey string|nil,
+---   cityRef string|nil, questTitle string|nil, payoutAccount string|nil, payoutReason string|nil,
+---   minutes number|nil, distanceM number|nil, waitSec number|nil,
+---   reason string|nil, baseOnly boolean|nil,
+---   eventBeforeLog boolean|nil, onPaid fun(paid:boolean)|nil,
+--- }
+---@return table receipt
+local function settleOrder(kind, ownerCid, orderId, fare, opts)
+    opts = opts or {}
+    local isNpc = kind == 'npc'
+    local target = opts.target
+    local payee = opts.payee
+    if payee == nil and target then payee = getPlayer(target.driverSrc, target.driverCid) end
+    local logCid = opts.logCid or (target and (target.driverCid or target.passengerCid)) or ownerCid
+    local settleKey = opts.settleKey or (isNpc
+        and ('%s:npc:%s'):format(SETTLE_QUEST_ID, orderId)
+        or ('%s:trip:%s'):format(SETTLE_QUEST_ID, orderId))
+    local cityRef = opts.cityRef or (isNpc
+        and ('taxi_npc_commission:%s'):format(orderId)
+        or ('taxi_commission:%s'):format(orderId))
+    local payoutAccount = opts.payoutAccount or (isNpc and 'cash' or 'bank')
+    local payoutReason = opts.payoutReason or (isNpc and 'taxi-npc-fare' or 'taxi-fare-payout')
+    local minutes, distanceM, waitSec = opts.minutes, opts.distanceM, opts.waitSec
+    if target then
+        if minutes == nil then
+            minutes = math.max(0, math.floor(
+                ((target.endedAt or os.time()) - (target.startedAt or target.endedAt or os.time())) / 60))
+        end
+        if distanceM == nil then distanceM = math.floor((target.distanceM or 0) + 0.5) end
+        if waitSec == nil then waitSec = math.floor((target.waitSec or 0) + 0.5) end
+    end
+
+    local receipt = {
+        rows = buildFareRows(kind, fare),
+        net = fare.net,
+        gross = fare.total,
+        taxRate = 0,
+        cashInHand = fare.net,
+        context = {
+            quest_title = opts.questTitle or (isNpc and '出租车 NPC 行程' or '出租车行程'),
+            billable = true,
+            minutes = minutes or 0,
+            distance_m = distanceM or 0,
+            wait_sec = waitSec or 0,
+            reason = opts.reason or 'completed',
+        },
+    }
+    if isNpc then
+        receipt.context.mode = 'npc'
+        receipt.context.tip = fare.tip
+        receipt.context.commission = fare.commission
+        receipt.commission = fare.commission
+    else
+        receipt.context.cancelled = opts.baseOnly == true
+    end
+
+    local paid = false
+    if isNpc then
+        paid = payee ~= nil
+            and callPlayer(payee, 'AddMoney', payoutAccount, fare.net, payoutReason) == true
+    elseif opts.payer then
+        paid = callPlayer(opts.payer, 'RemoveMoney', 'bank', fare.total, 'taxi-fare')
+        if not paid then
+            -- 银行不足时允许现金：车费本身是合法的 RP 交易，不应只有一种支付方式。
+            paid = callPlayer(opts.payer, 'RemoveMoney', 'cash', fare.total, 'taxi-fare')
+        end
+    end
+
+    if paid then
+        if not isNpc and payee then
+            callPlayer(payee, 'AddMoney', payoutAccount, fare.net, payoutReason)
+        end
+        local rep = math.ceil(fare.net / 10)
+        if rep > 0 and payee and payee.Functions ~= nil then
+            pcall(payee.Functions.AddRep, 'taxi', rep)
+        end
+        depositCity(fare.commission, cityRef)
+    else
+        -- 付不出来：行程照常结束，但不给司机发钱（否则等于印钞）。
+        receipt.net = 0
+        receipt.gross = 0
+        receipt.cashInHand = 0
+        receipt.context.unpaid = true
+    end
+
+    local function issue()
+        if type(QuestSettle) == 'table' and type(QuestSettle.Issue) == 'function' then
+            local issued = QuestSettle.Issue(opts.issueCid or ownerCid, SETTLE_QUEST_ID,
+                settleKey, receipt)
+            if issued then receipt = issued end
+        end
+    end
+
+    -- 日志只在每个节点打一行；顺序与重构前一致（玩家：事件→日志→回执；NPC：回执→日志→事件）。
+    if isNpc then issue() end
+    if opts.eventBeforeLog and opts.onPaid then opts.onPaid(paid) end
+    logSettlement(kind, logCid, orderId, fare.base, fare.distance, fare.wait,
+        isNpc and fare.tip or 0, fare.commission, receipt.net,
+        paid and fare.commission or 0)
+    if not isNpc then issue() end
+    if not opts.eventBeforeLog and opts.onPaid then opts.onPaid(paid) end
+    return receipt
 end
 
 --- 接客校验（纯函数）：车距上车点 ≤ 8 m 且速度 < 2 m/s。
@@ -525,6 +983,41 @@ function TaxiTrip.Transition(trip, to)
     return true, nil
 end
 
+--- 统一阶段迁移（#522）：合法校验 + 状态赋值 + 进入回调（endedAt/startedAt）+ 日志。
+--- 玩家单与 NPC 单共用同一形状，差异全部放进 ctx。
+--- 推送仍留在调用方：完成态的 detail 要读结算后的 receipt，必须晚于 settleOrder。
+---@param order table
+---@param to string
+---@param ctx table {
+---   transition fun(order,to):boolean,string|nil,
+---   enter fun(order,to)|nil,
+---   log fun(order,to)|nil,
+--- }
+---@return boolean ok
+---@return string|nil code
+local function applyOrderPhase(order, to, ctx)
+    local ok, code = ctx.transition(order, to)
+    if not ok then return false, code or 'illegal_transition' end
+    if ctx.enter then ctx.enter(order, to) end
+    if ctx.log then ctx.log(order, to) end
+    return true, nil
+end
+
+--- 进入完成态：写 endedAt，返回用时秒数（玩家单/NPC 单共用）。
+---@param order table
+---@return number elapsedSec
+local function enterCompleted(order)
+    order.endedAt = os.time()
+    return math.max(1, (order.endedAt or os.time()) - (order.startedAt or order.endedAt or os.time()))
+end
+
+--- 进入计费态：写 startedAt/lastSampleAt（玩家单/NPC 单共用）。
+---@param order table
+local function enterStarted(order)
+    order.startedAt = os.time()
+    order.lastSampleAt = order.startedAt
+end
+
 -- ==============================================================
 -- 班次判定
 -- ==============================================================
@@ -563,18 +1056,15 @@ local function activeQuestsFor(citizenid)
     return {}
 end
 
---- 这个玩家现在是不是「在班」taxi 司机：
---- ① 职业是 taxi 且在勤；② taxi_shift 进行中且停在接单步骤；③ 未超过 max_minutes。
+--- 这个玩家现在是不是「在班」taxi 司机（#522 起不看 job.name / onduty）：
+--- ① taxi_shift 进行中且停在接单步骤；② 已发车（班次车还在）或玩家人在车里；
+--- ③ 未超过 max_minutes。班次本身就是上班 —— 职业是 miner 也成立。
 ---@param source number
 ---@return boolean
----@return string|nil reason
+---@return string|nil reason no_player / no_citizenid / shift_expired / no_vehicle / off_shift
 function TaxiTrip.IsDriverOnShift(source)
     local Player = getPlayer(source)
     if not Player or type(Player.PlayerData) ~= 'table' then return false, 'no_player' end
-    local job = Player.PlayerData.job
-    if type(job) ~= 'table' or job.name ~= TAXI_JOB or job.onduty ~= true then
-        return false, 'not_taxi'
-    end
     local citizenid = Player.PlayerData.citizenid
     if type(citizenid) ~= 'string' or citizenid == '' then return false, 'no_citizenid' end
 
@@ -609,7 +1099,16 @@ function TaxiTrip.IsDriverOnShift(source)
                 QuestCache.IndexEvent(citizenid, SHIFT_QUEST_ID, SHIFT_SERVE_STEP, 'taxi_trip_completed')
             end
             ShiftExpiredNotified[citizenid] = nil
-            return true, nil
+
+            -- #522：班次车已发出，或玩家已经坐进车里（资源重启后班次车没了，
+            -- 玩家自己开车回来也算在班，避免卡死）。
+            if shiftVehicleAlive(ShiftVehicles[citizenid]) then return true, nil end
+            local ped = GetPlayerPed(source)
+            if ped and ped ~= 0 then
+                local vehicle = GetVehiclePedIsIn(ped, false)
+                if vehicle and vehicle ~= 0 then return true, nil end
+            end
+            return false, 'no_vehicle'
         end
     end
     return false, 'off_shift'
@@ -753,6 +1252,30 @@ local function readDriverVehicle(trip)
     return vehicle, coords, speed
 end
 
+local function npcDistance(a, b)
+    if not a or not b then return math.huge end
+    local dx = (tonumber(a.x) or 0) - (tonumber(b.x) or 0)
+    local dy = (tonumber(a.y) or 0) - (tonumber(b.y) or 0)
+    local dz = (tonumber(a.z) or 0) - (tonumber(b.z) or 0)
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+--- 采样累加（#522）：玩家单/NPC 单共用 delta/距离/等待的计算与游标更新。
+---@param target table trip / order
+---@param coords table
+---@param speed number|nil
+local function accumulateSample(target, coords, speed)
+    local now = os.time()
+    local delta = math.max(1, now - (target.lastSampleAt or now - 5))
+    local distance = 0
+    if target.lastX then
+        distance = npcDistance(coords, { x = target.lastX, y = target.lastY, z = target.lastZ })
+    end
+    TaxiTrip.Accumulate(target, { distanceM = distance, speedMps = speed or 0, deltaSec = delta })
+    target.lastX, target.lastY, target.lastZ = coords.x, coords.y, coords.z
+    target.lastSampleAt = now
+end
+
 local function passengerInVehicle(trip)
     local passengerPed = GetPlayerPed(trip.passengerSrc)
     local driverPed = GetPlayerPed(trip.driverSrc)
@@ -780,95 +1303,47 @@ local function finishTrip(trip)
     end
 end
 
---- 结算一笔行程：乘客扣款 → 司机入账 → 市政抽成 → rep。
---- 幂等由 Trip.receipt 保证；重复 complete 不会再碰钱。
-local function settleTrip(trip, reason, baseOnly)
+--- 玩家单特有分支（#522）：乘客扣款 + 司机 bank 入账 + 班次进度事件；其余交给 settleOrder。
+---@param trip table
+---@param reason string
+---@param baseOnly boolean
+---@return table receipt
+local function finishPlayerTrip(trip, reason, baseOnly)
     local fare = TaxiTrip.ComputeFare(baseOnly and 0 or trip.distanceM, baseOnly and 0 or trip.waitSec)
     local split = TaxiTrip.SplitFare(fare.total)
-    local receipt = {
-        rows = {
-            { id = 'base', label = '起步价（含首 500 m）', amount = fare.base, kind = 'in' },
-            { id = 'distance', label = '里程费', amount = fare.distance, kind = 'in' },
-            { id = 'wait', label = '等待费', amount = fare.wait, kind = 'in' },
-            { id = 'commission', label = '平台抽成（15%）', amount = -split.city, kind = 'out' },
-            { id = 'tax', label = '税（0% · 未启用）', amount = 0, kind = 'out', muted = true },
-        },
+    return settleOrder('player', trip.driverCid or trip.passengerCid or 'unknown', trip.id, {
+        base = fare.base,
+        distance = fare.distance,
+        wait = fare.wait,
+        tip = 0,
+        commission = split.city,
+        total = split.total,
         net = split.driver,
-        gross = split.total,
-        taxRate = 0,
-        cashInHand = split.driver,
-        context = {
-            quest_title = '出租车行程',
-            billable = true,
-            minutes = math.max(0, math.floor(((trip.endedAt or os.time()) - (trip.startedAt or os.time())) / 60)),
-            distance_m = math.floor((trip.distanceM or 0) + 0.5),
-            wait_sec = math.floor((trip.waitSec or 0) + 0.5),
-            cancelled = baseOnly == true,
-            reason = reason or 'completed',
-        },
-    }
-
-    local passenger = getPlayer(trip.passengerSrc, trip.passengerCid)
-    local paid = false
-    if passenger then
-        paid = callPlayer(passenger, 'RemoveMoney', 'bank', split.total, 'taxi-fare')
-        if not paid then
-            -- 银行不足时允许现金：车费本身是合法的 RP 交易，不应只有一种支付方式。
-            paid = callPlayer(passenger, 'RemoveMoney', 'cash', split.total, 'taxi-fare')
-        end
-    end
-
-    if not paid then
-        -- 乘客付不出来：行程照常结束，但不给司机发钱（否则等于印钞）。
-        receipt.net = 0
-        receipt.gross = 0
-        receipt.cashInHand = 0
-        receipt.context.unpaid = true
-    else
-        local driver = getPlayer(trip.driverSrc, trip.driverCid)
-        if driver then
-            callPlayer(driver, 'AddMoney', 'bank', split.driver, 'taxi-fare-payout')
-            local rep = math.ceil(split.driver / 10)
-            if rep > 0 and driver.Functions ~= nil then
-                pcall(driver.Functions.AddRep, 'taxi', rep)
-            end
-        end
-        depositCity(split.city, ('taxi_commission:%s'):format(trip.id))
-
-        -- 只有真正完成并付款的行程才推进班次（中途取消/付款失败不算「载客一趟」）。
-        -- 必须确认司机当前就停在 step_serve_trips：custom_event 的反向索引在接任务时就建好了，
-        -- 不看当前步骤的话，一个刚到场的司机也能被这条事件推过「报到」步骤。
-        if baseOnly ~= true and TaxiTrip.IsDriverOnShift(trip.driverSrc) then
-            local okEvent, eventErr = pcall(function()
-                exports['custom-quest']:OnCustomEvent(trip.driverSrc, 'taxi_trip_completed', {
-                    kind = 'ride',   -- 与模板 step_serve_trips.data.match 对齐
-                    trip_id = trip.id,
-                    distance_m = math.floor((trip.distanceM or 0) + 0.5),
-                })
-            end)
-            if not okEvent then
-                print(('[taxi-trip] ⚠️ 班次进度上报失败 trip=%s: %s'):format(
-                    tostring(trip.id), tostring(eventErr)))
-            end
-        end
-    end
-
-    logPlayerSettlement(trip, fare, split, receipt, paid)
-
-    if type(QuestSettle) == 'table' and type(QuestSettle.Issue) == 'function' then
-        local issued = QuestSettle.Issue(trip.driverCid or trip.passengerCid or 'unknown',
-            SETTLE_QUEST_ID, ('%s:trip:%s'):format(SETTLE_QUEST_ID, trip.id), receipt)
-        if issued then return issued end
-    end
-    return receipt
+    }, {
+        target = trip,
+        payer = getPlayer(trip.passengerSrc, trip.passengerCid),
+        -- 玩家单分钟数沿用旧口径（startedAt 缺失时不回落到 endedAt）。
+        minutes = math.max(0, math.floor(
+            ((trip.endedAt or os.time()) - (trip.startedAt or os.time())) / 60)),
+        reason = reason,
+        baseOnly = baseOnly,
+        eventBeforeLog = true,
+        onPaid = function(paid)
+            -- 只有真正完成并付款的行程才推进班次（中途取消/付款失败不算「载客一趟」）。
+            -- 必须确认司机当前就停在 step_serve_trips：custom_event 的反向索引在接任务时就建好了，
+            -- 不看当前步骤的话，一个刚到场的司机也能被这条事件推过「报到」步骤。
+            reportShiftPaid('player', trip, paid, baseOnly)
+        end,
+    })
 end
 
 local function beginTrip(trip)
-    local ok = TaxiTrip.Transition(trip, 'on_trip')
+    local ok = applyOrderPhase(trip, 'on_trip', {
+        transition = TaxiTrip.Transition,
+        enter = enterStarted,
+        log = function(o) logTaxi('计费开始', 'player', o.driverCid, o.id, nil) end,
+    })
     if not ok then return false, 'illegal_transition' end
-    trip.startedAt = os.time()
-    trip.lastSampleAt = trip.startedAt
-    logTaxi('计费开始', 'player', trip.driverCid, trip.id, nil)
     local _, coords = readDriverVehicle(trip)
     if coords then
         trip.lastX, trip.lastY, trip.lastZ = coords.x, coords.y, coords.z
@@ -921,17 +1396,7 @@ function TaxiTrip.Tick(tripId)
             TaxiTrip.Complete(tripId, 'vehicle_gone')
             return
         end
-        local now = os.time()
-        local delta = math.max(1, now - (trip.lastSampleAt or now - 5))
-        local distance = 0
-        if trip.lastX then
-            local last = vector3(trip.lastX, trip.lastY, trip.lastZ)
-            local current = vector3(coords.x, coords.y, coords.z)
-            distance = #(current - last)
-        end
-        TaxiTrip.Accumulate(trip, { distanceM = distance, speedMps = speed, deltaSec = delta })
-        trip.lastX, trip.lastY, trip.lastZ = coords.x, coords.y, coords.z
-        trip.lastSampleAt = now
+        accumulateSample(trip, coords, speed)
         pushState(trip, 'passenger')
         pushState(trip, 'driver')
         scheduleTick(tripId, TaxiTrip.Config.sampleIntervalMs)
@@ -941,14 +1406,6 @@ end
 -- ==============================================================
 -- NPC 乘客（#518）：服务端状态机 + 结算（一次性 SetTimeout 链，不新开 while true）
 -- ==============================================================
-
-local function npcDistance(a, b)
-    if not a or not b then return math.huge end
-    local dx = (tonumber(a.x) or 0) - (tonumber(b.x) or 0)
-    local dy = (tonumber(a.y) or 0) - (tonumber(b.y) or 0)
-    local dz = (tonumber(a.z) or 0) - (tonumber(b.z) or 0)
-    return math.sqrt(dx * dx + dy * dy + dz * dz)
-end
 
 local function transitionNpc(order, to)
     if type(order) ~= 'table' then return false end
@@ -1016,11 +1473,17 @@ local function cancelNpcOrder(order, reason, penalty, resume, silent)
     if order.state == 'completed' or order.state == 'cancelled' then
         return false, 'already_finished'
     end
-    if not transitionNpc(order, 'cancelled') then return false, 'illegal_transition' end
-    order.endedAt = os.time()
-    order.cancelReason = reason
-    logTaxi('取消', 'npc', order.driverCid, order.id,
-        '原因=' .. cancelReasonTag(reason))
+    local ok, code = applyOrderPhase(order, 'cancelled', {
+        transition = transitionNpc,
+        enter = function(o)
+            o.endedAt = os.time()
+            o.cancelReason = reason
+        end,
+        log = function(o)
+            logTaxi('取消', 'npc', o.driverCid, o.id, '原因=' .. cancelReasonTag(reason))
+        end,
+    })
+    if not ok then return false, code or 'illegal_transition' end
     releaseNpcOrder(order)
 
     local amount = math.abs(tonumber(penalty) or 0)
@@ -1041,89 +1504,48 @@ local function cancelNpcOrder(order, reason, penalty, resume, silent)
     return true
 end
 
---- 完成 NPC 单：系统付净额给司机，市政拿抽成，6 行账单走 QuestSettle。
---- 与玩家单的关键差别：没有乘客扣款；小费 100% 归司机，平台只抽车费 15%。
+--- NPC 单特有分支（#522）：系统现金付司机、小费全额归司机；其余交给 settleOrder。
+---@param order table
+---@param reason string|nil
+---@return table receipt
+---@return number fareNet 计价净额（即使未付也要显示在完成提示里）
+local function finishNpcFare(order, reason)
+    local fare = TaxiTrip.ComputeNpcFare(order.distanceM, order.waitSec)
+    local receipt = settleOrder('npc', order.driverCid, order.id, fare, {
+        target = order,
+        reason = reason or 'completed',
+        onPaid = function(paid)
+            reportShiftPaid('npc', order, paid, nil)
+        end,
+    })
+    return receipt, fare.net
+end
+
+--- 完成 NPC 单：状态/日志/推送留在本函数，结算走 finishNpcFare。
 local function completeNpcOrder(order, reason, remaining)
     if not order then return false, 'no_order' end
     if order.state == 'completed' or order.state == 'cancelled' then
         return true, order.receipt
     end
-    if not transitionNpc(order, 'completed') then return false, 'illegal_transition' end
-    order.endedAt = os.time()
-    local elapsed = math.max(1,
-        (order.endedAt or os.time()) - (order.startedAt or order.endedAt or os.time()))
-    logTaxi('到达', 'npc', order.driverCid, order.id,
-        ('目的距=%s 里程=%s 用时=%s'):format(
-            taxiDistance(remaining or 0), taxiDistance(order.distanceM or 0), tostring(elapsed)))
 
-    local fare = TaxiTrip.ComputeNpcFare(order.distanceM, order.waitSec)
-    local receipt = {
-        rows = fare.rows,
-        net = fare.net,
-        gross = fare.total,
-        taxRate = 0,
-        cashInHand = fare.net,
-        commission = fare.commission,
-        context = {
-            quest_title = '出租车 NPC 行程',
-            billable = true,
-            mode = 'npc',
-            minutes = math.max(0, math.floor(
-                ((order.endedAt or os.time()) - (order.startedAt or order.endedAt or os.time())) / 60)),
-            distance_m = math.floor((order.distanceM or 0) + 0.5),
-            wait_sec = math.floor((order.waitSec or 0) + 0.5),
-            tip = fare.tip,
-            commission = fare.commission,
-            reason = reason or 'completed',
-        },
-    }
+    local elapsed = 0
+    local ok = applyOrderPhase(order, 'completed', {
+        transition = transitionNpc,
+        enter = function(o) elapsed = enterCompleted(o) end,
+        log = function(o)
+            logTaxi('到达', 'npc', o.driverCid, o.id,
+                ('目的距=%s 里程=%s 用时=%s'):format(
+                    taxiDistance(remaining or 0), taxiDistance(o.distanceM or 0), tostring(elapsed)))
+        end,
+    })
+    if not ok then return false, 'illegal_transition' end
 
-    local driver = getPlayer(order.driverSrc, order.driverCid)
-    local paid = false
-    if driver then
-        -- 系统付给出租车司机的是现金（issue #518 验收：现金增加 + rep 增加）。
-        paid = callPlayer(driver, 'AddMoney', 'cash', fare.net, 'taxi-npc-fare') == true
-        if paid then
-            local rep = math.ceil(fare.net / 10)
-            if rep > 0 and driver.Functions ~= nil then
-                pcall(driver.Functions.AddRep, 'taxi', rep)
-            end
-            depositCity(fare.commission, ('taxi_npc_commission:%s'):format(order.id))
-        end
-    end
-    if not paid then
-        receipt.net = 0
-        receipt.gross = 0
-        receipt.cashInHand = 0
-        receipt.context.unpaid = true
-    end
-
-    if type(QuestSettle) == 'table' and type(QuestSettle.Issue) == 'function' then
-        local issued = QuestSettle.Issue(order.driverCid, SETTLE_QUEST_ID,
-            ('%s:npc:%s'):format(SETTLE_QUEST_ID, order.id), receipt)
-        if issued then receipt = issued end
-    end
+    local receipt, fareNet = finishNpcFare(order, reason)
     order.receipt = receipt
-    logNpcSettlement(order, fare, receipt, paid)
-
-    if paid and TaxiTrip.IsDriverOnShift(order.driverSrc) then
-        local okEvent, eventErr = pcall(function()
-            exports['custom-quest']:OnCustomEvent(order.driverSrc, 'taxi_trip_completed', {
-                kind = 'ride',
-                trip_id = order.id,
-                distance_m = math.floor((order.distanceM or 0) + 0.5),
-                mode = 'npc',
-            })
-        end)
-        if not okEvent then
-            print(('[taxi-trip] ⚠️ NPC 班次进度上报失败 order=%s: %s'):format(
-                tostring(order.id), tostring(eventErr)))
-        end
-    end
 
     releaseNpcOrder(order)
     pushNpcState(order, 'completed',
-        ('已送达 · 本单净收入 $%s'):format(moneyText(fare.net)))
+        ('已送达 · 本单净收入 $%s'):format(moneyText(fareNet)))
     TaxiTrip.ResumeNpcOrders(order.driverCid)
     return true, receipt
 end
@@ -1230,6 +1652,7 @@ function TaxiTrip.ResumeNpcOrders(citizenid, delayMs)
 end
 
 --- 报告上班后启动 NPC 模式。报告步骤推进时缓存在同一帧还没刷新，所以重试几次。
+--- 重试耗尽必须留痕（#522）：真机上「接了没反应」就败在这里却没有任何日志。
 ---@param citizenid string
 ---@return boolean
 function TaxiTrip.StartNpcShift(citizenid)
@@ -1239,21 +1662,50 @@ function TaxiTrip.StartNpcShift(citizenid)
     if NpcShiftActive[citizenid] then return true, 'already_active' end
 
     local attempts = 0
+    local lastReason = 'not_on_shift'
+
+    local function failShiftStart()
+        print(('[taxi] 班次未启动 cid=%s 原因=%s'):format(
+            maskCitizenid(citizenid), lastReason))
+        local Player = getPlayer(nil, citizenid)
+        local src = Player and Player.PlayerData and Player.PlayerData.source
+        if src and src > 0 then
+            local text = lastReason == 'no_vehicle'
+                and '班次没启动：出租车没准备好，请回出租车行重新报到'
+                or '班次没启动：请先到车行报到'
+            TriggerClientEvent('QBCore:Notify', src, text, 'error')
+        end
+    end
+
     local function tryStart()
         attempts = attempts + 1
         local Player = getPlayer(nil, citizenid)
         local src = Player and Player.PlayerData and Player.PlayerData.source
-        if not src then return end
-        if not TaxiTrip.IsDriverOnShift(src) then
-            if attempts < 5 and SetTimeout then
-                SetTimeout(1000, tryStart)
+        if not src then
+            lastReason = 'no_player'
+        else
+            local onShift, reason = TaxiTrip.IsDriverOnShift(src)
+            if onShift then
+                NpcShiftActive[citizenid] = true
+                local ok, why = TaxiTrip.GenerateNpcOrder(citizenid)
+                if not ok and why == 'no_player' then NpcShiftActive[citizenid] = nil end
+                return
             end
+            if reason == 'no_player' then
+                lastReason = 'no_player'
+            elseif reason == 'no_vehicle' then
+                lastReason = 'no_vehicle'
+            else
+                lastReason = 'not_on_shift'
+            end
+        end
+        if attempts < 5 and SetTimeout then
+            SetTimeout(1000, tryStart)
             return
         end
-        NpcShiftActive[citizenid] = true
-        local ok, why = TaxiTrip.GenerateNpcOrder(citizenid)
-        if not ok and why == 'no_player' then NpcShiftActive[citizenid] = nil end
+        failShiftStart()
     end
+
     tryStart()
     return true, nil
 end
@@ -1301,8 +1753,7 @@ function TaxiTrip.TickNpcOrder(orderId)
         local distance = coords and npcDistance(coords, order.pickup) or math.huge
         if coords and TaxiTrip.CanStartNpcPickup(distance, speed or 0) then
             transitionNpc(order, 'on_trip')
-            order.startedAt = os.time()
-            order.lastSampleAt = order.startedAt
+            enterStarted(order)
             order.lastX, order.lastY, order.lastZ = coords.x, coords.y, coords.z
             -- NPC 的「接客」与「计费开始」发生在同一次校验：合并成一行，
             -- 保证一单恰好 4 行（派单/接客+计费/到达/结算）。
@@ -1342,15 +1793,7 @@ function TaxiTrip.TickNpcOrder(orderId)
             return true
         end
 
-        local now = os.time()
-        local delta = math.max(1, now - (order.lastSampleAt or now - 5))
-        local distance = 0
-        if order.lastX then
-            distance = npcDistance(coords, { x = order.lastX, y = order.lastY, z = order.lastZ })
-        end
-        TaxiTrip.Accumulate(order, { distanceM = distance, speedMps = speed or 0, deltaSec = delta })
-        order.lastX, order.lastY, order.lastZ = coords.x, coords.y, coords.z
-        order.lastSampleAt = now
+        accumulateSample(order, coords, speed)
 
         local remaining = npcDistance(coords, order.destination)
         if TaxiTrip.CanFinishNpcFare(remaining, speed or 0) then
@@ -1410,11 +1853,15 @@ local function cancelInternal(trip, reason)
         -- 内部取消/司机取消不发生在「收起步价」的路径上；真到了这里按完成处理（不白坐）。
         return TaxiTrip.Complete(trip.id, reason)
     end
-    local ok = TaxiTrip.Transition(trip, 'cancelled')
-    if not ok then return false, ('illegal_transition:%s->cancelled'):format(tostring(trip.state)) end
-    trip.endedAt = os.time()
-    logTaxi('取消', 'player', trip.driverCid or trip.passengerCid, trip.id,
-        '原因=' .. cancelReasonTag(reason))
+    local ok, code = applyOrderPhase(trip, 'cancelled', {
+        transition = TaxiTrip.Transition,
+        enter = function(o) o.endedAt = os.time() end,
+        log = function(o)
+            logTaxi('取消', 'player', o.driverCid or o.passengerCid, o.id,
+                '原因=' .. cancelReasonTag(reason))
+        end,
+    })
+    if not ok then return false, code end
     clearPendingOffer(trip, reason)
     pushState(trip, 'passenger')
     if trip.driverSrc then pushState(trip, 'driver') end
@@ -1453,20 +1900,18 @@ function TaxiTrip.Request(source)
     Trips[trip.id] = trip
     ByPassenger[citizenid] = trip.id
 
-    -- 派单：只发给「在班 + 空闲」的 taxi 司机，逐个单播；绝不广播。
+    -- 派单：只发给「在班 + 空闲」的司机，逐个单播；绝不广播。
+    -- #522：在班判据统一走 IsDriverOnShift（活跃班次 + 已发车/在车里），不再按职业预筛。
     for _, playerId in ipairs(GetPlayers()) do
         local driverSrc = tonumber(playerId)
         if driverSrc and driverSrc > 0 then
             local driver = getPlayer(driverSrc)
-            local job = driver and driver.PlayerData and driver.PlayerData.job
-            if type(job) == 'table' and job.name == TAXI_JOB and job.onduty == true then
-                local driverCid = driver.PlayerData.citizenid
-                if driverCid ~= citizenid
-                    and not driverBusyForPlayerRide(driverCid)
-                    and TaxiTrip.IsDriverOnShift(driverSrc) then
-                    trip.offeredTo[driverCid] = driverSrc
-                    sendOffer(trip, driverSrc)
-                end
+            local driverCid = driver and driver.PlayerData and driver.PlayerData.citizenid
+            if type(driverCid) == 'string' and driverCid ~= citizenid
+                and not driverBusyForPlayerRide(driverCid)
+                and TaxiTrip.IsDriverOnShift(driverSrc) then
+                trip.offeredTo[driverCid] = driverSrc
+                sendOffer(trip, driverSrc)
             end
         end
     end
@@ -1575,11 +2020,15 @@ function TaxiTrip.Cancel(source, tripId)
             return TaxiTrip.Complete(tripId, 'passenger_cancelled', true)
         end
         -- 司机中途取消：不向乘客收费。直接转 cancelled，不走结算。
-        local ok = TaxiTrip.Transition(trip, 'cancelled')
+        local ok = applyOrderPhase(trip, 'cancelled', {
+            transition = TaxiTrip.Transition,
+            enter = function(o) o.endedAt = os.time() end,
+            log = function(o)
+                logTaxi('取消', 'player', o.driverCid or o.passengerCid, o.id,
+                    '原因=' .. cancelReasonTag('driver_cancelled'))
+            end,
+        })
         if not ok then return false, 'trip_taken' end
-        trip.endedAt = os.time()
-        logTaxi('取消', 'player', trip.driverCid or trip.passengerCid, trip.id,
-            '原因=' .. cancelReasonTag('driver_cancelled'))
         pushState(trip, 'passenger')
         pushState(trip, 'driver')
         finishTrip(trip)
@@ -1612,21 +2061,24 @@ function TaxiTrip.Complete(tripId, reason, baseOnly)
         return false, ('illegal_transition:%s->completed'):format(tostring(trip.state))
     end
 
-    local ok = TaxiTrip.Transition(trip, 'completed')
+    local elapsed = 0
+    local ok = applyOrderPhase(trip, 'completed', {
+        transition = TaxiTrip.Transition,
+        enter = function(o) elapsed = enterCompleted(o) end,
+        log = function(o)
+            if baseOnly == true or reason == 'passenger_left' or reason == 'vehicle_gone' then
+                logTaxi('取消', 'player', o.driverCid or o.passengerCid, o.id,
+                    '原因=' .. cancelReasonTag(reason or 'passenger_cancelled'))
+            else
+                logTaxi('到达', 'player', o.driverCid or o.passengerCid, o.id,
+                    ('里程=%s 用时=%s'):format(taxiDistance(o.distanceM or 0), tostring(elapsed)))
+            end
+        end,
+    })
     if not ok then return false, 'illegal_transition' end
-    trip.endedAt = os.time()
-    local elapsed = math.max(1,
-        (trip.endedAt or os.time()) - (trip.startedAt or trip.endedAt or os.time()))
-    if baseOnly == true or reason == 'passenger_left' or reason == 'vehicle_gone' then
-        logTaxi('取消', 'player', trip.driverCid or trip.passengerCid, trip.id,
-            '原因=' .. cancelReasonTag(reason or 'passenger_cancelled'))
-    else
-        logTaxi('到达', 'player', trip.driverCid or trip.passengerCid, trip.id,
-            ('里程=%s 用时=%s'):format(taxiDistance(trip.distanceM or 0), tostring(elapsed)))
-    end
 
     -- 结算失败不能把已经结束的行程卡回旧状态：状态照常落终端，回执记下错误。
-    local settled, receipt = pcall(settleTrip, trip, reason or 'completed', baseOnly == true)
+    local settled, receipt = pcall(finishPlayerTrip, trip, reason or 'completed', baseOnly == true)
     if not settled then
         print(('[taxi-trip] ❌ 结算失败 trip=%s: %s'):format(tostring(trip.id), tostring(receipt)))
         trip.receipt = { rows = {}, net = 0, gross = 0, error = tostring(receipt) }
@@ -1737,6 +2189,8 @@ function TaxiTrip.Reset()
     NpcByDriver = {}
     NpcShiftActive = {}
     NpcSeq = 0
+    ShiftVehicles = {}
+    ShiftSpawnSeq = 0
 end
 
 -- ==============================================================
@@ -1820,16 +2274,45 @@ end)
 
 AddEventHandler('quest:server:onStepCompleted:taxi_shift:step_report_in', function(citizenid)
     if type(citizenid) == 'string' and citizenid ~= '' then
+        -- 先发车再启动 NPC 模式：StartNpcShift 的「已发车」判据靠这一步。
+        TaxiTrip.SpawnShiftTaxi(citizenid)
         TaxiTrip.StartNpcShift(citizenid)
     end
 end)
 
 AddEventHandler('quest:server:onQuestCompleted', function(citizenid, questId)
-    if questId == SHIFT_QUEST_ID then TaxiTrip.EndNpcShift(citizenid, 'shift_complete') end
+    if questId == SHIFT_QUEST_ID then
+        TaxiTrip.ReleaseShiftTaxi(citizenid, 'shift_complete')
+        TaxiTrip.EndNpcShift(citizenid, 'shift_complete')
+    end
 end)
 
 AddEventHandler('quest:server:onQuestFailed', function(citizenid, questId)
-    if questId == SHIFT_QUEST_ID then TaxiTrip.EndNpcShift(citizenid, 'shift_failed') end
+    if questId == SHIFT_QUEST_ID then
+        TaxiTrip.ReleaseShiftTaxi(citizenid, 'shift_failed')
+        TaxiTrip.EndNpcShift(citizenid, 'shift_failed')
+    end
+end)
+
+-- AbandonQuest 不走 onQuestFailed（quest_manager 只删行 + 清缓存），班次车在这里收。
+-- 本 handler 先于 main.lua 的 abandon handler 注册；ReleaseShiftTaxi 对无车玩家是 no-op。
+AddEventHandler('quest:server:abandon', function(questId)
+    if questId ~= SHIFT_QUEST_ID then return end
+    local Player = getPlayer(source)
+    local citizenid = Player and Player.PlayerData and Player.PlayerData.citizenid
+    if type(citizenid) == 'string' and citizenid ~= '' then
+        TaxiTrip.ReleaseShiftTaxi(citizenid, 'shift_abandoned')
+        TaxiTrip.EndNpcShift(citizenid, 'shift_abandoned')
+    end
+end)
+
+-- qb-core 的 playerDropped 会先清 QBCore.Players[src]，等本资源收到 playerDropped
+-- 时已经拿不到 citizenid；用 qb-core 在删除前广播的 Player 对象做断线回收。
+AddEventHandler('QBCore:Server:PlayerDropped', function(Player)
+    local citizenid = Player and Player.PlayerData and Player.PlayerData.citizenid
+    if type(citizenid) == 'string' and citizenid ~= '' then
+        TaxiTrip.ReleaseShiftTaxi(citizenid, 'player_dropped')
+    end
 end)
 
 -- ==============================================================

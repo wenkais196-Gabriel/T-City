@@ -145,7 +145,10 @@ def test_reverse_pickup_radius_80m_makes_the_probe_red(tmp_path: Path):
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
 def test_reverse_removing_tip_row_breaks_the_bill(tmp_path: Path):
     """反向控制：删掉小费行后 6 行账单对不上，探针必须红。"""
-    tip_line = "            { id = 'tip', label = '小费', amount = tip, kind = 'in' },\n"
+    tip_line = (
+        "        rows[#rows + 1] = "
+        "{ id = 'tip', label = '小费', amount = fare.tip, kind = 'in' }\n"
+    )
     resource = write_mutant(tmp_path, tip_line, "")
     proc = run_probe(resource)
     assert proc.returncode != 0, "删掉小费行后探针仍然通过 —— 账单自洽没有被验证"
@@ -158,7 +161,11 @@ def test_reverse_removing_tip_row_breaks_the_bill(tmp_path: Path):
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
 def test_reverse_removing_settlement_log_makes_the_probe_red(tmp_path: Path):
     """反向控制：删掉结算日志后，完整一单只剩 3 行，日志用例必须红。"""
-    settlement_log = "    logNpcSettlement(order, fare, receipt, paid)\n"
+    settlement_log = (
+        "    logSettlement(kind, logCid, orderId, fare.base, fare.distance, fare.wait,\n"
+        "        isNpc and fare.tip or 0, fare.commission, receipt.net,\n"
+        "        paid and fare.commission or 0)\n"
+    )
     resource = write_mutant(
         tmp_path, settlement_log, "    -- settlement log removed by reverse control\n"
     )

@@ -234,6 +234,277 @@ function M.exports_stub(resources)
 end
 
 -- ---------------------------------------------------------------------------
+-- 出租车两代探针共用骨架：状态 / native 桩 / 事件与定时器 / 输出
+--
+-- taxi_trip_probe（#480 玩家乘客）与 taxi_shift_probe（#522 班次报到）原本各抄一份
+-- state 表 + native 桩 + 输出循环，SonarCloud 判了新代码重复。这里只上收骨架，
+-- 两个探针各自的断言表仍然留在各自文件里。
+-- ---------------------------------------------------------------------------
+
+--- 出租车探针共用状态表（只造数据，不复制被测实现）。
+---@return table
+function M.taxi_state()
+    return {
+        players = {}, peds = {}, coords = {}, speeds = {}, vehicles = {},
+        exists = {}, timers = {}, clientEvents = {}, handlers = {},
+        activeQuests = {}, city = {}, settled = {},
+        netToEntity = {}, entityToNet = {}, plates = {},
+        -- #522 班次探针专用字段（玩家乘客探针不用，留默认值即可）
+        created = 0, createdModels = {}, registerCalls = {}, recycleCalls = {},
+        keys = {}, lastEntity = nil, brokenSpawns = false,
+    }
+end
+
+--- netId ↔ entity 映射（测试内稳定；netId 由 entity 派生）。
+---@param state table
+---@param entity number
+---@return number
+function M.taxi_netid(state, entity)
+    local netId = state.entityToNet[entity]
+    if netId then return netId end
+    netId = 700 + entity
+    state.entityToNet[entity] = netId
+    state.netToEntity[netId] = entity
+    return netId
+end
+
+--- 出租车探针共用 native 桩；各探针用 extra 覆盖/追加自己的业务桩。
+--- DoesEntityExist 语义：默认存在，DeleteEntity 置 false。
+---@param state table
+---@param extra table|nil
+---@return table
+function M.taxi_stubs(state, extra)
+    local stubs = {
+        GetPlayers = function()
+            local list = {}
+            for source in pairs(state.players) do list[#list + 1] = tostring(source) end
+            table.sort(list)
+            return list
+        end,
+        GetPlayerPed = function(source) return state.peds[source] or 0 end,
+        GetPlayerName = function(source) return 'P' .. tostring(source) end,
+        GetVehiclePedIsIn = function(ped) return state.vehicles[ped] or 0 end,
+        GetEntityCoords = function(entity) return state.coords[entity] or M.vector3(0, 0, 0) end,
+        GetEntitySpeed = function(entity) return state.speeds[entity] or 0 end,
+        DoesEntityExist = function(entity) return state.exists[entity] ~= false end,
+        DeleteEntity = function(entity) state.exists[entity] = false end,
+        TriggerClientEvent = function(name, source, payload, ...)
+            state.clientEvents[#state.clientEvents + 1] = {
+                name = name, source = source, payload = payload, extra = { ... },
+            }
+        end,
+        SetTimeout = function(ms, fn) state.timers[#state.timers + 1] = { ms = ms, fn = fn } end,
+        RegisterNetEvent = function() end,
+        AddEventHandler = function(name, fn)
+            state.handlers[name] = state.handlers[name] or {}
+            table.insert(state.handlers[name], fn)
+        end,
+        GetGameTimer = function() return 1000 end,
+        CreateVehicle = function() return 0 end,
+        GetAllVehicles = function() return {} end,
+        GetClosestVehicle = function() return 0 end,
+        IsPointClearOfEntity = function() return true end,
+        SetVehicleNumberPlateText = function(entity, plate) state.plates[entity] = plate end,
+        NetworkGetNetworkIdFromEntity = function(entity) return M.taxi_netid(state, entity) end,
+        NetworkGetEntityFromNetworkId = function(netId) return state.netToEntity[netId] or 0 end,
+        QuestMoney = function(value) return ('%.2f'):format(tonumber(value) or 0) end,
+        QuestDB = {
+            GetActiveQuestsSync = function(citizenid) return state.activeQuests[citizenid] or {} end,
+        },
+        QuestSettle = {
+            Issue = function(citizenid, questId, key, receipt)
+                state.settled[#state.settled + 1] = {
+                    citizenid = citizenid, questId = questId, key = key, receipt = receipt,
+                }
+                receipt.replayed = false
+                return receipt
+            end,
+        },
+        vector3 = M.vector3,
+    }
+    for key, value in pairs(extra or {}) do stubs[key] = value end
+    return stubs
+end
+
+--- 出租车探针 exports 桩（qb-core + 各探针追加资源）。
+---@param state table
+---@param extra table|nil
+---@return table
+function M.taxi_exports(state, extra)
+    local resources = { ['qb-core'] = M.qb_core_stub(state) }
+    for key, value in pairs(extra or {}) do resources[key] = value end
+    return M.exports_stub(resources)
+end
+
+--- 玩家 + ped + 车行坐标（两条出租车探针共用的最小布景）。
+---@param state table
+---@param source number
+---@param citizenid string
+---@param jobName string|nil
+---@param bank number|nil
+---@return table player
+---@return number ped
+function M.taxi_player(state, source, citizenid, jobName, bank)
+    local player = M.make_player(source, citizenid,
+        { name = jobName or 'unemployed', onduty = true }, bank or 0)
+    state.players[source] = player
+    local ped = 10000 + source
+    state.peds[source] = ped
+    state.coords[ped] = M.vector3(200.0, -1000.0, 29.0)
+    state.vehicles[ped] = 0
+    return player, ped
+end
+
+--- 班次车实体工厂：created 自增、坐标入 state、brokenSpawns 时“生成不落地”。
+---@param state table
+---@return fun(x:number, y:number, z:number):number
+function M.taxi_vehicle_factory(state)
+    return function(x, y, z)
+        state.created = state.created + 1
+        local entity = 900 + state.created
+        state.coords[entity] = M.vector3(x, y, z)
+        state.exists[entity] = state.brokenSpawns ~= true
+        state.lastEntity = entity
+        return entity
+    end
+end
+
+--- custom-vehicles 导出桩：记录临时钥匙。
+---@param state table
+---@return table
+function M.taxi_keys_stub(state)
+    return {
+        GiveTempKeys = function(_, plate, citizenid)
+            state.keys[#state.keys + 1] = { plate = plate, citizenid = citizenid, keyType = 'temp' }
+            return true
+        end,
+    }
+end
+
+--- #522 班次车的 entity-registry 桩（按生产语义在回收时删实体）。
+---@param state table
+---@return table
+function M.taxi_shift_registry(state)
+    return {
+        Register = function(citizenid, questId, entityType, netId, opts)
+            state.registerCalls[#state.registerCalls + 1] = {
+                citizenid = citizenid, questId = questId, entityType = entityType,
+                netId = netId, opts = opts,
+            }
+        end,
+        ForceRecycleAll = function(citizenid, questId)
+            state.recycleCalls[#state.recycleCalls + 1] = {
+                citizenid = citizenid, questId = questId,
+            }
+            for _, call in ipairs(state.registerCalls) do
+                if call.citizenid == citizenid and call.questId == questId then
+                    local entity = state.netToEntity[call.netId]
+                    if entity then state.exists[entity] = false end
+                end
+            end
+        end,
+    }
+end
+
+--- #522 的 taxi_shift 模板（车行坐标与生产 config 同值）。
+---@return table
+function M.taxi_shift_template()
+    return {
+        id = 'taxi_shift',
+        conditions = { max_minutes = 20 },
+        steps = {
+            { id = 'step_report_in', data = { coords = { x = 200.0, y = -1000.0, z = 29.0 } } },
+            { id = 'step_serve_trips', data = {} },
+            { id = 'step_return_depot', data = {} },
+        },
+    }
+end
+
+--- 设置/清空活跃 taxi_shift（步骤决定在班判据）。
+---@param state table
+---@param citizenid string
+---@param step string|nil
+function M.taxi_quest(state, citizenid, step)
+    if not step then
+        state.activeQuests[citizenid] = {}
+        return
+    end
+    state.activeQuests[citizenid] = {
+        {
+            quest_id = 'taxi_shift',
+            current_step = step,
+            started_at = os.date('%Y-%m-%d %H:%M:%S'),
+        },
+    }
+end
+
+--- 触发服务端事件（AddEventHandler 收集到的 handler 全部跑一遍）。
+---@param state table
+---@param name string
+function M.fire(state, name, ...)
+    for _, handler in ipairs(state.handlers[name] or {}) do handler(...) end
+end
+
+--- 跑完当前排队的 SetTimeout 回调（有上限，防止测试自己死循环）。
+---@param state table
+---@param limit number|nil
+---@return number count
+function M.drain_timers(state, limit)
+    local count = 0
+    while #state.timers > 0 and count < (limit or 30) do
+        local timer = table.remove(state.timers, 1)
+        count = count + 1
+        timer.fn()
+    end
+    return count
+end
+
+--- 从捕获的 print 输出里挑出某个前缀的日志。
+---@param captured table lib.stub 的返回值
+---@param prefix string
+---@param startIndex number|nil 只取这个下标之后的行
+---@return string[]
+function M.logs(captured, prefix, startIndex)
+    local out = {}
+    for index = (startIndex or 0) + 1, #captured.output do
+        local line = captured.output[index]
+        if line:sub(1, #prefix) == prefix then out[#out + 1] = line end
+    end
+    return out
+end
+
+--- 统计 QBCore:Notify 条数（可按接收者/文案过滤）。
+---@param state table
+---@param source number|nil
+---@param needle string|nil
+---@return number
+function M.notify_count(state, source, needle)
+    local count = 0
+    for _, event in ipairs(state.clientEvents) do
+        if event.name == 'QBCore:Notify' and (source == nil or event.source == source) then
+            if not needle or tostring(event.payload):find(needle, 1, true) then count = count + 1 end
+        end
+    end
+    return count
+end
+
+--- 旧版 KEY|VALUE + SUMMARY 输出（taxi_trip_probe 的历史契约，测试仍按此解析）。
+---@param results table[]
+---@param pairs table[]|nil { { key, value }, ... }
+function M.emit_legacy(results, pairs)
+    local failures = 0
+    for _, row in ipairs(results) do
+        if row.ok ~= true then failures = failures + 1 end
+        io.write(('%s %s  %s\n'):format(row.name, row.ok and 'OK' or 'FAIL', row.detail or ''))
+    end
+    io.write(('SUMMARY %d/%d\n'):format(#results - failures, #results))
+    for _, pair in ipairs(pairs or {}) do
+        io.write(('%s|%s\n'):format(tostring(pair[1]), tostring(pair[2])))
+    end
+    os.exit(failures == 0 and 0 or 1)
+end
+
+-- ---------------------------------------------------------------------------
 -- JSON 输出
 -- ---------------------------------------------------------------------------
 
