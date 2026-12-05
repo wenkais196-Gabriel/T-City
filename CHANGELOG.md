@@ -57,7 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Docker 引擎停掉后 FXServer 跟着退，半小时后才发现服没起。现在拉起后等 30 秒看端口，
   进程已退则打印 `exit=N` + 日志尾 20 行并 `exit 1`。
   ② `-Status` 原来只报「端口不开」，像端口冲突；现在单独报 FXServer 进程是否存在，
-  且引擎停时直接提示「引擎停 → 容器停 → FXServer 跟着退」。
+  且引擎停时直接提示「引擎停 → 容器停 → FXServer 跟着退」（只数服务端本体：
+  FiveM 为崩溃转储派生的 `-parentpid:<父PID>` 子进程不算第二实例），
   ③ `fivem_console.py` 把 MCP 的 5 秒 RCON 读超时当成失败（`restart custom-quest` 每次
   都报 `timed out … is rcon_password set`，而资源其实起来了）；现在去控制台日志尾部找
   `Started resource <res>` 整行相等复核，找到算成功，找不到才 `exit 5`，`--require-ack`
