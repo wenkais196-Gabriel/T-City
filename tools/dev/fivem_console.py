@@ -135,8 +135,21 @@ def expected_markers(command: str) -> list[str]:
     return []
 
 
+def line_matches(line: str, marker: str) -> bool:
+    """日志行是否**就是**这条效果行。
+
+    FiveM 会在前面加来源前缀，实测两种形态：
+        `Started resource custom-quest`
+        `[      rcon/resources] Started resource custom-quest`
+    所以允许「整行相等」或「以 `] <marker>` 结尾」；**不做子串匹配** ——
+    否则 `Started resource custom-quest-old` 会让 `custom-quest` 误判成功。
+    """
+    text = line.strip()
+    return text == marker or text.endswith("] " + marker)
+
+
 def confirm_effect(command: str, log_path: str, wait_seconds: float = 20.0) -> bool:
-    """轮询日志尾部，看命令的效果行是否出现（整行相等，不做子串匹配）。"""
+    """轮询日志尾部，看命令的效果行是否出现。"""
     markers = expected_markers(command)
     if not markers:
         return False
@@ -149,8 +162,7 @@ def confirm_effect(command: str, log_path: str, wait_seconds: float = 20.0) -> b
                 tail = fh.readlines()[-400:]
         except OSError:
             tail = []
-        seen = {line.strip() for line in tail}
-        if any(marker in seen for marker in markers):
+        if any(line_matches(line, marker) for line in tail for marker in markers):
             return True
         time.sleep(0.5)
     return False

@@ -61,6 +61,20 @@ def test_marker_requires_exact_line(tmp_path):
     assert console.confirm_effect("restart custom-quest", str(log), wait_seconds=0.2) is False
 
 
+def test_accepts_fivem_source_prefix(tmp_path):
+    # 真机日志形态：FiveM 在前面加来源前缀（2026-12-05 实测，见 #504）
+    log = tmp_path / "console.log"
+    log.write_text("[      rcon/resources] Started resource custom-quest\n", encoding="utf-8")
+    assert console.confirm_effect("restart custom-quest", str(log), wait_seconds=1.0) is True
+
+
+def test_prefixed_line_does_not_match_longer_name(tmp_path):
+    # 前缀形态下同样不许子串误判
+    log = tmp_path / "console.log"
+    log.write_text("[      rcon/resources] Started resource custom-quest-old\n", encoding="utf-8")
+    assert console.confirm_effect("restart custom-quest", str(log), wait_seconds=0.2) is False
+
+
 def test_missing_log_file_is_not_success(tmp_path):
     assert console.confirm_effect("restart custom-quest", str(tmp_path / "nope.log"), wait_seconds=0.2) is False
 

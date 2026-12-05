@@ -119,7 +119,7 @@ python tools/dev/fivem_console.py "start qb-inventory"                 # 对每�
 |---|---|---|
 | FXServer 拉起后几秒内退出（端口冲突 / licence 429 / `server.cfg` 写错） | 打印 `已拉起（PID…）` 就往下走，端口不通时静默 `exit 0` | 拉起后等 30 秒看 30130；进程已退则打印 `exit=N` + 日志尾 20 行并 `exit 1` |
 | Docker 引擎停掉（容器与 FXServer 跟着退） | `-Status` 只报「端口不开」，看着像端口冲突 | 引擎那行直接写「引擎停 → 容器停 → FXServer 跟着退」；FXServer 段单独报进程是否存在（**只数服务端本体**：FiveM 为崩溃转储派生的 `-parentpid:<父PID>` 子进程不算第二实例） |
-| `restart <res>` 的 RCON 5 秒无回执 | 工具打印 `timed out … is rcon_password set`，像失败 | 去控制台日志尾部找 `Started resource <res>`（**整行相等**，防 `custom-quest-old` 误判）；找到算成功，找不到才 `exit 5`；`--require-ack` 可强制要回执 |
+| `restart <res>` 的 RCON 5 秒无回执 | 工具打印 `timed out … is rcon_password set`，像失败 | 去控制台日志尾部找 `Started resource <res>`（**整行相等或 `] <marker>` 结尾** —— FiveM 会给行加来源前缀，如 `[      rcon/resources] Started resource x`；不做子串匹配，防 `custom-quest-old` 误判）；找到算成功，找不到才 `exit 5`；`--require-ack` 可强制要回执 |
 
 判定原则：**端口/日志这些「效果」才算数，PID 与 RCON 回执都不算**。
 

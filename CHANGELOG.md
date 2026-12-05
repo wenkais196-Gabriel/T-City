@@ -86,7 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   FiveM 为崩溃转储派生的 `-parentpid:<父PID>` 子进程不算第二实例），
   ③ `fivem_console.py` 把 MCP 的 5 秒 RCON 读超时当成失败（`restart custom-quest` 每次
   都报 `timed out … is rcon_password set`，而资源其实起来了）；现在去控制台日志尾部找
-  `Started resource <res>` 整行相等复核，找到算成功，找不到才 `exit 5`，`--require-ack`
+  `Started resource <res>` 整行相等复核（或 `] <marker>` 结尾 —— FiveM 会给行加来源前缀），找到算成功，找不到才 `exit 5`，`--require-ack`
   可强制要回执。新增 `tests/unit/test_console_effect_verify.py`（整行相等 → 子串的反向控制）。
 - **押金退款从未执行：`closeRentalFor` 只吃掉 pcall 的第一个返回值（#495）**：
   `QuestRental.Close` 的契约是两返回值 `(true, receipt)`，而 `local ok, result = pcall(...)`
