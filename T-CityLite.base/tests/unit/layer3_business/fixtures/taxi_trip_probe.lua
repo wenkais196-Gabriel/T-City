@@ -10,7 +10,21 @@
 -- 另外验证 60 s 无人接单 → 自动取消。
 -- 用法：lua5.4 taxi_trip_probe.lua <custom-quest 资源目录>
 
+local here = (arg[0] or ''):match('^(.*)[/\\][^/\\]*$') or '.'
+local lib = dofile(here .. '/probe_lib.lua')
+
 local RES = arg[1] or error('用法: lua5.4 taxi_trip_probe.lua <custom-quest资源目录>')
+
+-- 捕获 [taxi] 行程日志（不含 [taxi-trip] 启动 banner），供玩家路径的日志契约断言。
+local taxiLogs = {}
+local realPrint = print
+print = function(...)
+    local parts = {}
+    for index = 1, select('#', ...) do parts[index] = tostring(select(index, ...)) end
+    local text = table.concat(parts, '\t')
+    if text:sub(1, 7) == '[taxi] ' then taxiLogs[#taxiLogs + 1] = text end
+    realPrint(...)
+end
 
 local OUT = {}
 local function emit(key, value) OUT[#OUT + 1] = tostring(key) .. '|' .. tostring(value) end
@@ -27,65 +41,11 @@ local state = {
     activeQuests = {},
 }
 
-local vectorMeta = {}
-vectorMeta.__sub = function(a, b)
-    return setmetatable({
-        x = (a.x or 0) - (b.x or 0), y = (a.y or 0) - (b.y or 0), z = (a.z or 0) - (b.z or 0),
-    }, vectorMeta)
-end
-vectorMeta.__len = function(a)
-    return math.sqrt((a.x or 0) ^ 2 + (a.y or 0) ^ 2 + (a.z or 0) ^ 2)
-end
-local function vec3(x, y, z) return setmetatable({ x = x or 0.0, y = y or 0.0, z = z or 0.0 }, vectorMeta) end
+local vec3 = lib.vector3
 vector3 = vec3
-
-local function makePlayer(source, citizenid, job, bank)
-    local player = {
-        PlayerData = { source = source, citizenid = citizenid, job = job },
-        money = { bank = bank or 0, cash = 0 }, ledger = {}, rep = {},
-    }
-    player.Functions = {
-        RemoveMoney = function(account, amount)
-            if (player.money[account] or 0) < amount then return false end
-            player.money[account] = player.money[account] - amount
-            player.ledger[#player.ledger + 1] = { op = 'remove', account = account, amount = amount }
-            return true
-        end,
-        AddMoney = function(account, amount)
-            player.money[account] = (player.money[account] or 0) + amount
-            player.ledger[#player.ledger + 1] = { op = 'add', account = account, amount = amount }
-            return true
-        end,
-        AddRep = function(rep, amount)
-            player.rep[rep] = (player.rep[rep] or 0) + amount
-            return true
-        end,
-    }
-    return player
-end
-
-local qbCore = {
-    GetPlayer = function(_, source) return state.players[tonumber(source) or -1] end,
-    GetPlayerByCitizenId = function(_, citizenid)
-        for _, player in pairs(state.players) do
-            if player.PlayerData.citizenid == citizenid then return player end
-        end
-        return nil
-    end,
-    CityTreasuryDeposit = function(_, amount, reason, ref, cb)
-        state.city[#state.city + 1] = { amount = amount, reason = reason, ref = ref }
-        if cb then cb(true) end
-        return true
-    end,
-}
-
-exports = setmetatable({}, {
-    __call = function(_, name, fn) rawset(exports, name, fn) end,
-    __index = function(_, name)
-        if name == 'qb-core' then return qbCore end
-        return setmetatable({}, { __index = function() return function() return nil end end })
-    end,
-})
+local makePlayer = lib.make_player
+local qbCore = lib.qb_core_stub(state)
+exports = lib.exports_stub({ ['qb-core'] = qbCore })
 
 GetPlayers = function()
     local list = {}
@@ -284,6 +244,29 @@ check('SPLIT_INTEGER_CENTS',
     split12.driverCents == 1020 and split12.cityCents == 180
         and split12.driverCents + split12.cityCents == 1200,
     ('driver=%d city=%d'):format(split12.driverCents, split12.cityCents))
+
+-- ── 玩家路径日志（#518）：派单 / 计费开始 / 到达 / 结算各 1 行 ──────
+local playerLogs = {}
+for _, line in ipairs(taxiLogs) do
+    if line:find('mode=player', 1, true) then playerLogs[#playerLogs + 1] = line end
+end
+local logByEvent = {}
+for _, line in ipairs(playerLogs) do
+    if line:find('派单', 1, true) then logByEvent.dispatch = line end
+    if line:find('计费开始', 1, true) then logByEvent.billing = line end
+    if line:find('到达', 1, true) then logByEvent.arrive = line end
+    if line:find('结算', 1, true) then logByEvent.settle = line end
+end
+check('PLAYER_LOG_FOUR_LINES', #playerLogs == 4,
+    ('lines=%d: %s'):format(#playerLogs, table.concat(playerLogs, ' | ')))
+check('PLAYER_LOG_FIELDS',
+    logByEvent.dispatch ~= nil and logByEvent.billing ~= nil
+        and logByEvent.arrive ~= nil and logByEvent.settle ~= nil
+        and logByEvent.dispatch:find('cid=**', 1, true) ~= nil
+        and logByEvent.settle:find('起步=$', 1, true) ~= nil
+        and logByEvent.settle:find('净=$', 1, true) ~= nil
+        and logByEvent.settle:find('市政=$', 1, true) ~= nil,
+    table.concat(playerLogs, ' | '))
 
 -- ── 60 s 无人接 → 自动取消 ──────────────────────────────────────────
 TaxiTrip.Reset()

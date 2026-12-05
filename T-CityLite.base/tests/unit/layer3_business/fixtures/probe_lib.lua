@@ -148,6 +148,92 @@ function M.stub(globals)
 end
 
 -- ---------------------------------------------------------------------------
+-- FiveM 数据桩（出租车两代探针共用；只造数据，不复制被测实现）
+-- ---------------------------------------------------------------------------
+
+--- 最小 vector3：只实现测试需要到的 __sub / __len。
+function M.vector3(x, y, z)
+    local meta = M._vector3_meta
+    if not meta then
+        meta = {}
+        meta.__sub = function(a, b)
+            return setmetatable({
+                x = (a.x or 0) - (b.x or 0),
+                y = (a.y or 0) - (b.y or 0),
+                z = (a.z or 0) - (b.z or 0),
+            }, meta)
+        end
+        meta.__len = function(a)
+            return math.sqrt((a.x or 0) ^ 2 + (a.y or 0) ^ 2 + (a.z or 0) ^ 2)
+        end
+        M._vector3_meta = meta
+    end
+    return setmetatable({ x = x or 0.0, y = y or 0.0, z = z or 0.0 }, meta)
+end
+
+--- 测试用玩家：PlayerData + money（bank/cash）+ Functions.*。
+function M.make_player(source, citizenid, job, bank, cash)
+    local player = {
+        PlayerData = { source = source, citizenid = citizenid, job = job },
+        money = { bank = bank or 0, cash = cash or 0 },
+        ledger = {}, rep = {},
+    }
+    player.Functions = {
+        RemoveMoney = function(account, amount)
+            if (player.money[account] or 0) < amount then return false end
+            player.money[account] = player.money[account] - amount
+            player.ledger[#player.ledger + 1] = { op = 'remove', account = account, amount = amount }
+            return true
+        end,
+        AddMoney = function(account, amount)
+            player.money[account] = (player.money[account] or 0) + amount
+            player.ledger[#player.ledger + 1] = { op = 'add', account = account, amount = amount }
+            return true
+        end,
+        AddRep = function(rep, amount)
+            player.rep[rep] = (player.rep[rep] or 0) + amount
+            return true
+        end,
+    }
+    return player
+end
+
+--- qb-core 导出桩：GetPlayer / GetPlayerByCitizenId / 市政入账。
+---@param state table { players = {}, city = {} }
+function M.qb_core_stub(state)
+    return {
+        GetPlayer = function(_, source) return state.players[tonumber(source) or -1] end,
+        GetPlayerByCitizenId = function(_, citizenid)
+            for _, player in pairs(state.players) do
+                if player.PlayerData.citizenid == citizenid then return player end
+            end
+            return nil
+        end,
+        CityTreasuryDeposit = function(_, amount, reason, ref, cb)
+            state.city[#state.city + 1] = { amount = amount, reason = reason, ref = ref }
+            if cb then cb(true) end
+            return true
+        end,
+    }
+end
+
+--- 可调用 exports 桩：同时支持 exports('Name', fn) 与 exports['resource']:Method()。
+---@param resources table|nil 资源名 → 导出表；未登记的资源统一返回 nil 函数。
+function M.exports_stub(resources)
+    local exports_table
+    exports_table = setmetatable({}, {
+        __call = function(_, name, fn) rawset(exports_table, name, fn) end,
+        __index = function(_, name)
+            if type(resources) == 'table' and resources[name] ~= nil then
+                return resources[name]
+            end
+            return setmetatable({}, { __index = function() return function() return nil end end })
+        end,
+    })
+    return exports_table
+end
+
+-- ---------------------------------------------------------------------------
 -- JSON 输出
 -- ---------------------------------------------------------------------------
 
