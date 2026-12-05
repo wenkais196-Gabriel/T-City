@@ -684,7 +684,12 @@ exports('GetQuestDetail', function(source, questId)
 end)
 
 -- 9d. 手机任务 App：本角色最近结算账单（P1a 内存版；服务器/资源重启即清）。
--- 入参只有 citizenid + opts（quest_id / questId、limit）；金额文本在这里生成，
+-- 入参两种口径都支持，供手机侧沿用 `questExport('GetQuestReceipts', source)` 的写法
+-- （与 GetActiveQuests / GetQuestProgress 等同族导出一致）：
+--   number = 玩家 source，经 qb-core GetPlayer 解析出 PlayerData.citizenid；
+--   string = citizenid，既有内部调用口径，行为不变。
+-- 解析不到（含 GetPlayer 抛错）统一回 bad_id。
+-- opts 只有 quest_id / questId、limit；金额文本在这里生成，
 -- 前端只负责加 `$` 与正负号 —— 不允许再写第二份金额格式化
 -- （tests/architecture/test_money_format_single_owner.py 的同一原则适用于 DTO）。
 -- 不返回 citizenid、不查库、不发事件：这是 custom-quest 内存账本的**只读快照**。
@@ -695,6 +700,19 @@ local function receiptMoneyText(value)
 end
 
 exports('GetQuestReceipts', function(citizenid, opts)
+    -- 参数归一化：手机侧传 source(number)，与同族导出一致；这里解析成 citizenid(string)。
+    -- 只做 pcall + nil 判定，不用 `type(x.Functions.Y) == 'function'` 这类存在性守卫：
+    -- GetPlayer 缺失、抛错、解析不到都回同一个 bad_id，手机不需要区分。
+    if type(citizenid) == 'number' then
+        local ok, Player = pcall(function()
+            return exports['qb-core']:GetPlayer(citizenid)
+        end)
+        if not ok or not Player or not Player.PlayerData then
+            return { rows = {}, count = 0, error = 'bad_id' }
+        end
+        citizenid = Player.PlayerData.citizenid
+    end
+
     -- 参数守卫必须在取账之前：坏 id 结构化返回，不抛异常、也不去碰账本。
     if type(citizenid) ~= 'string' or citizenid == '' then
         return { rows = {}, count = 0, error = 'bad_id' }
