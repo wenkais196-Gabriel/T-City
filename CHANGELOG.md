@@ -63,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `basePrice × 0.95` 并入 `per_hour_mid`，并展开 `buildSteps(N)` 路线模板；
     环卫三档实算 **1,523 / 1,613 / 1,689 $/h**，受闸条数保持 15，新增 `metalscrap × 1000`
     反向控制测试。
+- **只读职业档案（#478）**：12 类职业 rep 一直只写不读，本片补读取侧 —— `custom-career` 新增 `ProfessionalRanks`（阈值 0/250/1000/2500 + 每职业 `rep_gain` 系数）与 `GetProfessionalProfile`；`custom-quest` 的 `PlayerMatchesTags` 支持 `rep` / `rep_rank` 并加进 `tagRequirements` 的 `order` 白名单（不加会静默拦人）；手机 JobBoard/Quests 顶部只读档案卡。不建表、不动 `skill_ranks`、零新增 net event。
 - **热狗闭环转正（#476）**：`hotdog_dev_rental`（convar 门控的 dev 模板）转为正式班次
   `hotdog_shift` —— 押金 $250 / 租金 $8/min（上限 20 min）/ 三档单价 40·52·68 / 起始库存
   0·0·0（成品只来自 G 键小游戏经服务端 `AddStock`）；设计 $/h 断言 3,148.8（打满 32 单
