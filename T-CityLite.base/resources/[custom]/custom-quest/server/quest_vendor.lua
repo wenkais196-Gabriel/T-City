@@ -17,9 +17,10 @@
 --       state = 'open',
 --       stock = { exotic = 0, rare = 0, common = 0 },
 --       raw = 30,
---       sold = 0, revenue = 0, served = 0,
+--       sold = 0, revenue = 0, served = 0, rejects = 0,
 --       -- served = 本班“接待过”的顾客数（NPC 成交/拒绝、玩家顾客成交各算 1 位；
 --       -- 超时离开不算）；与 sold（售出份数，一单可能 2 份）分开，状态条显示的是顾客数。
+--       -- rejects = 玩家按 N 明确拒单的次数（只做观测，不参与任何金额计算）。
 --       offers = { [offerId] = { item, count, unitPrice, price, expiresAt, npcNetId, state } },
 --       npc = { active, nextAt, consecutiveRejects, cooldownUntil },
 --       seq = 0,
@@ -410,6 +411,7 @@ function QuestVendor.Open(citizenid, questId, boothNetId, cfg)
         sold = 0,
         revenue = 0,
         served = 0,   -- 本班已接待的顾客数（NPC 成交/拒绝、玩家成交各 1；超时不加）
+        rejects = 0,  -- 玩家按 N 明确拒单的次数（观测字段，不参与金额）
         offers = {},
         npc = {
             active = false,
@@ -443,6 +445,7 @@ function QuestVendor.Close(citizenid, questId, reason)
         boothNetId = session.boothNetId,
         sold = session.sold,
         revenue = session.revenue,
+        rejects = session.rejects or 0,
         stock = stockCopy(session),
         raw = session.raw,
         reason = reason or 'closed',
@@ -692,6 +695,7 @@ function QuestVendor.RejectOffer(citizenid, offerId)
     -- 拒绝也是一次“接待”：玩家确实处理了这位顾客，只是没成交。
     -- 超时离开（leaveCustomer）不计，因为玩家从头到尾没接手。
     session.served = session.served + 1
+    session.rejects = (session.rejects or 0) + 1
     registerReject(session, now)
 
     return true, {
