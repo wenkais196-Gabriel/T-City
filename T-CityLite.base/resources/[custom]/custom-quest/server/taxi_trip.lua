@@ -25,7 +25,6 @@ TaxiTrip = TaxiTrip or {}
 
 local SHIFT_QUEST_ID = 'taxi_shift'
 local SHIFT_SERVE_STEP = 'step_serve_trips'
-local TAXI_JOB = 'taxi'
 local SETTLE_QUEST_ID = 'taxi_shift'
 
 TaxiTrip.Config = {
@@ -130,6 +129,18 @@ TaxiTrip.Config.npc = {
     },
 }
 
+--- 班次出租车（#522）：报到后由服务端生成，任务结束/失败/断线由 entity-registry 回收。
+TaxiTrip.Config.shift = {
+    model = 'taxi',
+    spawnMinM = 8.0,          -- 车行周围采样环内径
+    spawnMaxM = 20.0,         -- 外径
+    spawnStepM = 3.0,         -- 每圈 8 / 11 / 14 / 17 / 20 m
+    spawnAngles = 12,         -- 每圈 12 个方向（30° 一格）
+    clearanceM = 4.0,         -- 候选点这个半径内有车就算占用
+    platePrefix = 'TX',
+    spawnWaitMs = 2000,       -- 服务端生成后等实体出现的上限
+}
+
 local STATES = {
     requested = { accepted = true, cancelled = true },
     accepted = { arrived = true, cancelled = true },
@@ -154,6 +165,10 @@ local NpcOrders = {}         -- orderId → npc order
 local NpcByDriver = {}       -- citizenid → orderId
 local NpcShiftActive = {}    -- citizenid → true（报告上班后启动 NPC 模式）
 local NpcSeq = 0
+
+--- 班次出租车（#522）：citizenid → { netId, plate, spawnedAt }
+local ShiftVehicles = {}
+local ShiftSpawnSeq = 0
 local NPC_NAMES = { 'Maya', 'Jonas', 'Rosa', 'Ethan', 'Priya', 'Marco', 'Nina', 'Cole' }
 
 --- NPC 状态机（独立于玩家单）：assigned → on_trip → completed | cancelled。
@@ -286,6 +301,222 @@ local function callPlayer(Player, method, ...)
     local ok, result = pcall(Player.Functions[method], ...)
     if not ok then return false, tostring(result) end
     return result == true, result
+end
+
+-- ==============================================================
+-- 班次出租车（#522）：报到发车 / 收车
+--
+-- 服务端权威：车由服务端生成，钥匙只发临时钥匙，实体登记到 QuestEntityRegistry
+-- （recyclePolicy = on_quest_end）：任务完成/失败/断线时统一回收。
+-- 不走 QuestRental 的押金/租金逻辑 —— 班次车不是租车。
+-- ==============================================================
+
+--- 车行坐标只从模板读（config/quests/taxi_shift.lua 的 TAXI_DEPOT 写在步骤 data 里），
+--- 不在服务端另抄一份坐标。
+---@return table|nil { x, y, z }
+local function shiftDepot()
+    if type(QuestRegistry) ~= 'table' or type(QuestRegistry.GetTemplate) ~= 'function' then
+        return nil
+    end
+    local template = QuestRegistry.GetTemplate(SHIFT_QUEST_ID)
+    if type(template) ~= 'table' or type(template.steps) ~= 'table' then return nil end
+    for _, step in ipairs(template.steps) do
+        if type(step) == 'table' and step.id == 'step_report_in'
+            and type(step.data) == 'table' and type(step.data.coords) == 'table' then
+            local coords = step.data.coords
+            local x, y, z = tonumber(coords.x), tonumber(coords.y), tonumber(coords.z)
+            if x and y then return { x = x, y = y, z = z or 0.0 } end
+        end
+    end
+    return nil
+end
+
+--- 候选点周围有没有车。优先 GetClosestVehicle；原生不可用时退回 GetAllVehicles 扫描。
+---@param x number
+---@param y number
+---@param z number
+---@return boolean blocked
+local function shiftVehicleNear(x, y, z)
+    local radius = TaxiTrip.Config.shift.clearanceM
+    local okClosest, closest = pcall(GetClosestVehicle, x, y, z, radius, 0, 70)
+    if okClosest and type(closest) == 'number' and closest ~= 0 then return true end
+    local okList, vehicles = pcall(GetAllVehicles)
+    if okList and type(vehicles) == 'table' then
+        for _, vehicle in ipairs(vehicles) do
+            local okExists, exists = pcall(DoesEntityExist, vehicle)
+            if okExists and exists then
+                local coords = GetEntityCoords(vehicle)
+                if coords and #(vector3(x, y, z) - coords) < radius then return true end
+            end
+        end
+    end
+    return false
+end
+
+--- IsPointClearOfEntity 是补充判据（不同构建的参数顺序可能不同）：只在它明确说
+--- “false = 占用”时否决；签名不符/原生缺失都不影响 spawn，最终以车辆距离为准。
+---@param x number
+---@param y number
+---@param z number
+---@return boolean blocked
+local function shiftPointBlocked(x, y, z)
+    if IsPointClearOfEntity == nil then return false end
+    local ok, clear = pcall(IsPointClearOfEntity, x, y, z, TaxiTrip.Config.shift.clearanceM)
+    return ok and clear == false
+end
+
+--- 在车行 8–20 m 环上按 30° 采样，返回第一个空位。
+--- 若点判据（IsPointClearOfEntity）把所有候选都判占用（常见于签名不符），
+--- 退回第一个「车辆距离判空」的点，避免一个不可信的 native 让发车恒失败。
+---@param depot table { x, y, z }
+---@return table|nil { x, y, z, heading }
+local function shiftSpawnPoint(depot)
+    local cfg = TaxiTrip.Config.shift
+    local fallback = nil
+    for distance = cfg.spawnMinM, cfg.spawnMaxM, cfg.spawnStepM do
+        for index = 0, cfg.spawnAngles - 1 do
+            local angle = math.rad(index * (360.0 / cfg.spawnAngles))
+            local x = depot.x + math.cos(angle) * distance
+            local y = depot.y + math.sin(angle) * distance
+            if not shiftVehicleNear(x, y, depot.z) then
+                -- 车头朝车行：玩家报到后转身就能上车。
+                local spot = {
+                    x = x, y = y, z = depot.z,
+                    heading = math.deg(math.atan(depot.y - y, depot.x - x)),
+                }
+                if not shiftPointBlocked(x, y, depot.z) then return spot end
+                fallback = fallback or spot
+            end
+        end
+    end
+    return fallback
+end
+
+--- 服务端生成载具；CreateVehicleServerSetter 不可用时退回 CreateVehicle。
+--- 等待实体出现有上限（不能用无超时的 while 卡住事件线程）。
+---@param model string
+---@param spot table
+---@return number|nil vehicle
+local function createShiftVehicle(model, spot)
+    local vehicle = 0
+    if CreateVehicleServerSetter ~= nil then
+        local ok, created = pcall(CreateVehicleServerSetter,
+            model, 'automobile', spot.x, spot.y, spot.z, spot.heading)
+        if ok and type(created) == 'number' then vehicle = created end
+    end
+    if vehicle == 0 and CreateVehicle ~= nil then
+        local ok, created = pcall(CreateVehicle,
+            model, spot.x, spot.y, spot.z, spot.heading, true, false)
+        if ok and type(created) == 'number' then vehicle = created end
+    end
+    if vehicle == 0 then return nil end
+
+    local deadline = GetGameTimer() + TaxiTrip.Config.shift.spawnWaitMs
+    while not DoesEntityExist(vehicle) and GetGameTimer() < deadline do Wait(0) end
+    if not DoesEntityExist(vehicle) then
+        pcall(DeleteEntity, vehicle)
+        return nil
+    end
+    return vehicle
+end
+
+--- 钥匙：优先 custom-vehicles 的服务端临时钥匙（下线自动释放）；
+--- 导出不可用时退回旧客户端事件（兼容 qb-vehiclekeys 桥）。
+---@param source number|nil
+---@param citizenid string
+---@param plate string
+---@return boolean
+local function giveShiftKeys(source, citizenid, plate)
+    local ok, granted = pcall(function()
+        return exports['custom-vehicles']:GiveTempKeys(plate, citizenid)
+    end)
+    if ok and granted ~= nil and granted ~= false then return true end
+    if source and source > 0 then
+        return pcall(TriggerClientEvent, 'vehiclekeys:client:SetOwner', source, plate)
+    end
+    return false
+end
+
+--- 同一玩家的班次车还在不在（netId 已失效 = 已被回收）。
+---@param record table|nil
+---@return boolean
+local function shiftVehicleAlive(record)
+    if type(record) ~= 'table' or type(record.netId) ~= 'number' then return false end
+    local entity = NetworkGetEntityFromNetworkId(record.netId)
+    return entity ~= nil and entity ~= 0 and DoesEntityExist(entity) == true
+end
+
+--- 报到发车。幂等：同一玩家已有存活班次车时直接返回，不生成第二辆。
+---@param citizenid string
+---@return boolean ok
+---@return string|nil reason already_spawned / bad_citizenid / no_depot / no_spawn_point / spawn_failed / no_net_id
+function TaxiTrip.SpawnShiftTaxi(citizenid)
+    if type(citizenid) ~= 'string' or citizenid == '' then return false, 'bad_citizenid' end
+    if shiftVehicleAlive(ShiftVehicles[citizenid]) then return true, 'already_spawned' end
+    ShiftVehicles[citizenid] = nil
+
+    local depot = shiftDepot()
+    if not depot then return false, 'no_depot' end
+    local spot = shiftSpawnPoint(depot)
+    if not spot then return false, 'no_spawn_point' end
+
+    local cfg = TaxiTrip.Config.shift
+    local vehicle = createShiftVehicle(cfg.model, spot)
+    if not vehicle then return false, 'spawn_failed' end
+
+    ShiftSpawnSeq = ShiftSpawnSeq + 1
+    local plate = ('%s%05d'):format(cfg.platePrefix, ShiftSpawnSeq % 100000)
+    pcall(SetVehicleNumberPlateText, vehicle, plate)
+
+    local okNet, netId = pcall(NetworkGetNetworkIdFromEntity, vehicle)
+    if not okNet or type(netId) ~= 'number' or netId == 0 then
+        pcall(DeleteEntity, vehicle)
+        return false, 'no_net_id'
+    end
+
+    ShiftVehicles[citizenid] = { netId = netId, plate = plate, spawnedAt = os.time() }
+
+    local Player = getPlayer(nil, citizenid)
+    local source = Player and Player.PlayerData and Player.PlayerData.source
+    local keyOk = giveShiftKeys(source, citizenid, plate)
+    if QuestEntityRegistry ~= nil and QuestEntityRegistry.Register ~= nil then
+        pcall(QuestEntityRegistry.Register, citizenid, SHIFT_QUEST_ID, 'shift_taxi', netId, {
+            model = cfg.model,
+            recyclePolicy = 'on_quest_end',
+        })
+    end
+
+    print(('[taxi] 发车 cid=%s 车牌=%s 车行=(%.0f,%.0f,%.0f) 钥匙=%s'):format(
+        maskCitizenid(citizenid), plate, depot.x, depot.y, depot.z,
+        keyOk and 'ok' or 'none'))
+    return true, nil
+end
+
+--- 收车。实体删除交给 entity-registry（它同时通知客户端清引用）；注册表不可用时兜底直删。
+---@param citizenid string
+---@param reason string|nil
+---@return boolean ok
+---@return string|nil reason
+function TaxiTrip.ReleaseShiftTaxi(citizenid, reason)
+    if type(citizenid) ~= 'string' or citizenid == '' then return false, 'bad_citizenid' end
+    local record = ShiftVehicles[citizenid]
+    if not record then return false, 'not_spawned' end
+    ShiftVehicles[citizenid] = nil
+
+    local recycled = false
+    if QuestEntityRegistry ~= nil and QuestEntityRegistry.ForceRecycleAll ~= nil then
+        recycled = pcall(QuestEntityRegistry.ForceRecycleAll, citizenid, SHIFT_QUEST_ID)
+    end
+    -- 注册表不可用，或它根本没登记过这辆车（Register 曾失败）时兜底直删。
+    local entity = NetworkGetEntityFromNetworkId(record.netId)
+    local alive = entity ~= nil and entity ~= 0 and DoesEntityExist(entity) == true
+    if not recycled or alive then
+        if alive then pcall(DeleteEntity, entity) end
+    end
+
+    print(('[taxi] 收车 cid=%s 车牌=%s 原因=%s'):format(
+        maskCitizenid(citizenid), tostring(record.plate), tostring(reason or 'shift_end')))
+    return true, nil
 end
 
 --- 市政入账：复用 qb-core 的市政账户服务（city_treasury + 审计 + 幂等 ref）。
@@ -563,18 +794,15 @@ local function activeQuestsFor(citizenid)
     return {}
 end
 
---- 这个玩家现在是不是「在班」taxi 司机：
---- ① 职业是 taxi 且在勤；② taxi_shift 进行中且停在接单步骤；③ 未超过 max_minutes。
+--- 这个玩家现在是不是「在班」taxi 司机（#522 起不看 job.name / onduty）：
+--- ① taxi_shift 进行中且停在接单步骤；② 已发车（班次车还在）或玩家人在车里；
+--- ③ 未超过 max_minutes。班次本身就是上班 —— 职业是 miner 也成立。
 ---@param source number
 ---@return boolean
----@return string|nil reason
+---@return string|nil reason no_player / no_citizenid / shift_expired / no_vehicle / off_shift
 function TaxiTrip.IsDriverOnShift(source)
     local Player = getPlayer(source)
     if not Player or type(Player.PlayerData) ~= 'table' then return false, 'no_player' end
-    local job = Player.PlayerData.job
-    if type(job) ~= 'table' or job.name ~= TAXI_JOB or job.onduty ~= true then
-        return false, 'not_taxi'
-    end
     local citizenid = Player.PlayerData.citizenid
     if type(citizenid) ~= 'string' or citizenid == '' then return false, 'no_citizenid' end
 
@@ -609,7 +837,16 @@ function TaxiTrip.IsDriverOnShift(source)
                 QuestCache.IndexEvent(citizenid, SHIFT_QUEST_ID, SHIFT_SERVE_STEP, 'taxi_trip_completed')
             end
             ShiftExpiredNotified[citizenid] = nil
-            return true, nil
+
+            -- #522：班次车已发出，或玩家已经坐进车里（资源重启后班次车没了，
+            -- 玩家自己开车回来也算在班，避免卡死）。
+            if shiftVehicleAlive(ShiftVehicles[citizenid]) then return true, nil end
+            local ped = GetPlayerPed(source)
+            if ped and ped ~= 0 then
+                local vehicle = GetVehiclePedIsIn(ped, false)
+                if vehicle and vehicle ~= 0 then return true, nil end
+            end
+            return false, 'no_vehicle'
         end
     end
     return false, 'off_shift'
@@ -1230,6 +1467,7 @@ function TaxiTrip.ResumeNpcOrders(citizenid, delayMs)
 end
 
 --- 报告上班后启动 NPC 模式。报告步骤推进时缓存在同一帧还没刷新，所以重试几次。
+--- 重试耗尽必须留痕（#522）：真机上「接了没反应」就败在这里却没有任何日志。
 ---@param citizenid string
 ---@return boolean
 function TaxiTrip.StartNpcShift(citizenid)
@@ -1239,21 +1477,50 @@ function TaxiTrip.StartNpcShift(citizenid)
     if NpcShiftActive[citizenid] then return true, 'already_active' end
 
     local attempts = 0
+    local lastReason = 'not_on_shift'
+
+    local function failShiftStart()
+        print(('[taxi] 班次未启动 cid=%s 原因=%s'):format(
+            maskCitizenid(citizenid), lastReason))
+        local Player = getPlayer(nil, citizenid)
+        local src = Player and Player.PlayerData and Player.PlayerData.source
+        if src and src > 0 then
+            local text = lastReason == 'no_vehicle'
+                and '班次没启动：出租车没准备好，请回出租车行重新报到'
+                or '班次没启动：请先到车行报到'
+            TriggerClientEvent('QBCore:Notify', src, text, 'error')
+        end
+    end
+
     local function tryStart()
         attempts = attempts + 1
         local Player = getPlayer(nil, citizenid)
         local src = Player and Player.PlayerData and Player.PlayerData.source
-        if not src then return end
-        if not TaxiTrip.IsDriverOnShift(src) then
-            if attempts < 5 and SetTimeout then
-                SetTimeout(1000, tryStart)
+        if not src then
+            lastReason = 'no_player'
+        else
+            local onShift, reason = TaxiTrip.IsDriverOnShift(src)
+            if onShift then
+                NpcShiftActive[citizenid] = true
+                local ok, why = TaxiTrip.GenerateNpcOrder(citizenid)
+                if not ok and why == 'no_player' then NpcShiftActive[citizenid] = nil end
+                return
             end
+            if reason == 'no_player' then
+                lastReason = 'no_player'
+            elseif reason == 'no_vehicle' then
+                lastReason = 'no_vehicle'
+            else
+                lastReason = 'not_on_shift'
+            end
+        end
+        if attempts < 5 and SetTimeout then
+            SetTimeout(1000, tryStart)
             return
         end
-        NpcShiftActive[citizenid] = true
-        local ok, why = TaxiTrip.GenerateNpcOrder(citizenid)
-        if not ok and why == 'no_player' then NpcShiftActive[citizenid] = nil end
+        failShiftStart()
     end
+
     tryStart()
     return true, nil
 end
@@ -1453,20 +1720,18 @@ function TaxiTrip.Request(source)
     Trips[trip.id] = trip
     ByPassenger[citizenid] = trip.id
 
-    -- 派单：只发给「在班 + 空闲」的 taxi 司机，逐个单播；绝不广播。
+    -- 派单：只发给「在班 + 空闲」的司机，逐个单播；绝不广播。
+    -- #522：在班判据统一走 IsDriverOnShift（活跃班次 + 已发车/在车里），不再按职业预筛。
     for _, playerId in ipairs(GetPlayers()) do
         local driverSrc = tonumber(playerId)
         if driverSrc and driverSrc > 0 then
             local driver = getPlayer(driverSrc)
-            local job = driver and driver.PlayerData and driver.PlayerData.job
-            if type(job) == 'table' and job.name == TAXI_JOB and job.onduty == true then
-                local driverCid = driver.PlayerData.citizenid
-                if driverCid ~= citizenid
-                    and not driverBusyForPlayerRide(driverCid)
-                    and TaxiTrip.IsDriverOnShift(driverSrc) then
-                    trip.offeredTo[driverCid] = driverSrc
-                    sendOffer(trip, driverSrc)
-                end
+            local driverCid = driver and driver.PlayerData and driver.PlayerData.citizenid
+            if type(driverCid) == 'string' and driverCid ~= citizenid
+                and not driverBusyForPlayerRide(driverCid)
+                and TaxiTrip.IsDriverOnShift(driverSrc) then
+                trip.offeredTo[driverCid] = driverSrc
+                sendOffer(trip, driverSrc)
             end
         end
     end
@@ -1737,6 +2002,8 @@ function TaxiTrip.Reset()
     NpcByDriver = {}
     NpcShiftActive = {}
     NpcSeq = 0
+    ShiftVehicles = {}
+    ShiftSpawnSeq = 0
 end
 
 -- ==============================================================
@@ -1820,16 +2087,45 @@ end)
 
 AddEventHandler('quest:server:onStepCompleted:taxi_shift:step_report_in', function(citizenid)
     if type(citizenid) == 'string' and citizenid ~= '' then
+        -- 先发车再启动 NPC 模式：StartNpcShift 的「已发车」判据靠这一步。
+        TaxiTrip.SpawnShiftTaxi(citizenid)
         TaxiTrip.StartNpcShift(citizenid)
     end
 end)
 
 AddEventHandler('quest:server:onQuestCompleted', function(citizenid, questId)
-    if questId == SHIFT_QUEST_ID then TaxiTrip.EndNpcShift(citizenid, 'shift_complete') end
+    if questId == SHIFT_QUEST_ID then
+        TaxiTrip.ReleaseShiftTaxi(citizenid, 'shift_complete')
+        TaxiTrip.EndNpcShift(citizenid, 'shift_complete')
+    end
 end)
 
 AddEventHandler('quest:server:onQuestFailed', function(citizenid, questId)
-    if questId == SHIFT_QUEST_ID then TaxiTrip.EndNpcShift(citizenid, 'shift_failed') end
+    if questId == SHIFT_QUEST_ID then
+        TaxiTrip.ReleaseShiftTaxi(citizenid, 'shift_failed')
+        TaxiTrip.EndNpcShift(citizenid, 'shift_failed')
+    end
+end)
+
+-- AbandonQuest 不走 onQuestFailed（quest_manager 只删行 + 清缓存），班次车在这里收。
+-- 本 handler 先于 main.lua 的 abandon handler 注册；ReleaseShiftTaxi 对无车玩家是 no-op。
+AddEventHandler('quest:server:abandon', function(questId)
+    if questId ~= SHIFT_QUEST_ID then return end
+    local Player = getPlayer(source)
+    local citizenid = Player and Player.PlayerData and Player.PlayerData.citizenid
+    if type(citizenid) == 'string' and citizenid ~= '' then
+        TaxiTrip.ReleaseShiftTaxi(citizenid, 'shift_abandoned')
+        TaxiTrip.EndNpcShift(citizenid, 'shift_abandoned')
+    end
+end)
+
+-- qb-core 的 playerDropped 会先清 QBCore.Players[src]，等本资源收到 playerDropped
+-- 时已经拿不到 citizenid；用 qb-core 在删除前广播的 Player 对象做断线回收。
+AddEventHandler('QBCore:Server:PlayerDropped', function(Player)
+    local citizenid = Player and Player.PlayerData and Player.PlayerData.citizenid
+    if type(citizenid) == 'string' and citizenid ~= '' then
+        TaxiTrip.ReleaseShiftTaxi(citizenid, 'player_dropped')
+    end
 end)
 
 -- ==============================================================

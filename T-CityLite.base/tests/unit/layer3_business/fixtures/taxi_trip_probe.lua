@@ -148,7 +148,10 @@ state.players[1] = makePlayer(1, 'cid-p', { name = 'unemployed', onduty = true }
 state.players[2] = makePlayer(2, 'cid-d', { name = 'taxi', onduty = true }, 0)
 state.peds[1], state.peds[2] = 101, 102
 state.coords[101], state.coords[102] = vec3(0, 0, 30), vec3(300, 0, 30)
-state.vehicles[101], state.vehicles[102] = 0, 0
+-- #522：在班判据 = 活跃班次 + 已发车/在车里。司机必须先坐进班次车，
+-- 否则「只挂着一个 taxi 职业」不再算在班（这条旧探针原来靠职业过滤）。
+state.vehicles[101], state.vehicles[102] = 0, 500
+state.coords[500], state.speeds[500] = vec3(300, 0, 30), 10
 state.activeQuests['cid-d'] = {
     { quest_id = 'taxi_shift', current_step = 'step_serve_trips', started_at = T0 },
 }
