@@ -75,6 +75,21 @@ def test_prefixed_line_does_not_match_longer_name(tmp_path):
     assert console.confirm_effect("restart custom-quest", str(log), wait_seconds=0.2) is False
 
 
+def test_accepts_ansi_coloured_line(tmp_path):
+    # 真机原始字节：ANSI 转义夹在 `] ` 和正文之间（2026-12-05 cat -v 实测）
+    raw = "\x1b[38;5;125m[      rcon/resources] \x1b[0m\x1b[0mStarted resource custom-quest\n"
+    log = tmp_path / "console.log"
+    log.write_text(raw, encoding="utf-8")
+    assert console.confirm_effect("restart custom-quest", str(log), wait_seconds=1.0) is True
+
+
+def test_ansi_line_does_not_match_longer_name(tmp_path):
+    raw = "\x1b[38;5;125m[      rcon/resources] \x1b[0m\x1b[0mStarted resource custom-quest-old\n"
+    log = tmp_path / "console.log"
+    log.write_text(raw, encoding="utf-8")
+    assert console.confirm_effect("restart custom-quest", str(log), wait_seconds=0.2) is False
+
+
 def test_missing_log_file_is_not_success(tmp_path):
     assert console.confirm_effect("restart custom-quest", str(tmp_path / "nope.log"), wait_seconds=0.2) is False
 

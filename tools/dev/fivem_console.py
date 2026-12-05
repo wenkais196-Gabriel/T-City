@@ -135,16 +135,19 @@ def expected_markers(command: str) -> list[str]:
     return []
 
 
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
 def line_matches(line: str, marker: str) -> bool:
     """日志行是否**就是**这条效果行。
 
-    FiveM 会在前面加来源前缀，实测两种形态：
-        `Started resource custom-quest`
-        `[      rcon/resources] Started resource custom-quest`
-    所以允许「整行相等」或「以 `] <marker>` 结尾」；**不做子串匹配** ——
-    否则 `Started resource custom-quest-old` 会让 `custom-quest` 误判成功。
+    真实形态（`cat -v` 实测，2026-12-05）：
+        `\\x1b[38;5;125m[      rcon/resources] \\x1b[0m\\x1b[0mStarted resource custom-quest`
+    —— 既有来源前缀，又有 **ANSI 颜色转义**，而且转义就夹在 `] ` 和正文之间。
+    所以先剥 ANSI 再比：允许「整行相等」或「以 `] <marker>` 结尾」；
+    **不做子串匹配** —— 否则 `Started resource custom-quest-old` 会误判成功。
     """
-    text = line.strip()
+    text = ANSI_RE.sub("", line).strip()
     return text == marker or text.endswith("] " + marker)
 
 
