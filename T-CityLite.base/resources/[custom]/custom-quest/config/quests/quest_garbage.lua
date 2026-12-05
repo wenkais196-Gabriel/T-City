@@ -1,14 +1,16 @@
--- config/quests/quest_garbage.lua — 环卫（garbage）多站路线 v1（R1 · P2）
+-- config/quests/quest_garbage.lua — 环卫（garbage）多站路线 v1（R1 · P2 / S2 #477）
 --
 -- 形状：
 --   报到（interact，depot）→ N 个收运点（validator: validate_route_stop）→ 交回（interact，depot）
 -- 收运点用 `validator` 而不是 `interact`：走的是 R1·P1 的服务端校验器
--- （顺序 / 职业 / 在岗 / 距离 / 载具），客户端只上报"我到了"。
+-- （顺序 / 职业 / 在岗 / 距离 / 载具 / 载具容量 carry_cap），客户端只上报"我到了"。
 --
--- 数值（docs/plan/jobs-content/02-design.md §2.3）：
---   每站 $30 + 每袋 $25，乘以时效倍率与损伤倍率。
---   4 站 10 袋 = $370；6 站 21 袋 = $705；8 站 36 袋 = $1,140。
---   折算 1,388 / 1,763 / 2,138 每小时，落在低技能带（1.4k–2.8k）。
+-- 数值（docs/plan/jobs-content/02-design.md §2.3，#477 改为按件产出 + 废料变现）：
+--   每站由服务端按 50% metalscrap / 50% glass 权重 roll 出 1~2 件废料（不用 plastic），
+--   三档合计约 4-8 / 6-12 / 8-16 件，按 custom-market basePrice × 0.95 折算约 $57 / $85.5 / $114；
+--   现金底薪由原 $370/$705/$1,140 下调至 $200/$240/$520（同步对齐 quest_econ 实算路线时长），
+--   合计 $257.0 / $325.5 / $634.0，折算 1,523 / 1,613 / 1,689 $/h，落在低技能带（1,400–2,000 偏下）。
+--   载具容量上限 carry_cap 三档分别为 10 / 16 / 20 件，防止无限刷站装包。
 --
 -- ⚠️ 坐标是真机待复核项：本文件用的是洛圣都常驻垃圾点的大致位置，
 --    P2 验收要求「先在 dev 服跑一条真实任务」，跑之前不要对外声称可用。
@@ -31,8 +33,9 @@ local STOPS = {
 
 --- 组装一条路线的 steps：报到 → N 个收运点（validator）→ 交回
 ---@param stops number 收运点数量
+---@param carryCap number 本趟载具废料容量上限（件）
 ---@return table steps
-local function buildSteps(stops)
+local function buildSteps(stops, carryCap)
     local steps = {
         {
             id = 'step_report_in',
@@ -59,7 +62,7 @@ local function buildSteps(stops)
                 radius = 12.0,
                 validator_id = 'validate_route_stop',
                 -- 校验器只收到 validator_data + 白名单 meta（coords 不在白名单里），
-                -- 所以服务端要用的坐标必须在 validator_data 里也放一份。
+                -- 所以服务端要用的坐标与容量/产出参数必须放进 validator_data。
                 validator_data = {
                     index = index,
                     index_total = stops,
@@ -67,6 +70,16 @@ local function buildSteps(stops)
                     require_duty = true,
                     coords = point,
                     radius = 12.0,
+                    carry_cap = carryCap,
+                    -- 每站服务端随机 1~2 件；50% metalscrap / 50% glass（不产出 plastic）
+                    stop_loot = {
+                        min_count = 1,
+                        max_count = 2,
+                        weights = {
+                            { name = 'metalscrap', weight = 50 },
+                            { name = 'glass', weight = 50 },
+                        },
+                    },
                 },
             },
         }
@@ -96,10 +109,15 @@ return {
         required_tags = { role = 'civilian', job = 'garbage' },
         conditions = { cooldown_hours = 0, min_police = 0, daily_limit = 8, require_job = 'garbage' },
         rewards = {
-            money = { type = 'bank', min = 370, max = 370 },   -- 4×30 + 10×25
+            money = { type = 'bank', min = 200, max = 200 },   -- 底薪下调；差额由废料卖出补回
+            -- 每站随车发放（不写 count 字段，避免完工时 QuestRewards 二次发奖；min/max 供 quest_econ 折算）
+            items = {
+                { name = 'metalscrap', min = 2, max = 4 },
+                { name = 'glass', min = 2, max = 4 },
+            },
             rep = { garbage = 8 },                              -- 5 + 10/3
         },
-        steps = buildSteps(4),
+        steps = buildSteps(4, 10),
     },
     {
         id = 'garbage_v1_district',
@@ -110,10 +128,14 @@ return {
         required_tags = { role = 'civilian', job = 'garbage' },
         conditions = { cooldown_hours = 0, min_police = 0, daily_limit = 8, require_job = 'garbage' },
         rewards = {
-            money = { type = 'bank', min = 705, max = 705 },   -- 6×30 + 21×25
+            money = { type = 'bank', min = 240, max = 240 },   -- 底薪下调；差额由废料卖出补回
+            items = {
+                { name = 'metalscrap', min = 3, max = 6 },
+                { name = 'glass', min = 3, max = 6 },
+            },
             rep = { garbage = 12 },                             -- 5 + 21/3
         },
-        steps = buildSteps(6),
+        steps = buildSteps(6, 16),
     },
     {
         id = 'garbage_v1_full',
@@ -124,9 +146,13 @@ return {
         required_tags = { role = 'civilian', job = 'garbage' },
         conditions = { cooldown_hours = 0, min_police = 0, daily_limit = 8, require_job = 'garbage' },
         rewards = {
-            money = { type = 'bank', min = 1140, max = 1140 },  -- 8×30 + 36×25
+            money = { type = 'bank', min = 520, max = 520 },   -- 底薪下调；差额由废料卖出补回
+            items = {
+                { name = 'metalscrap', min = 4, max = 8 },
+                { name = 'glass', min = 4, max = 8 },
+            },
             rep = { garbage = 17 },                             -- 5 + 36/3
         },
-        steps = buildSteps(8),
+        steps = buildSteps(8, 20),
     },
 }

@@ -229,6 +229,28 @@ Config.Market.Commodities = {
         minPrice = 10,
         maxPrice = 90,
     },
+
+    -- ==========================================================
+    -- 废料回收 (环卫按件产出)
+    -- ==========================================================
+    metalscrap = {
+        basePrice = 12,
+        supplyVolume = 400,
+        demandVolume = 400,
+        category = 'scrap',
+        label = '废金属',
+        minPrice = 3,
+        maxPrice = 40,
+    },
+    glass = {
+        basePrice = 8,
+        supplyVolume = 500,
+        demandVolume = 500,
+        category = 'scrap',
+        label = '废玻璃',
+        minPrice = 2,
+        maxPrice = 30,
+    },
 }
 
 -- =============================================================

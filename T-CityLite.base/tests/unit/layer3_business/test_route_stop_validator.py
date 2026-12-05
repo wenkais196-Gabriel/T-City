@@ -107,3 +107,12 @@ def test_cold_start_adopts_the_current_step_index():
     assert data["COLD_START_THEN_MONOTONIC"] == "true", (
         "冷启动采纳站号之后不再单调，同一站可以重复提交"
     )
+
+
+def test_carry_cap_and_server_stop_loot():
+    """服务端按站发放 metalscrap/glass 并按本趟会话件数执行 carry_cap 上限（不读背包总量）。"""
+    data = _data()
+    assert data["CARRY_CAP_ALLOWS_UNDER_CAP"] == "true", "未满载时应允许装车并推进"
+    assert data["CARRY_CAP_BLOCKS_AT_CAP"] == "true", "已装件数 ≥ carry_cap 未拒收或提示语不对"
+    assert data["CARRY_CAP_BLOCK_NO_ADVANCE"] == "true", "满仓拒收后仍推进了站号"
+    assert data["STOP_LOOT_SERVER_ADD_ITEM"] == "true", "未调用 Player.Functions.AddItem 或会话件数未记录"
