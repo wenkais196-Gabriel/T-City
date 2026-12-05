@@ -155,6 +155,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `tests/unit/layer3_business/test_hotdog_vendor_keys.py`（Y vk 改错 / 报价重新抢焦点两条反向控制）。
 
 ### Added
+- **出租车 NPC 乘客：单人可玩的系统付钱订单（#518）**：custom-quest 的 server/taxi_trip.lua 在 S4 玩家载客之上加
+  NPC 模式 —— 报告上班后默认自动派单（上车点距司机 100–300 m、目的地距上车点 1.5–6 km、同时最多 1 单、一单结束后
+  3 s 派下一单）。服务端只认自己的判定：司机车辆距上车点 ≤ 8 m 且速度 < 2 m/s 才开始计费，距目的地 ≤ 15 m 且
+  速度 < 2 m/s 才完成；3 分钟未到接客点则取消（不扣钱、taxi rep −5）。NPC 单结算 6 行（起步 $20 含首 500 m /
+  里程 $3.0/km / 等待 $0.3/s / 小费 $70–110 按里程比例 / 平台抽成 15% / 税 0），小费 100% 归司机、平台只抽车费；
+  司机拿净额、市政拿抽成，账单走 QuestSettle，班次进度复用 taxi_trip_completed。真人叫车优先：NPC 单还在
+  接客阶段时可以被真人乘客抢单（NPC 让出），司机正在跑 NPC 行程时不接真人派单；玩家载客的 S4 路径不变。
+  客户端在 client/quest_taxi_client.lua 里生成 2 个路边 NPC、走向车门、上后座、到达后下车走向来路 25–40 m 再删除，
+  订单取消/班次结束一次清空；推进用 SetTimeout 链，空闲不排下一拍。不新增 net event、不新增表/DB 列、DB 调用点
+  不变（467）。新增 tests/unit/layer3_business/test_taxi_npc.py 与探针（用共享 probe_lib；接客 7 m 通过 / 9 m 拒绝 /
+  3 m/s 拒绝、6 行账单自洽、quest_econ 口径 $/h 1,200–1,600、单订单、超时不扣钱；把 8 m 改成 80 m 或删掉小费行
+  的反向控制必须变红）。中文文案变了，已重跑 tools/dev/build_quest_font.py 更新字体子集与指纹。
 - **出租车玩家乘客 + 里程计价（S4 / #480）**：custom-quest 的 server/taxi_trip.lua 把 taxi_fare 旧壳换成真正的玩家载客 ——
   乘客在手机任务页叫车，在班且有 taxi 职业的司机收到**单播**派单；状态机 requested → accepted → arrived → on_trip →
   completed / cancelled，非法迁移返回 (false, code)。里程由服务端在 on_trip 每 5 s 采样司机车辆坐标：相邻 >50 m 视为瞬移、
