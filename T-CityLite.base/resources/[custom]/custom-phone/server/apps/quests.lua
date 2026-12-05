@@ -18,6 +18,24 @@ local function validQuestId(value)
     return value
 end
 
+--- 行程 id 由服务端生成（taxi:<epoch>:<seq>），只回传、不参与 SQL/文件路径。
+local function validTripId(value)
+    if type(value) ~= 'string' then return nil end
+    if #value == 0 or #value > MAX_ID_LEN then return nil end
+    if not value:match('^[%w:_%-]+$') then return nil end
+    return value
+end
+
+--- 出租车动作的返回值统一成手机 action 的形状；服务端仍然完整校验一遍。
+local function taxiAction(ok, detail, extra)
+    if ok == true then
+        local result = { ok = true }
+        if type(extra) == 'string' and extra ~= '' then result.trip_id = extra end
+        return result
+    end
+    return { ok = false, error = 'rejected', detail = tostring(detail or extra or 'rejected') }
+end
+
 --- 调用另一个资源的导出，失败时返回 nil（不让一次异常打掉整个手机请求）。
 --- 第三个返回值是可选的机器可读原因（AbandonQuest 用它区分 not_active / not_found）。
 local function questExport(method, ...)
@@ -55,6 +73,14 @@ PhoneApps.Register({
                 return { rows = {}, count = 0, error = err or 'not_found' }
             end
             return { rows = { detail }, count = 1 }
+        end,
+        -- 出租车：司机在班状态 + 当前行程 / 最近一条派单（只含显示所需字段，无 citizenid）。
+        taxi = function(source)
+            local status = questExport('TaxiStatus', source)
+            if type(status) ~= 'table' then
+                return { driver = { on_shift = false }, passenger = {}, error = 'taxi_unavailable' }
+            end
+            return status
         end,
         -- 已结算账单：custom-quest 内存账本的只读快照（本次服务器运行期间可回看）。
         -- questId 可选；不传就是该角色全部任务的账。金额文本（amount_text / net_text）
@@ -99,6 +125,24 @@ PhoneApps.Register({
                 return { ok = false, error = 'quest_unavailable', detail = tostring(message or '') }
             end
             return { ok = false, error = 'rejected', detail = tostring(message or '') }
+        end,
+
+        -- 出租车三动作：与 net event 共用 custom-quest 的同一套服务端函数。
+        taxi_request = function(source)
+            local ok, result = questExport('TaxiRequest', source)
+            return taxiAction(ok, result, result)
+        end,
+        taxi_accept = function(source, params)
+            local tripId = validTripId(params and params.trip_id)
+            if not tripId then return { ok = false, error = 'bad_id' } end
+            local ok, result = questExport('TaxiAccept', source, tripId)
+            return taxiAction(ok, result, tripId)
+        end,
+        taxi_cancel = function(source, params)
+            local tripId = validTripId(params and params.trip_id)
+            if not tripId then return { ok = false, error = 'bad_id' } end
+            local ok, result = questExport('TaxiCancel', source, tripId)
+            return taxiAction(ok, result, tripId)
         end,
     },
 })

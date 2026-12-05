@@ -126,6 +126,7 @@ client_scripts {
     'client/quest_entity_placement.lua',     -- v0.10: placement 节点客户端
     'client/quest_hotdog_client.lua',        -- S2: 热狗推车生成/推车/摆放预览（服务端 quest_booth.lua 裁决）
     'client/quest_hotdog_vendor_client.lua', -- S4: 顾客报价 / 玩家购买 / 摊位状态条（原生 DrawText）
+    'client/quest_taxi_client.lua',          -- S4 #480：出租车行程 HUD（CEF，中文走 NUI）
     'client/quest_cargo_damage.lua',
 }
 

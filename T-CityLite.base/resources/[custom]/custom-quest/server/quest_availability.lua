@@ -41,6 +41,7 @@ local ROLE_LABELS = {
     police = '警察',
     ems = '急救',
     justice = '司法',
+    taxi = '出租车司机',
 }
 local TIER_LABELS = { entry = '入门', mid = '中层', leader = '领袖' }
 local REP_RANK_LABELS = {
