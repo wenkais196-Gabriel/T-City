@@ -1569,12 +1569,14 @@ RegisterNetEvent('phone:server:appActionRequest', function(requestId, data)
             { success = false, error = 'rate_limited' })
         return
     end
-    local ok, result = PhoneApps.Action(src, tostring(data.app_id or ''), tostring(data.action or ''), data.params)
+    local ok, result, detail = PhoneApps.Action(src, tostring(data.app_id or ''), tostring(data.action or ''), data.params)
     diagDone(src, requestId, ok and 'ok' or 'app_error')
     if ok then
         replyAppRequest('phone:client:appActionResponse', src, requestId, { success = true, data = result })
     else
-        replyAppRequest('phone:client:appActionResponse', src, requestId, { success = false, error = tostring(result) })
+        -- detail 是给玩家看的原因（例如「任务已结束」）：只回 error code 会让 UI 一片空白。
+        replyAppRequest('phone:client:appActionResponse', src, requestId,
+            { success = false, error = tostring(result), detail = detail })
     end
 end)
 -- [phone-app-protocol] end
@@ -1600,9 +1602,9 @@ QBCore.Functions.CreateCallback('phone:server:appAction', function(source, cb, a
     if not PhoneRateLimit.Allow(appRateKey(source, 'action'), APP_ACTION_RATE, APP_ACTION_BURST) then
         return cb({ success = false, error = 'rate_limited' })
     end
-    local ok, result = PhoneApps.Action(source, tostring(appId or ''), tostring(actionName or ''), params)
+    local ok, result, detail = PhoneApps.Action(source, tostring(appId or ''), tostring(actionName or ''), params)
     if ok then cb({ success = true, data = result })
-    else cb({ success = false, error = tostring(result) }) end
+    else cb({ success = false, error = tostring(result), detail = detail }) end
 end)
 
 

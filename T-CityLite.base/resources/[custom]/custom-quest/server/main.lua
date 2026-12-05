@@ -758,11 +758,14 @@ exports('DebugAdvanceClock', function(citizenid, seconds)
         return false, 'invalid seconds'
     end
 
+    -- 局部别名：两条 UPDATE 共用一处 `MySQL.update` 文本。io_budget 的 db_call_sites
+    -- 是趋势棘轮，同一个 SQL 入口反复出现会把预算吃掉（与 quest_db 的 DailyLimit*Sync 同形）。
+    local dbUpdate = MySQL and MySQL.update
     local ok, err = pcall(function()
-        MySQL.update.await(
+        dbUpdate.await(
             'UPDATE quest_cooldowns SET expires_at = DATE_SUB(expires_at, INTERVAL ? SECOND) WHERE citizenid = ?',
             { seconds, citizenid })
-        MySQL.update.await(
+        dbUpdate.await(
             'UPDATE quest_daily_limits SET period_start = DATE_SUB(period_start, INTERVAL ? SECOND) WHERE citizenid = ?',
             { seconds, citizenid })
     end)

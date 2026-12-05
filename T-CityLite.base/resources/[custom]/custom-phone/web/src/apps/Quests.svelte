@@ -293,8 +293,17 @@
     busyId = id;
     feedback = '';
     const res = await appAction('quests', 'abandon', { quest_id: id });
-    feedback = res && res.success ? '已放弃' : `取消失败：${(res && (res.detail || res.error)) || 'unknown'}`;
-    if (res && res.success) await refresh();
+    if (res && res.success) {
+      feedback = '已放弃';
+      await refresh();
+    } else if (res && (res.error === 'not_active' || res.error === 'not_found')) {
+      // 服务端按 player_quests 行判定：行已经结束（完成/失败/放弃）或根本不存在。
+      // 这不是"操作失败"，把话说清楚，并刷新一次让列表回到 DB 真相。
+      feedback = res.error === 'not_found' ? '任务不存在' : '任务已结束';
+      await refresh();
+    } else {
+      feedback = `取消失败：${(res && (res.detail || res.error)) || 'unknown'}`;
+    }
     busyId = null;
   }
 

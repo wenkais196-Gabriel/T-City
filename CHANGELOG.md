@@ -234,6 +234,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   「生产改回常量 540」/「删掉 Boss 校验」都会让对应用例变红。
 
 ### Fixed
+- **任务完成后手机仍显示进行中 / 放弃报 "Quest is not active"（#491）**：
+  真机 `player_quests` 行是 `status=completed`，但 `QuestManager.GetActiveQuests` /
+  `IsQuestActive` 把 `MySQL.Async.fetchAll` 的回调当同步 fallback 用 —— 回调永远晚于
+  函数返回，活跃列表实际只来自进程内存：旧缓存不会被 DB 纠正，缓存冷时进行中的任务
+  又读不到（放弃被判 not active）。修法：`quest_db.lua` 新增 `MySQL.query.await` 同步读
+  （`GetActiveQuestsSync` / `GetLatestQuestStatusSync`），`GetActiveQuests` 只认
+  `status='in_progress'` 且读后回写缓存；完成回调在副作用之前先清缓存/事件索引，
+  `affected=0` 也清。`AbandonQuest` 四态返回 `(false, 可读原因, code)`，不再把异常抛给
+  手机；手机 app 把 `not_active` / `not_found` 结构化带回 UI，`Quests.svelte` 显示
+  「任务已结束」并刷新。反向用例把 status 写入关掉后完成列表必须仍列出该任务。
+  `QuestAvailability.List` 改为开头一次取活跃 id 集合，不再对目录每条任务各发一条同步
+  SQL（N+1：12 条目录桩计数由 12 次降到 1 次）；把逐条回退路径重新打开必须让用例变红。
 - **物流 9 条欧卡模板收益压回目标带（#474）**：`quest_logistics.lua` 的 9 条 `euro_*`
   实测 6,524–212,219 $/h，按 02-design §2.2 分档重定 `rewards.money` ——
   steel / multi_stop_courier 走低技能（1,400–2,800），其余 7 条走中技能（3,000–4,500）；

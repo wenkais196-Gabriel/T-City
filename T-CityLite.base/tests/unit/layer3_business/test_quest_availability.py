@@ -107,6 +107,41 @@ def test_blocked_quests_explain_what_is_missing():
     assert "职业档案：熟练" in got["rep_rank_ok"]["msg"]
 
 
+def test_list_reads_active_set_once_and_detects_per_item_queries(tmp_path):
+    """一次 List 只允许 1 次 DB 读（N+1 回归）。
+
+    Evaluate 第 6 段要问"这条任务是否在进行中"；IsQuestActive 现在走
+    `GetActiveQuests → MySQL.query.await`，逐条 Evaluate 就是目录条数条同步 SQL
+    （真机一次开手机几十上百条）。List 必须先取一次活跃 id 集合再进循环。
+
+    反向控制：把 `activeIds` 分支关掉（等价于改回逐条 IsQuestActive），
+    List 的 DB 读次数必须 > 1，否则这条断言没有保护任何东西。
+    """
+    got = run()
+    assert got["list_db_reads"]["ok"], (
+        "一次 List 的 DB 读次数必须为 1（逐条 Evaluate 会变成 N+1），"
+        f"实际 {got['list_db_reads']['msg']} 次"
+    )
+    assert got["list_active_from_set"]["ok"], (
+        "活跃集合没有生效：in_progress 的任务仍被当成可接"
+    )
+
+    source = MODULE.read_text(encoding="utf-8")
+    anchor = "if type(activeIds) == 'table' then"
+    assert anchor in source, "反向控制的注入锚点失效（Evaluate 第 6 段被改动）"
+    broken = source.replace(anchor, "if false then", 1)
+    assert broken != source
+    mutated = tmp_path / "quest_availability_per_item.lua"
+    mutated.write_text(broken, encoding="utf-8")
+
+    bad = run(mutated)
+    assert not bad["list_db_reads"]["ok"], (
+        "把 activeIds 分支关掉（改回逐条 IsQuestActive）后 DB 读仍只有 "
+        f"{bad['list_db_reads']['msg']} 次 —— 反向控制失效"
+    )
+    assert int(bad["list_db_reads"]["msg"]) > 1
+
+
 def test_removing_rep_rank_from_order_fails_availability_gate(tmp_path):
     """反向控制：把 order 里的 rep_rank 删掉，门槛会静默放行，必须让测试红。"""
     source = MODULE.read_text(encoding="utf-8")

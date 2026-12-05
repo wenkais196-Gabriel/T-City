@@ -890,14 +890,8 @@ function QuestManager.TriggerQuest(source, questId)
         end
     end
 
-    -- 5. 活跃任务数 + 重复检查（缓存优先，异步 DB fallback）
-    local activeQuests = QuestCache.GetActiveQuests(citizenid, function(cid)
-        local result = {}
-        QuestDB.GetActiveQuests(cid, function(quests)
-            result = quests or {}
-        end)
-        return result
-    end)
+    -- 5. 活跃任务数 + 重复检查（DB 行是唯一真相；DB 不可用时回退内存缓存）
+    local activeQuests = QuestManager.GetActiveQuests(source) or {}
 
     if activeQuests then
         -- 最大活跃数检查
@@ -1108,8 +1102,13 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
             if QuestManager._completing[lockKey] == lockToken then
                 QuestManager._completing[lockKey] = nil
             end
-            -- 任务已终结（无论本次是否迁移成功），内存当前步骤一并清理
+            -- 任务已终结（无论本次是否迁移成功）：先把内存里的"进行中"清掉，再跑副作用。
+            -- DB 行已是唯一真相 —— 结算/奖励/播报任何一步抛错都不能让 Quests 页继续
+            -- 声称任务在跑（真机 #491：行是 completed，缓存却还留着 in_progress）。
             QuestManager._currentSteps[lockKey] = nil
+            QuestManager._resolvedTemplates[lockKey] = nil
+            QuestCache.UnindexEvent(citizenid, questId)
+            QuestCache.InvalidateActive(citizenid)
 
             if not affected or affected <= 0 then
                 print(('[quest-manager] ⚠️ CompleteQuest affected=0, side effects skipped: %s / %s'):format(
@@ -1172,9 +1171,6 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
                     (template.conditions.limit_type) or 'daily')
             end
 
-            -- v0.7.0: 清理事件反向索引
-            QuestCache.UnindexEvent(citizenid, questId)
-
             -- v1.0.0: 释放排他锁 + 清理节点
             -- 注意: 此处必须用独立变量，避免遮蔽上面地址池解析后的 template
             local registryTemplate = QuestRegistry.GetTemplate(questId)
@@ -1185,10 +1181,6 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
                 -- 清理客户端节点
                 if src then QuestNodes.CancelAllNodes(src, questId) end
             end
-
-            -- 缓存失效
-            QuestCache.InvalidateActive(citizenid)
-            QuestManager._resolvedTemplates[lockKey] = nil
 
             -- v0.7.0: 广播任务完成事件
             TriggerEvent('quest:server:onQuestCompleted', citizenid, questId)
@@ -1447,29 +1439,69 @@ function QuestManager.FailQuest(source, questId, reason)
     return true, ('Quest failed: %s'):format(reason)
 end
 
+--- AbandonQuest 在「不在活跃列表」时的原因判定。
+--- 读 player_quests 行区分「已经结束」和「根本没有这单」；DB 不可用时不谎报 not found。
+---@param citizenid string
+---@param questId string
+---@return string message
+---@return string code
+local function abandonedQuestReason(citizenid, questId)
+    local latest, dbOk = nil, false
+    if type(QuestDB) == 'table' and type(QuestDB.GetLatestQuestStatusSync) == 'function' then
+        latest, dbOk = QuestDB.GetLatestQuestStatusSync(citizenid, questId)
+    end
+    if not dbOk then
+        return 'Quest service unavailable', 'unavailable'
+    end
+    if latest == 'completed' then
+        return 'Quest already completed', 'not_active'
+    elseif latest == 'abandoned' then
+        return 'Quest already abandoned', 'not_active'
+    elseif latest == 'failed' then
+        return 'Quest already failed', 'not_active'
+    elseif not latest then
+        return 'Quest not found', 'not_found'
+    end
+    return 'Quest is not active', 'not_active'
+end
+
 --- 放弃任务
 ---@param source number
 ---@param questId string
 ---@return boolean success
----@return string message
+---@return string message 可读原因（手机侧原样展示；非 active 时不抛异常）
+---@return string|nil code 机器可读原因：not_active / not_found / unavailable / bad_id
 -- 说明：这里**只能有一份** AbandonQuest。历史上有两份同名定义，后一份静默覆盖前一份，
 -- 前一份里的入参校验（questId 类型 / 是否真的在进行中）就此失效 —— 传 nil 也会走到 QuestDB。
 -- 已合并为一份：保留校验 + 保留日志。
+--
+-- 四态（active / completed / abandoned / 不存在）都必须返回 (false, 可读原因)，
+-- 不能把 Lua 异常抛给调用方：手机 appQuery/appAction 只能把异常折成一句 "rejected"，
+-- 玩家看到的是空白错误。判定与 GetActiveQuests 读同一份真相：player_quests 行。
 function QuestManager.AbandonQuest(source, questId)
     local citizenid = getCidFromSource(source)
     if not citizenid then
-        return false, 'Player not found'
+        return false, 'Player not found', 'bad_id'
     end
     if type(questId) ~= 'string' or questId == '' then
-        return false, 'Invalid quest'
+        return false, 'Invalid quest', 'bad_id'
     end
     if not QuestManager.IsQuestActive(source, questId) then
-        return false, 'Quest is not active'
+        local message, code = abandonedQuestReason(citizenid, questId)
+        return false, message, code
     end
 
     takeRunElapsed(citizenid, questId)  -- 清掉单趟计时（放弃也要清，否则内存留垃圾）
-    QuestDB.AbandonQuest(citizenid, questId)
-    QuestDB.LogEvent(citizenid, questId, 'abandon', nil, {})
+    -- 写状态必须失败可见：手机 action 是同步调用，DB（oxmysql）不可用时若让异常穿透，
+    -- 玩家只会看到 "An error occurred while calling export"。宁可回一句可读的原因。
+    local writeOk, writeErr = pcall(function()
+        return QuestDB.AbandonQuest(citizenid, questId)
+    end)
+    if not writeOk then
+        print(('[quest-manager] ⚠️ AbandonQuest DB write failed: %s'):format(tostring(writeErr)))
+        return false, 'Quest service unavailable', 'unavailable'
+    end
+    pcall(function() QuestDB.LogEvent(citizenid, questId, 'abandon', nil, {}) end)
 
     -- v1.0.0: 释放排他锁 + 清理节点
     local template = QuestRegistry.GetTemplate(questId)
@@ -1511,31 +1543,41 @@ end
 -- ==============================================================
 
 --- 获取玩家活跃任务列表
+--- 单一真相源是 player_quests 行（status='in_progress'）；DB 不可用时才回退内存缓存。
+--- 为什么不能反过来：MySQL.Async.* 的回调要等查询函数返回后才执行，把它当同步
+--- fallback 用永远是空表 —— 活跃列表只剩缓存，重启后读不到进行中的任务，
+--- 旧缓存也不会被 DB 纠正（#491 任务已完成却仍显示进行中）。
 ---@param source number
 ---@return table[] quests
 function QuestManager.GetActiveQuests(source)
     local citizenid = getCidFromSource(source)
     if not citizenid then return {} end
 
-    local quests = QuestCache.GetActiveQuests(citizenid, function(cid)
-        local result = {}
-        QuestDB.GetActiveQuests(cid, function(rows)
-            for _, row in ipairs(rows or {}) do
-                local tmpl = QuestRegistry.GetTemplate(row.quest_id)
-                table.insert(result, {
-                    quest_id = row.quest_id,
-                    title = tmpl and tmpl.title or row.quest_id,
-                    status = row.status,
-                    current_step = row.current_step,
-                    progress_data = row.progress_data,
-                    started_at = row.started_at,
-                })
-            end
-        end)
-        return result
-    end)
+    local rows = type(QuestDB) == 'table' and type(QuestDB.GetActiveQuestsSync) == 'function'
+        and QuestDB.GetActiveQuestsSync(citizenid) or nil
+    if rows then
+        local quests = {}
+        for _, row in ipairs(rows) do
+            local tmpl = QuestRegistry.GetTemplate(row.quest_id)
+            quests[#quests + 1] = {
+                quest_id = row.quest_id,
+                title = tmpl and tmpl.title or row.quest_id,
+                status = row.status,
+                current_step = row.current_step,
+                progress_data = row.progress_data,
+                started_at = row.started_at,
+            }
+        end
+        -- 缓存跟着真相走：节点校验、死亡失败扫描等缓存读者看到的是同一份列表。
+        if type(QuestCache) == 'table' and type(QuestCache.SetActiveQuests) == 'function' then
+            QuestCache.SetActiveQuests(citizenid, quests)
+        end
+        return quests
+    end
 
-    return quests or {}
+    local cached = type(QuestCache) == 'table' and type(QuestCache.GetActiveQuests) == 'function'
+        and QuestCache.GetActiveQuests(citizenid) or nil
+    return cached or {}
 end
 
 --- 获取指定任务进度
@@ -1592,19 +1634,10 @@ function QuestManager.IsQuestActive(source, questId)
     local citizenid = getCidFromSource(source)
     if not citizenid then return false end
 
-    local quests = QuestCache.GetActiveQuests(citizenid, function(cid)
-        local result = {}
-        QuestDB.GetActiveQuests(cid, function(rows)
-            result = rows or {}
-        end)
-        return result
-    end)
-
-    if quests then
-        for _, q in ipairs(quests) do
-            if q.quest_id == questId then
-                return true
-            end
+    -- 与 GetActiveQuests 共用同一条 DB 真相读路径，避免"列表说没有、放弃说在跑"。
+    for _, q in ipairs(QuestManager.GetActiveQuests(source)) do
+        if q.quest_id == questId then
+            return true
         end
     end
     return false
@@ -1618,19 +1651,9 @@ function QuestManager.GetQuestStep(source, questId)
     local citizenid = getCidFromSource(source)
     if not citizenid then return nil end
 
-    local quests = QuestCache.GetActiveQuests(citizenid, function(cid)
-        local result = {}
-        QuestDB.GetActiveQuests(cid, function(rows)
-            result = rows or {}
-        end)
-        return result
-    end)
-
-    if quests then
-        for _, q in ipairs(quests) do
-            if q.quest_id == questId then
-                return q.current_step
-            end
+    for _, q in ipairs(QuestManager.GetActiveQuests(source)) do
+        if q.quest_id == questId then
+            return q.current_step
         end
     end
     return nil

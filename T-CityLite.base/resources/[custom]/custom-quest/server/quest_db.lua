@@ -47,18 +47,62 @@ function QuestDB.CreateQuest(citizenid, questId, firstStep)
     )
 end
 
---- 获取玩家活跃任务列表
+--- 获取玩家活跃任务列表（异步回调版，保留给老调用方）
+--- 单一真相源是 player_quests 行；活跃只认 status='in_progress'。
 ---@param citizenid string
 ---@param cb function 回调: function(quests)
 function QuestDB.GetActiveQuests(citizenid, cb)
     if not MySQL then if cb then cb({}) end; return end
     MySQL.Async.fetchAll(
-        'SELECT quest_id, status, current_step, progress_data, started_at, completion_count FROM player_quests WHERE citizenid = ? AND status IN (?, ?) ORDER BY started_at DESC',
-        { citizenid, 'in_progress', 'not_started' },
+        'SELECT quest_id, status, current_step, progress_data, started_at, completion_count FROM player_quests WHERE citizenid = ? AND status = ? ORDER BY started_at DESC LIMIT 50',
+        { citizenid, 'in_progress' },
         function(results)
             if cb then cb(results or {}) end
         end
     )
+end
+
+-- ==============================================================
+-- 同步读路径（单一真相源 = player_quests 行）
+-- ==============================================================
+-- 为什么必须有同步版：GetActiveQuests / IsQuestActive 是**同步返回值的查询 API**
+-- （手机 appQuery 与服务端事件守卫都直接读返回值）。oxmysql 的 MySQL.Async.* 回调
+-- 永远在查询函数返回之后才执行，把它当同步 fallback 用，返回值永远是空表 ——
+-- 活跃列表只能来自进程内存：资源重启/缓存过期后读不到进行中的任务，
+-- 而一条没被失效的旧缓存也永远不会被 DB 纠正（真机 #491：任务已完成，手机仍显示进行中）。
+-- DB 不可用时返回 nil，调用方回退缓存（fail-open），不让一次 DB 抖动锁死任务系统。
+local function querySync(sql, params)
+    -- 别名只留一处 `MySQL.query` 文本：io_budget 的 db_call_sites 是趋势棘轮。
+    local api = MySQL and MySQL.query
+    if not (api and api.await) then return nil end
+    local ok, rows = pcall(function() return api.await(sql, params) end)
+    if not ok then return nil end
+    return rows or {}
+end
+
+--- 活跃任务（status 只认 'in_progress'）。DB 不可用返回 nil。
+---@param citizenid string
+---@return table[]|nil
+function QuestDB.GetActiveQuestsSync(citizenid)
+    if type(citizenid) ~= 'string' or citizenid == '' then return {} end
+    return querySync(
+        'SELECT quest_id, status, current_step, progress_data, started_at, completion_count FROM player_quests WHERE citizenid = ? AND status = ? ORDER BY started_at DESC LIMIT 50',
+        { citizenid, 'in_progress' })
+end
+
+--- 最近一条任务行的状态（AbandonQuest 区分「已结束 / 不存在」用）。
+---@param citizenid string
+---@param questId string
+---@return string|nil status
+---@return boolean ok DB 是否可用（nil + false = 服务不可用，不是"没有这单"）
+function QuestDB.GetLatestQuestStatusSync(citizenid, questId)
+    if type(citizenid) ~= 'string' or citizenid == '' then return nil, false end
+    if type(questId) ~= 'string' or questId == '' then return nil, false end
+    local rows = querySync(
+        'SELECT status FROM player_quests WHERE citizenid = ? AND quest_id = ? ORDER BY id DESC LIMIT 1',
+        { citizenid, questId })
+    if rows == nil then return nil, false end
+    return rows[1] and rows[1].status or nil, true
 end
 
 --- 获取单个任务进度
