@@ -71,6 +71,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   客户端用 `vendorState.expiresAtMs` 算剩余，≤120 s 时 HUD 计时变红、每会话只提醒一次。
   新增 `tests/unit/layer3_business/test_rental_timeout.py`（8 条不变量 + 删 timeout 分支 /
   删 startedAt 校验两条反向控制）。
+- **热狗状态板压住左下系统通知区（#508）**：`html/vendor.html` 的 `#status`
+  从 `left:26px;bottom:210px` 移到 `left:26px;top:26px`（距上/左 26 px，
+  1280×720 下右边缘 366 px，不碰居中的顶部通知条，也不压小地图/血条），
+  并用 `max-width/max-height: calc(100vw|100vh - 52px)` 保证窄屏不出屏。
+  新增静态断言 `test_hotdog_status_position.py`（把 `top` 改回 `bottom`
+  或把左边距压到 8 px 都必须红）。custom-quest 是静态 NUI，`restart
+  custom-quest` 即生效，无构建步骤。
 - **热狗顾客成交后不走，摊前越挤越多（#507）**：
   `quest_hotdog_vendor_client.lua` 新增顾客离场状态机（`[quest-hotdog-departure]`
   纯表 + 纯函数）：成交播 ≤1.5 s 动作、拒绝播 ≤1 s 动作，随后沿来路走 25–40 m；
