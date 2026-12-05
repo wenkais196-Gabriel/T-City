@@ -11,7 +11,7 @@
 --   派新单（仍在途的行程可以跑完）。收入来自每趟行程结算；任务奖励只有象征性的 $1，
 --   避免完成/放弃时多出一笔与载客无关的钱。
 --
--- 司机资格：职业 taxi（市政厅申请）+ 在勤。required_tags 与 conditions.require_job 双写：
+-- 司机资格：班次制打工（2026-12-05 定）——任何 civilian 都能接，与热狗摊一致。
 -- 前者给手机列表显示「职业：taxi」，后者在 TriggerQuest 里直接查 PlayerData.job。
 
 local TAXI_DEPOT = { x = 200.0, y = -1000.0, z = 29.0 }   -- 出租车行 / 报到点（旧 taxi_fare 接客点）
@@ -23,12 +23,13 @@ return {
         description = '到出租车行报到后，打开手机「任务」接乘客叫车；把乘客送到目的地，按里程结算车费。完成 3 趟后回出租车行收班。',
         category = 'civilian',
         level = 1,
-        required_tags = { job = 'taxi' },
+        -- 班次制打工：与热狗摊一致，任何 civilian 都能接（职业锁只在"正式职业"上用）。
+        -- 想改成只允许 taxi 职业，把这一行换回 { job = 'taxi' } 并在 conditions 里加 require_job。
+        required_tags = { role = 'civilian' },
         conditions = {
             cooldown_hours = 0,
             min_police = 0,
             daily_limit = 12,
-            require_job = 'taxi',
             max_minutes = 20,
         },
         rewards = {
