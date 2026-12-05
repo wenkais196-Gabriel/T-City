@@ -68,7 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PlayerData.citizenid`，只做 `pcall` + nil 判定，解析不到仍回
   `{ rows = {}, count = 0, error = 'bad_id' }`；字符串口径与守卫位置不变，坏 id 不碰内存账本。
   新增 `T-CityLite.base/tests/unit/layer3_business/test_quest_receipts_export.py`
-  （真跑 `server/main.lua`，覆盖 number / string / 8 种非法输入 / opts 透传；短路 number
+  （真跑 custom-quest 的 server/main.lua，覆盖 number / string / 8 种非法输入 / opts 透传；短路 number
   分支的反向控制必须变红）。`T-CityLite.base/resources/[custom]/custom-phone/web/src/apps/Quests.svelte`
   的「已结算」空态补一句「账单仅保留本次服务器运行期间的最近 5 单」，同步重建
   `T-CityLite.base/resources/[custom]/custom-phone/html/`；中文注释新增字形，重建
