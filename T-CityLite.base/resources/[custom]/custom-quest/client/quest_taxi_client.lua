@@ -11,7 +11,7 @@
 --   * 不新增 net event，全部复用 taxi:client:state；订单取消/班次结束一次清掉所有 NPC
 --     （对齐热狗摊 #507 的 clear_all）。
 --
--- 主循环：SetTimeout 链增量推进，空闲时完全不排下一拍；不新开 while true / Wait(0)。
+-- 主循环：SetTimeout 链增量推进，空闲时完全不排下一拍；不新开无限循环、也不空转等待。
 
 local function push(payload)
     SendNUIMessage(payload)
