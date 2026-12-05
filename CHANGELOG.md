@@ -71,7 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   客户端用 `vendorState.expiresAtMs` 算剩余，≤120 s 时 HUD 计时变红、每会话只提醒一次。
   新增 `tests/unit/layer3_business/test_rental_timeout.py`（8 条不变量 + 删 timeout 分支 /
   删 startedAt 校验两条反向控制）。
-- **热狗状态板压住左下系统通知区（#508）**：`html/vendor.html` 的 `#status`
+- **热狗状态板压住左下系统通知区（#508）**：custom-quest 的 html/vendor.html 里 `#status`
   从 `left:26px;bottom:210px` 移到 `left:26px;top:26px`（距上/左 26 px，
   1280×720 下右边缘 366 px，不碰居中的顶部通知条，也不压小地图/血条），
   并用 `max-width/max-height: calc(100vw|100vh - 52px)` 保证窄屏不出屏。
