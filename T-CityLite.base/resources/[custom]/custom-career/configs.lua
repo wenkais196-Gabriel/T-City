@@ -140,6 +140,54 @@ QBConfig.Career.Tiers = {
 }
 
 -- =============================================================
+-- 🏅 职业档案档位 (只读派生 + rep 门槛归一化系数)
+-- =============================================================
+QBConfig.Career.ProfessionalRanks = {
+    ranks = { 'apprentice', 'journeyman', 'expert', 'master' },
+    thresholds = {
+        apprentice = 0,
+        journeyman = 250,
+        expert = 1000,
+        master = 2500,
+    },
+    -- 差异抹平：按现有单趟/单章 rep 产出量级归一化（默认 1.0）
+    --   garbage: 8-17/趟 (quest_garbage.lua) -> 2.0
+    --   taxi/bus/tow/reporter: 25-40/趟 (quest_public_services.lua) -> 1.0
+    --   miner/trucker: 50-250/趟 -> 0.8 / 0.6
+    --   police/cartel 剧情线: 20-200/章 -> 1.5
+    rep_gain = {
+        garbage = 2.0,
+        hotdog = 1.5,
+        taxi = 1.0,
+        bus = 1.0,
+        tow = 1.0,
+        reporter = 1.0,
+        miner = 0.8,
+        trucker = 0.6,
+        mechanic = 1.0,
+        mechanic2 = 1.0,
+        mechanic3 = 1.0,
+        beeker = 1.0,
+        bennys = 1.0,
+        vineyard = 1.0,
+        cardealer = 1.0,
+        realestate = 1.0,
+        police = 1.5,
+        ambulance = 1.5,
+        mayor = 1.0,
+        judge = 1.0,
+        lawyer = 1.0,
+        cartel = 1.5,
+        ballas = 1.5,
+        vagos = 1.5,
+        lostmc = 1.5,
+        families = 1.5,
+        triads = 1.5,
+        unemployed = 1.0,
+    },
+}
+
+-- =============================================================
 -- 🔑 组织查找 API
 -- =============================================================
 

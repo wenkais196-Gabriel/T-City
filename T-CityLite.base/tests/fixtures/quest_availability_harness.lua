@@ -218,4 +218,30 @@ reset()
 local _, _, _, req15 = QuestAvailability.Evaluate(1, { id = 't7', conditions = { min_police = 0, cooldown_hours = 0 } })
 emit('zero_police_is_noise', #(req15 or {}) == 0, tostring(#(req15 or {})))
 
+-- 16. rep_rank / rep 门槛在 order 白名单里，未满足时必须拦住并给出可读文案
+reset(); __state.tags_match = false
+local tmplRepRank = { id = 't_rank', required_tags = { rep_rank = 'journeyman' } }
+local ok16, code16, _, req16 = QuestAvailability.Evaluate(1, tmplRepRank)
+local rankText = ''
+for _, req in ipairs(req16 or {}) do
+    if req.kind == 'tags' and req.met == false then rankText = req.text end
+end
+emit('rep_rank_locked', ok16, code16, rankText)
+
+local tmplRep = { id = 't_rep', required_tags = { rep = 250 } }
+local ok17, code17, _, req17 = QuestAvailability.Evaluate(1, tmplRep)
+local repText = ''
+for _, req in ipairs(req17 or {}) do
+    if req.kind == 'tags' and req.met == false then repText = req.text end
+end
+emit('rep_locked', ok17, code17, repText)
+
+reset(); __state.tags_match = true
+local ok18, _, _, req18 = QuestAvailability.Evaluate(1, tmplRepRank)
+local rankMetText = ''
+for _, req in ipairs(req18 or {}) do
+    if req.kind == 'tags' and req.met == true then rankMetText = req.text end
+end
+emit('rep_rank_ok', ok18 == true, tostring(#(req18 or {})), rankMetText)
+
 print(table.concat(__cases, "\n"))

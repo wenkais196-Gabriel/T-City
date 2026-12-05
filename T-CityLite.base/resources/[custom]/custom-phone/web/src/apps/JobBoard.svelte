@@ -2,6 +2,57 @@
   import { jobBoardTasks, playerData } from '../stores/phone';
   import { fetchNui } from '../utils/nui';
 
+  type ProfessionalProfile = {
+    job?: string;
+    job_label?: string;
+    grade?: string;
+    org?: string;
+    org_label?: string;
+    rep?: number;
+    rep_gain?: number;
+    rep_effective?: number;
+    rank?: string;
+    next_threshold?: number | null;
+    professional?: boolean;
+  };
+
+  const RANK_LABELS: Record<string, string> = {
+    apprentice: '学徒',
+    journeyman: '熟练',
+    expert: '专家',
+    master: '大师',
+  };
+
+  const NEXT_RANK_LABELS: Record<string, string> = {
+    apprentice: '熟练',
+    journeyman: '专家',
+    expert: '大师',
+  };
+
+  const profile = $derived($playerData?.career?.professional_profile as ProfessionalProfile | undefined);
+  const careerJob = $derived(
+    profile?.job_label ||
+      $playerData?.career?.job_label ||
+      $playerData?.career?.job_name ||
+      $playerData?.career?.primary_role ||
+      '无业',
+  );
+  const careerRankKey = $derived(profile?.rank || 'apprentice');
+  const careerRankLabel = $derived(RANK_LABELS[careerRankKey] ?? careerRankKey);
+  const careerRepRaw = $derived(Number(profile?.rep_effective ?? profile?.rep ?? 0));
+  const careerRep = $derived(Number.isFinite(careerRepRaw) ? Math.round(careerRepRaw * 10) / 10 : 0);
+  const careerNextThreshold = $derived.by(() => {
+    if (profile && profile.next_threshold === null) return null;
+    const raw = profile?.next_threshold;
+    if (raw !== undefined && Number.isFinite(Number(raw))) return Number(raw);
+    return careerRankKey === 'master' ? null : 250;
+  });
+  const careerNextRankLabel = $derived(NEXT_RANK_LABELS[careerRankKey] ?? '');
+  const careerRemaining = $derived(
+    careerNextThreshold !== null ? Math.max(0, Math.ceil(careerNextThreshold - careerRepRaw)) : 0,
+  );
+  const isProfessional = $derived(profile?.professional === true);
+
   let successMsg = $state('');
   let errorMsg = $state('');
   let acceptingId = $state<number | null>(null);
@@ -54,6 +105,29 @@
     {#if errorMsg}
       <div class="err-banner">{errorMsg}</div>
     {/if}
+
+    <section class="career-profile-card" aria-label="职业档案">
+      <div class="profile-row">
+        <span class="profile-title">职业档案</span>
+        <span class="profile-rank">
+          {careerRankLabel}
+          {#if isProfessional}
+            <span class="pro-badge">专业认证</span>
+          {/if}
+        </span>
+      </div>
+      <div class="profile-meta">
+        <span class="profile-job">{careerJob}</span>
+        <span class="profile-rep">声望 {careerRep}</span>
+      </div>
+      <div class="profile-next">
+        {#if careerNextThreshold !== null}
+          距下一档（{careerNextRankLabel} {careerNextThreshold}）还差 {careerRemaining}
+        {:else}
+          已达最高档位（大师）
+        {/if}
+      </div>
+    </section>
 
     <div class="info-tag glass-card">
       💡 Accept public works to earn pocket rewards. Drive safe!
@@ -137,6 +211,65 @@
     line-height: 1.4;
     border-left: 3.5px solid hsl(var(--phone-accent));
     background: rgba(138, 43, 226, 0.04);
+  }
+
+  .career-profile-card {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .profile-row,
+  .profile-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .profile-title {
+    font-size: 11px;
+    color: #a1a1aa;
+  }
+
+  .profile-rank {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #93c5fd;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .pro-badge {
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(34, 197, 94, 0.16);
+    color: #86efac;
+    font-weight: 600;
+  }
+
+  .profile-job {
+    font-size: 13px;
+    font-weight: 700;
+    color: #f4f4f5;
+  }
+
+  .profile-rep {
+    font-size: 12px;
+    font-weight: 600;
+    color: #e4e4e7;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .profile-next {
+    font-size: 11px;
+    color: #a1a1aa;
   }
 
   .success-banner {

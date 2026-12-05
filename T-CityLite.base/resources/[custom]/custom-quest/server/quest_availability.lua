@@ -43,6 +43,12 @@ local ROLE_LABELS = {
     justice = '司法',
 }
 local TIER_LABELS = { entry = '入门', mid = '中层', leader = '领袖' }
+local REP_RANK_LABELS = {
+    apprentice = '学徒',
+    journeyman = '熟练',
+    expert = '专家',
+    master = '大师',
+}
 local ARC_LABELS = {
     cartel = '洛圣都地下帝国',
     police = '蓝墙内外',
@@ -85,7 +91,7 @@ local function tagRequirements(source, tags)
     local entries = {}
     if type(tags) ~= 'table' then return entries end
 
-    local order = { 'role', 'job', 'tier', 'org', 'department', 'district', 'gang', 'cert' }
+    local order = { 'role', 'job', 'tier', 'org', 'department', 'district', 'gang', 'cert', 'rep_rank', 'rep' }
     for _, key in ipairs(order) do
         local value = tags[key]
         if value ~= nil then
@@ -99,6 +105,19 @@ local function tagRequirements(source, tags)
                 text = ('资历：%s'):format(TIER_LABELS[value] or tostring(value))
             elseif key == 'cert' then
                 text = ('证件：%s'):format(tostring(value))
+            elseif key == 'rep_rank' then
+                text = ('职业档案：%s'):format(REP_RANK_LABELS[value] or tostring(value))
+            elseif key == 'rep' then
+                if type(value) == 'table' then
+                    local parts = {}
+                    for k, v in pairs(value) do
+                        parts[#parts + 1] = ('%s ≥ %s'):format(tostring(k), tostring(v))
+                    end
+                    table.sort(parts)
+                    text = ('职业声望：%s'):format(table.concat(parts, '，'))
+                else
+                    text = ('职业声望 ≥ %s'):format(tostring(value))
+                end
             else
                 text = ('%s：%s'):format(key, tostring(value))
             end

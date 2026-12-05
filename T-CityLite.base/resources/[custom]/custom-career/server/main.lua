@@ -112,6 +112,93 @@ end)
 --           公 开 导 出 API
 -- ==========================================
 
+local RANK_ORDER = {
+    apprentice = 1,
+    journeyman = 2,
+    expert = 3,
+    master = 4,
+}
+
+local function GetProfessionalConfig()
+    local cfg = QBConfig and QBConfig.Career and QBConfig.Career.ProfessionalRanks
+    local thresholds = (type(cfg) == 'table' and type(cfg.thresholds) == 'table') and cfg.thresholds or {}
+    local repGain = (type(cfg) == 'table' and type(cfg.rep_gain) == 'table') and cfg.rep_gain or {}
+    return {
+        journeyman = tonumber(thresholds.journeyman) or 250,
+        expert = tonumber(thresholds.expert) or 1000,
+        master = tonumber(thresholds.master) or 2500,
+    }, repGain
+end
+
+local function ComputeProfessionalRank(repEffective)
+    local thresholds = GetProfessionalConfig()
+    local val = tonumber(repEffective) or 0
+    if val >= thresholds.master then
+        return 'master', nil
+    elseif val >= thresholds.expert then
+        return 'expert', thresholds.master
+    elseif val >= thresholds.journeyman then
+        return 'journeyman', thresholds.expert
+    else
+        return 'apprentice', thresholds.journeyman
+    end
+end
+
+local function ReadPlayerRep(qbPlayer, repKey)
+    if not qbPlayer or type(repKey) ~= 'string' or repKey == '' then return 0 end
+    if qbPlayer.Functions and qbPlayer.Functions.GetRep ~= nil then
+        local ok, val = pcall(function()
+            return qbPlayer.Functions.GetRep(repKey)
+        end)
+        if ok and tonumber(val) then
+            return tonumber(val)
+        end
+    end
+    local metadata = qbPlayer.PlayerData and qbPlayer.PlayerData.metadata
+    local repTbl = type(metadata) == 'table' and metadata['rep']
+    if type(repTbl) == 'table' then
+        return tonumber(repTbl[repKey]) or 0
+    end
+    return 0
+end
+
+local function GetProfessionalProfile(src)
+    local qbPlayer = QBCore.Functions.GetPlayer(src)
+    if not qbPlayer then return nil end
+
+    local playerData = qbPlayer.PlayerData or {}
+    local job = type(playerData.job) == 'table' and playerData.job or {}
+    local jobName = (type(job.name) == 'string' and job.name ~= '') and job.name or 'unemployed'
+    local orgId, org = ResolveOrgForPlayer(qbPlayer)
+    local _, repGainMap = GetProfessionalConfig()
+    local gain = tonumber(repGainMap[jobName]) or 1.0
+    local rawRep = ReadPlayerRep(qbPlayer, jobName)
+    local repEffective = rawRep * gain
+    local rank, nextThreshold = ComputeProfessionalRank(repEffective)
+
+    local metadata = type(playerData.metadata) == 'table' and playerData.metadata or {}
+    local criminalRecord = metadata['criminalrecord']
+    local noCriminalRecord = type(criminalRecord) == 'table' and criminalRecord.hasRecord == false
+    local isProfessional = (RANK_ORDER[rank] >= RANK_ORDER.expert) and noCriminalRecord
+
+    return {
+        job = jobName,
+        job_label = job.label or 'Civilian',
+        grade = (type(job.grade) == 'table' and job.grade.name) or 'Freelancer',
+        grade_level = (type(job.grade) == 'table' and tonumber(job.grade.level)) or 0,
+        org = orgId,
+        org_label = (org and org.label) or '个人',
+        rep = rawRep,
+        rep_gain = gain,
+        rep_effective = repEffective,
+        rank = rank,
+        next_threshold = nextThreshold,
+        professional = isProfessional,
+    }
+end
+
+exports('GetProfessionalProfile', GetProfessionalProfile)
+
 local function GetPlayerIdentity(src)
     if CareerCache[src] then
         local qbPlayer = QBCore.Functions.GetPlayer(src)
@@ -132,6 +219,7 @@ local function GetPlayerIdentity(src)
             CareerCache[src].org_id = orgId
             CareerCache[src].org_label = org.label
             CareerCache[src].org_type = org.type
+            CareerCache[src].professional_profile = GetProfessionalProfile(src)
         end
         return CareerCache[src]
     end
@@ -149,6 +237,7 @@ local function GetPlayerIdentity(src)
             gang_label = (gang and gang.name ~= 'none') and gang.label or nil,
             gang_grade_name = (gang and gang.name ~= 'none') and gang.grade and gang.grade.name or nil,
             rank_tier = 'entry', department = nil, district = nil, certs = {},
+            professional_profile = GetProfessionalProfile(src),
         }
     end
     return nil
@@ -198,6 +287,11 @@ end
 local function PlayerMatchesTags(src, requiredTags)
     local identity = GetPlayerIdentity(src)
     if not identity then return false end
+    local profile = nil
+    if requiredTags.rep ~= nil or requiredTags.rep_rank ~= nil then
+        profile = GetProfessionalProfile(src)
+        if not profile then return false end
+    end
     for tag, val in pairs(requiredTags) do
         if tag == 'role'     and not RoleMatches(identity, val) then return false end
         if tag == 'job'      and string.lower(identity.job_name or '') ~= string.lower(tostring(val)) then return false end
@@ -210,6 +304,26 @@ local function PlayerMatchesTags(src, requiredTags)
             local has = false
             for _, c in ipairs(identity.certs or {}) do if c == val then has = true; break end end
             if not has then return false end
+        end
+        if tag == 'rep' then
+            if type(val) == 'table' then
+                local qbPlayer = QBCore.Functions.GetPlayer(src)
+                local _, repGainMap = GetProfessionalConfig()
+                for repJob, minRep in pairs(val) do
+                    local need = tonumber(minRep)
+                    if not need then return false end
+                    local g = tonumber(repGainMap[repJob]) or 1.0
+                    if ReadPlayerRep(qbPlayer, repJob) * g < need then return false end
+                end
+            else
+                local need = tonumber(val)
+                if not need or (profile.rep_effective or 0) < need then return false end
+            end
+        end
+        if tag == 'rep_rank' then
+            local reqOrder = RANK_ORDER[string.lower(tostring(val or ''))]
+            local curOrder = RANK_ORDER[profile.rank or 'apprentice'] or 1
+            if not reqOrder or curOrder < reqOrder then return false end
         end
     end
     return true
