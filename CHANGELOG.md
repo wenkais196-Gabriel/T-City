@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Verified
+- **热狗摊押金结算真机恢复（2026-12-05，13:25–13:28）**：`hotdog_shift` 跑完一整班
+  （DB `13:25:03 → 13:28:00`，`completion_count=1`），服务端出现
+  `🏁 rental closed (returned): refund=$226 rent=$24 3min` —— 226 + 24 = $250 押金，
+  `$8/min × 3min` 与配置一致；**这一行在修 #495 之前从未出现过**（`pcall` 只吃第一个返回值）。
+  同轮验证：摊位实体 `netId=27` 注册与 `ForceRecycleAll` 回收、完成原因 `completed`、
+  走位兜底 `顾客走位超时 → 已拉到摊位前` 两次均生效、手机侧不再出现 `AbandonQuest failed`。
+  **未证明**：成交（两侧均无卖出日志，见 #500）、制作（无 cook 日志）、账单 6 行（不落日志/DB）。
+  证据表见 `docs/plan/jobs-content/16-hotdog-live-evidence.md`。
 - **经济层真机端到端（2026-11-29）**：一笔手机转账写**恰好 2 行**且两侧归属正确
   （`id 48 out 1 DXI50064 pair=48` / `id 49 in 1 SMOKE0001 pair=48`）；交易税两档都对 ——
   $100,000 → 税 5,000 = 市政 4,000 + 销毁 1,000，$210,150 → 税 10,507 = 市政 8,405 + 销毁 2,102；
