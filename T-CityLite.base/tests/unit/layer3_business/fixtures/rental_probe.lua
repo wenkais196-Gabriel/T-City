@@ -94,13 +94,14 @@ local ok4, res4 = QuestRental.Close(rich, 'failed', T0 + 700)
 check('double_close_is_idempotent', ok4 and res4.idempotent and rich.money.bank == bankAfter,
     ('idempotent=%s bank=%s'):format(tostring(res4.idempotent), rich.money.bank))
 
--- 5. 超时：用 5 小时也按 max_minutes=60 封顶 → 租金 360，退款 0（押金 250 < 360）
+-- 5. 超时：分钟数按 max_minutes=60 封顶；#509 起押金全额没收（rent=deposit，refund=0）
 local slow = makePlayer('cid-slow', 10000)
 QuestRental.Open(slow, 'q', 'node', { deposit = 250, rate_per_min = 6, grace_sec = 0, max_minutes = 60, now = T0 })
 local ok5, res5 = QuestRental.Close(slow, 'timeout', T0 + 5 * 3600)
 check('timeout_is_capped_at_max_minutes',
-    ok5 and res5.minutes == 60 and res5.rent == 360 and res5.refund == 0,
-    ('min=%s rent=%s refund=%s'):format(res5.minutes, res5.rent, res5.refund))
+    ok5 and res5.minutes == 60 and res5.rent == 250 and res5.refund == 0 and res5.capped == true,
+    ('min=%s rent=%s refund=%s capped=%s'):format(
+        res5.minutes, res5.rent, res5.refund, tostring(res5.capped)))
 
 -- 6. 断线：不转账，进待退队列
 local dropper = makePlayer('cid-drop', 10000)

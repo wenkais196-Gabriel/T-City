@@ -246,6 +246,13 @@ local function issueSettleReceipt(src, citizenid, questId, rentalResult, vendorS
     QuestPrint('🧾 settle issued: %s | %s | net=$%s | sold=$%s',
         tostring(citizenid), tostring(questId), tostring(issued.net), tostring(issued.soldTotal))
 end
+
+--- 租赁超时账单（#509）：任务已失败，但玩家仍应看到与正常完成同一张 6 行回执
+--- （押金退回 0、租金 = 全额押金）。收摊汇总由 quest_rental.HandleTimeout 先取好传进来，
+--- 避免 FailQuest 内部的第二次 CloseFor 把桥的一次性缓存消费掉。
+function QuestManager.IssueRentalTimeoutReceipt(source, citizenid, questId, rentalResult, vendorSummary)
+    issueSettleReceipt(source, citizenid, questId, rentalResult, vendorSummary)
+end
 local function closeVendorFor(citizenid, questId, reason)
     if type(QuestVendorBridge) ~= 'table' or type(QuestVendorBridge.CloseFor) ~= 'function' then return nil end
     local ok, summary = pcall(QuestVendorBridge.CloseFor, citizenid, questId, reason)
@@ -459,6 +466,7 @@ local REASON_ZH = {
     entity_tracking_violation = '运输违规（载具被毁或远离路线）',
     validation_exhausted = '校验多次失败',
     vehicle_destroyed = '载具被毁',
+    rental_timeout = '租借超时，押金已没收',
     unknown = '未知原因',
 }
 local function reasonZh(reason)
