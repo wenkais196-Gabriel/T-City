@@ -66,15 +66,30 @@ local function closeRentalFor(source, reason, questId)
         print(('[quest-manager] ⚠️ closeRentalFor: 取不到玩家 (source=%s)'):format(tostring(source)))
         return
     end
-    local ok, result = pcall(QuestRental.Close, Player, reason, os.time(), questId)
-    if ok and result and not result.idempotent then
-        QuestPrint('🏁 rental closed (%s): refund=$%s rent=$%s %smin',
-            tostring(reason), tostring(result.refund), tostring(result.rent), tostring(result.minutes))
-        return result
-    elseif not ok then
-        QuestPrint('⚠️ rental close failed: %s (%s)', tostring(reason), tostring(result))
+    -- QuestRental.Close 是两返回值 (ok, receipt)；pcall 会多返回一个 ok，
+    -- 只接两个变量会把 success 当 receipt → `attempt to index a boolean value`，
+    -- 完成路径的押金结算从这里中断（真机 #495：日志里没有一行 rental closed）。
+    local ok, success, receipt = pcall(QuestRental.Close, Player, reason, os.time(), questId)
+    if not ok then
+        -- pcall 本身失败：success 是错误串，receipt 为 nil
+        print(('[quest-manager] ❌ rental close error (%s): %s'):format(
+            tostring(reason), tostring(success)))
+        return nil
     end
-    return nil
+    if not success then
+        -- 业务失败：QuestRental.Close 返回 (false, { reason = ... })
+        local why = type(receipt) == 'table' and receipt.reason or receipt
+        print(('[quest-manager] ⚠️ rental close failed (%s): %s'):format(
+            tostring(reason), tostring(why)))
+        return nil
+    end
+    if type(receipt) ~= 'table' or receipt.idempotent then
+        -- 幂等（会话已关 / 任务不符）：不重复退钱，也不打 warn
+        return nil
+    end
+    print(('[quest-manager] 🏁 rental closed (%s): refund=$%s rent=$%s %smin'):format(
+        tostring(reason), tostring(receipt.refund), tostring(receipt.rent), tostring(receipt.minutes)))
+    return receipt
 end
 local function clearLogisticsFor(citizenid, questId)
     if type(ClearLogisticsBinding) ~= 'function' then return end

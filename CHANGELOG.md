@@ -51,6 +51,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Fixed
+- **押金退款从未执行：`closeRentalFor` 只吃掉 pcall 的第一个返回值（#495）**：
+  `QuestRental.Close` 的契约是两返回值 `(true, receipt)`，而 `local ok, result = pcall(...)`
+  拿到的 `result` 是布尔 `true`，随后 `result.idempotent` 抛
+  `attempt to index a boolean value`。完成/失败/放弃三条路径都走这个 helper，租金结算与
+  押金退款一直静默中断。改为 `local ok, success, receipt`，分别处理幂等 / 正常结算 /
+  业务失败 / 真异常四种形状；正常结算恢复一行可 grep 的
+  `🏁 rental closed (reason): refund=$x rent=$y Nmin`。新增
+  `tests/unit/layer3_business/test_quest_rental_close_contract.py`（四种形状 + 两返回签名反向控制）。
 - **热狗报价面板打开时 Y/N/G 全部失效（#490）**：报价不再抢 `SetNuiFocus`（纯展示 + 键位提示），
   Y/N/Esc 改由既有主循环的 `IsRawKeyDown` 边沿轮询驱动，购买菜单保留焦点但同样有原始按键兜底，
   所有路径仍汇入 250 ms 去重；同时把 `ResolveOffer` 从无人监听的本地事件接到既有的
