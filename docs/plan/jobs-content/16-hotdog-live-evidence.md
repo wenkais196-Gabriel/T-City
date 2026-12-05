@@ -72,15 +72,31 @@ DB：`hotdog_shift / completed / step_return_cart / 13:25:03 → 13:28:00 / comp
 | 摊位实体注册与回收 | `entity-registry` 登记 netId=27，`ForceRecycleAll` 在完成时清空 |
 | 走位兜底生效 | 两名顾客都触发了 `顾客走位超时（x m），已拉到摊位前` —— 引擎没有卡死 |
 | 手机侧不再报 abandon 错误 | 本次日志无 `AbandonQuest failed` |
+| **成交可用（玩家确认）** | 玩家口述两名顾客各成交一次（一接受一拒绝），`Y`/`N` 均有反应 —— 但机器侧无留痕，见 2.2 |
 
-### 2.2 这一跑**没有**证明的（缺口，不许当已验证）
+### 2.2 这一跑**没有**机器证据的（缺口，不许当已验证）
 
 | 缺口 | 为什么无法判定 |
 |---|---|
-| **成交（#490 真机未验）** | 整轮**没有任何成交记录**，且两侧都**没有卖出日志**（`quest_vendor_bridge.lua` 只在开卖/失败时打印，`SettleOffer` 与 `QuestSettle` 全无 print）→ 分不清是"没卖成"还是"卖了但没记" |
-| **制作（G）** | 客户端与服务端都没有 cook/AddStock 日志；本轮也没有报价（0 库存时顾客会来但不出报价） |
+| **成交（#490）** | 玩家口述本轮**成交两次、一接受一拒绝**（面板出报价、`Y`/`N` 都有反应），但**机器侧零痕迹**：服务端日志没有卖出行、`quest_event_log` 的 `step_sell advance` 里 `"data":[]`、`player_quests.progress_data=[]`。→ 结论只能写到「**玩家确认生效，机器无法复核**」 |
+| **制作（G）** | 客户端与服务端都没有 cook/AddStock 日志；玩家确认做出了成品 |
 | **账单 6 行** | 结算回执没有落日志、也没进 DB（`progress_data=[]`），只能靠游戏内 UI 看 |
 | 字体 | `unknown font file fonts/hotdog_ui.ttf` 仍在（#492） |
+
+### 2.3 `quest_event_log` 里的形态（本轮 15 条，id 196–202）
+
+```
+196 step_rent_cart    trigger      {"steps_total":5,"action":"start"}
+197 step_rent_cart    advance      {...,"nodeType":"INTERACT"}
+198 step_rent_cart    rental_open  {"deposit":250,"rate_per_min":8,"max_minutes":20}
+199 step_place_stand  advance      {"booth":{"netId":27,"x":234.7,"y":-768.4,...}}
+200 step_sell         advance      {"from_step":"step_sell","data":[],"to_step":"step_return_cart"}
+201 step_rent_cart    rental_close {"minutes":3,"rent":24,"refund":226,"reason":"returned"}
+202 step_return_cart  complete     {}
+```
+
+`step_sell advance` 的 `data` 是**空数组** —— 卖了几份、卖了多少钱，一条都没进任务记录。
+上一轮（11:51–11:55，id 188–195）也是同样的 `"data":[]`，说明不是偶发。
 
 **下一步必须先补观测**：钱路（成交/结算/退款）不能只在 UI 上可见。见 #500。
 
@@ -100,7 +116,7 @@ DB：`hotdog_shift / completed / step_return_cart / 13:25:03 → 13:28:00 / comp
 
 | issue | 内容 | 状态 |
 |---|---|---|
-| #490 | 报价面板按键失灵 + accept 落到死事件 | 已合并 `3d660c3e`（真机未验） |
+| #490 | 报价面板按键失灵 + accept 落到死事件 | 已合并 `3d660c3e`（**玩家确认 Y/N 生效**，机器无留痕） |
 | #491 | 读路径把 async 当 sync、abandon 抛异常 | 已合并 `f0131abe` |
 | #495 | `closeRentalFor` 只吃 pcall 第一个返回值 | 已合并 `b8aaca43`（**本轮真机确认**） |
 | #492 | 字体 + 报价单价对不上 | 待办 |

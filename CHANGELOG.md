@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   同轮验证：摊位实体 `netId=27` 注册与 `ForceRecycleAll` 回收、完成原因 `completed`、
   走位兜底 `顾客走位超时 → 已拉到摊位前` 两次均生效、手机侧不再出现 `AbandonQuest failed`。
   **未证明**：成交（两侧均无卖出日志，见 #500）、制作（无 cook 日志）、账单 6 行（不落日志/DB）。
+  **玩家确认**：本轮成交两次（一接受一拒绝），`Y`/`N` 均有反应 —— 但服务端日志、
+  `quest_event_log.step_sell advance.data`、`player_quests.progress_data` 三处**全无痕迹**，
+  机器侧无法复核。`quest_event_log` 明细见该文档 §2.3。
   证据表见 `docs/plan/jobs-content/16-hotdog-live-evidence.md`。
 - **经济层真机端到端（2026-11-29）**：一笔手机转账写**恰好 2 行**且两侧归属正确
   （`id 48 out 1 DXI50064 pair=48` / `id 49 in 1 SMOKE0001 pair=48`）；交易税两档都对 ——
