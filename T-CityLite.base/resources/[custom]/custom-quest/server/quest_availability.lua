@@ -162,8 +162,13 @@ local function choiceRequirement(source, choices)
 end
 
 --- 计算一条任务对某个玩家的全部需求。
+---@param source number
+---@param template table
+---@param activeIds table<string, boolean>|nil 调用方预先取好的活跃 quest_id 集合；
+---       传了就用 O(1) 查表，不再逐条问 QuestManager.IsQuestActive（它会同步读 DB）。
+---       List 循环必须传；单条 Detail/Check 不传，回退到一次 IsQuestActive 也只是一条 SQL。
 ---@return boolean ok, string|nil reasonCode, string|number|nil detail, table[] requirements
-function QuestAvailability.Evaluate(source, template)
+function QuestAvailability.Evaluate(source, template, activeIds)
     if type(template) ~= 'table' then return false, 'missing_template', nil, {} end
 
     local requirements = {}
@@ -237,8 +242,16 @@ function QuestAvailability.Evaluate(source, template)
     end
 
     -- 6. 已在任务中（只有真的在进行中才列出来，否则是噪音）
-    if template.id and type(QuestManager) == 'table' and QuestManager.IsQuestActive then
-        if QuestManager.IsQuestActive(source, template.id) then
+    --    List 会传 activeIds（一次 GetActiveQuests 的同步 DB 读）；没有集合时才回退逐条问。
+    --    两者判定相同：活跃 = player_quests 里 status='in_progress' 的那一行。
+    if template.id then
+        local active = nil
+        if type(activeIds) == 'table' then
+            active = activeIds[template.id] == true
+        elseif type(QuestManager) == 'table' and QuestManager.IsQuestActive then
+            active = QuestManager.IsQuestActive(source, template.id) and true or false
+        end
+        if active then
             add({ kind = 'active', text = '该任务已在进行中', met = false })
         end
     end
@@ -300,6 +313,20 @@ function QuestAvailability.List(source)
     local rows = {}
     if type(QuestRegistry) ~= 'table' or not QuestRegistry.GetCategorizedList then return rows end
 
+    -- #491 回归：Evaluate 第 6 段要判断"这条任务是否在进行中"。逐条调用
+    -- QuestManager.IsQuestActive 会变成「目录条数条同步 SQL」——一次开手机几十上百条。
+    -- 这里一次取回活跃 id 集合，循环内只做 O(1) 查表；DB 读仍然只有
+    -- GetActiveQuests 这一处（player_quests 行的唯一真相）。
+    local activeIds = nil
+    if type(QuestManager) == 'table' and type(QuestManager.GetActiveQuests) == 'function' then
+        activeIds = {}
+        for _, quest in ipairs(QuestManager.GetActiveQuests(source) or {}) do
+            if type(quest) == 'table' and quest.quest_id then
+                activeIds[quest.quest_id] = true
+            end
+        end
+    end
+
     local catalog = QuestRegistry.GetCategorizedList() or {}
     for category, quests in pairs(catalog) do
         for _, entry in ipairs(quests) do
@@ -307,7 +334,7 @@ function QuestAvailability.List(source)
             if QuestRegistry.GetTemplate then
                 template = QuestRegistry.GetTemplate(entry.id) or entry
             end
-            local ok, reason, detail, requirements = QuestAvailability.Evaluate(source, template)
+            local ok, reason, detail, requirements = QuestAvailability.Evaluate(source, template, activeIds)
             rows[#rows + 1] = {
                 id = entry.id,
                 title = entry.title,

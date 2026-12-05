@@ -237,6 +237,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `affected=0` 也清。`AbandonQuest` 四态返回 `(false, 可读原因, code)`，不再把异常抛给
   手机；手机 app 把 `not_active` / `not_found` 结构化带回 UI，`Quests.svelte` 显示
   「任务已结束」并刷新。反向用例把 status 写入关掉后完成列表必须仍列出该任务。
+  `QuestAvailability.List` 改为开头一次取活跃 id 集合，不再对目录每条任务各发一条同步
+  SQL（N+1：12 条目录桩计数由 12 次降到 1 次）；把逐条回退路径重新打开必须让用例变红。
 - **物流 9 条欧卡模板收益压回目标带（#474）**：`quest_logistics.lua` 的 9 条 `euro_*`
   实测 6,524–212,219 $/h，按 02-design §2.2 分档重定 `rewards.money` ——
   steel / multi_stop_courier 走低技能（1,400–2,800），其余 7 条走中技能（3,000–4,500）；
