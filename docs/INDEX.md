@@ -264,7 +264,7 @@
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
-| [T-City Atmosphere — 游戏内氛围音乐系统](../T-CityLite.base/docs/systems/atmosphere.md) | manual | ✅ active | 2026-10-25 | 2027-01-30 |  | `T-CityLite.base/docs/systems/atmosphere.md` |
+| [T-City Atmosphere — 游戏内氛围音乐系统](../T-CityLite.base/docs/systems/atmosphere.md) | manual | ✅ active | 2026-12-06 | 2027-01-30 |  | `T-CityLite.base/docs/systems/atmosphere.md` |
 | [T-City 服务器核心机制设计手册](server-design/README.md) | meta | ✅ active | 2026-10-26 | 2027-04-30 |  | `docs/server-design/README.md` |
 | [v0.6b 沙盒社会生态与领袖体系（Sandbox Sociology）](archive/QBCore_Lite_versions/v0.6-sandbox-sociology.md) | spec | 📦 archived | 2026-10-23 | 2027-04-30 |  | `docs/archive/QBCore_Lite_versions/v0.6-sandbox-sociology.md` |
 | [v0.7 硬核原位登录与极端情况防范重生系统](archive/QBCore_Lite_versions/v0.7-hardcore-spawn-system.md) | spec | 📦 archived | 2026-10-23 | 2027-04-30 |  | `docs/archive/QBCore_Lite_versions/v0.7-hardcore-spawn-system.md` |
