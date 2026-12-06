@@ -315,8 +315,37 @@ end)
 -- Exports
 -- ==============================================================
 
+--- 钥匙变更后推客户端缓存。
+--- 2026-12-06 真机：服务端 GiveTempKeys 成功（出租车班次日志 钥匙=ok），
+--- 但客户端 keyCache 不知道 → 上车被 `SetVehicleDoorsLocked(veh,2)` 反锁，
+--- 表现是「车门打不开」。这两个 export 之前都只写服务端存储、不推送。
+---@param citizenid string
+---@param plate string
+---@param keyType string
+---@return number sent 推送了几个在线会话
+local function pushKeysUpdated(citizenid, plate, keyType)
+    if type(citizenid) ~= 'string' or citizenid == '' or type(plate) ~= 'string' then return 0 end
+    local sent = 0
+    for _, raw in pairs(GetPlayers()) do
+        local src = tonumber(raw)
+        local Player = src and QBCore.Functions.GetPlayer(src) or nil
+        if Player and Player.PlayerData and Player.PlayerData.citizenid == citizenid then
+            TriggerClientEvent(Config.Vehicles.Events.KEYS_UPDATED, src, {
+                plate = plate,
+                hasKeys = true,
+                keyType = keyType,
+                isOwner = false,
+            })
+            sent = sent + 1
+        end
+    end
+    return sent
+end
+
 exports('GiveKeys', function(plate, citizenid)
-    return KeyManager.GiveKeys(plate, citizenid, 'shared')
+    local ok = KeyManager.GiveKeys(plate, citizenid, 'shared')
+    if ok then pushKeysUpdated(citizenid, plate, 'shared') end
+    return ok
 end)
 exports('RemoveKeys', function(plate, citizenid)
     return KeyManager.RemoveKeys(plate, citizenid)
@@ -325,7 +354,9 @@ exports('HasKeys', function(plate, citizenid)
     return KeyManager.HasKeys(plate, citizenid)
 end)
 exports('GiveTempKeys', function(plate, citizenid)
-    return KeyManager.GiveTempKeys(plate, citizenid)
+    local ok = KeyManager.GiveTempKeys(plate, citizenid)
+    if ok then pushKeysUpdated(citizenid, plate, 'temp') end
+    return ok
 end)
 exports('GetOwner', function(plate)
     return KeyManager.GetOwner(plate)

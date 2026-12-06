@@ -19,6 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **冬季季氛围乐：default 池换成 WINTER SUITE 六首**：`late_night_kitchen_light`、
+  `midnight_window_light`、`snow_against_the_glass`、`the_cold_perimeter`、`the_thaw`、
+  `umbrella_for_one`，共 17MB，44.1kHz / 192kbps 立体声，与旧 5 首同一母带口径
+  （`volumedetect` 实测全部 mean −14.3dB / max 0.0dB，换曲不会跳音量）。
+  `trackDuration` 120 → 165（池内最长 `midnight_window_light` 158s；低于实际长度时，
+  静默间隔一旦调短就会叠曲、旧曲被客户端淡出砍断）。换季后 `city_lights_pulse`
+  在本资源内无人引用，已删文件（载入画面 `qb-loading` 另有自备拷贝，不受影响）。
+- **新增闸门** `T-CityLite.base/tests/architecture/test_atmosphere_track_assets.py`：
+  池里每个名字必须在 `assets/audio/` 下有同名 mp3，且不许孤儿素材 / 同场景重复 /
+  非 silent 空池，manifest 必须保留音频通配；五条规则都带反向校验
+  （喂 `ghost_track`、孤儿文件、重复名、空池、去通配，都必须红）。
+
 ### Verified
 - **热狗摊押金结算真机恢复（2026-12-05，13:25–13:28）**：`hotdog_shift` 跑完一整班
   （DB `13:25:03 → 13:28:00`，`completion_count=1`），服务端出现

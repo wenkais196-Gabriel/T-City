@@ -94,6 +94,16 @@ KeyManager = {
     end,
 }
 
+-- custom-vehicles/server/main.lua 的 GiveTempKeys export。
+-- 生成模块必须走 export（它内部会把钥匙推给客户端缓存，直接调 KeyManager 只会写服务端，
+-- 真机表现就是「钥匙=ok 但车门打不开」）。
+exports('GiveTempKeys', function(plate, citizenid)
+    state.keys[#state.keys + 1] = {
+        plate = plate, citizenid = citizenid, keyType = 'temp', via = 'export',
+    }
+    return true
+end)
+
 QuestEntityRegistry = lib.taxi_shift_registry(state)
 QuestRegistry = {
     GetTemplate = function(questId)

@@ -7,7 +7,7 @@
 -- Load scene config (safe: fallback to inline if require fails)
 local ok, result = pcall(require, 'config.scenes')
 local Scenes = ok and result or {
-    ['default']  = { trackPool = { 'dusk_prelude', 'city_lights_pulse', 'last_call_reprise' }, volume = 0.08, loop = false, fadeInMs = 3000, silenceMin = 480, silenceMax = 900, trackDuration = 120 },
+    ['default']  = { trackPool = { 'late_night_kitchen_light', 'midnight_window_light', 'snow_against_the_glass', 'the_cold_perimeter', 'the_thaw', 'umbrella_for_one' }, volume = 0.08, loop = false, fadeInMs = 3000, silenceMin = 480, silenceMax = 900, trackDuration = 165 },
     ['silent']   = { track = nil,                    volume = 0,    loop = false, fadeInMs = 500  },
     ['chase']    = { track = 'concrete_shadows',     volume = 0.15, loop = true,  fadeInMs = 800  },
     ['danger']   = { track = 'glass_and_bone',        volume = 0.12, loop = true,  fadeInMs = 1500 },

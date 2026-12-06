@@ -230,12 +230,20 @@ end
 ---@return boolean
 local function giveTempKeys(plate, citizenid)
     if type(citizenid) ~= 'string' or citizenid == '' then return false end
+    -- 必须走 export：`GiveTempKeys` 内部除了写服务端 KeyManager，还会给玩家推
+    -- `custom-vehicles:client:keysUpdated`；直接调 KeyManager.GiveTempKeys 只写服务端，
+    -- 客户端 keyCache 仍是 false → 上车被 SetVehicleDoorsLocked(veh,2) 反锁（真机 2026-12-06）。
     local ok, granted = pcall(function()
-        if type(KeyManager) == 'table' and type(KeyManager.GiveTempKeys) == 'function' then
-            return KeyManager.GiveTempKeys(plate, citizenid)
-        end
         return exports['custom-vehicles']:GiveTempKeys(plate, citizenid)
     end)
+    if not ok then
+        ok = pcall(function()
+            if type(KeyManager) == 'table' and type(KeyManager.GiveTempKeys) == 'function' then
+                return KeyManager.GiveTempKeys(plate, citizenid)
+            end
+            return nil
+        end)
+    end
     return ok and granted ~= nil and granted ~= false
 end
 
@@ -544,3 +552,5 @@ end)
 exports('DeleteVehicleByPlate', function(plate)
     return deleteVehiclesByPlate(plate)
 end)
+
+print('[vehicles] 载具生成模块已加载 v1（spots + netId + 车牌并集复验）')
