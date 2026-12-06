@@ -82,6 +82,10 @@ TaxiTrip.Config.npc = {
     pickupRadiusM = 8.0,         -- 车距上车点 ≤ 8 m 且速度 < 2 m/s 才开始计费
     arriveRadiusM = 15.0,        -- 车距目的地 ≤ 15 m 且速度 < 2 m/s 才完成
     minSpeedMps = 2.0,
+    -- #531：只验距离/速度会出现「NPC 没上车也照算」。现在车里必须至少有一位
+    -- 非玩家乘客（GetPedInVehicleSeat 扫描乘客座；玩家自己不算）才开始计费。
+    requireNpcPassenger = true,
+    passengerSeatScan = 8,       -- 座位扫描上限（GetVehicleMaxNumberOfPassengers 不可用时的兜底）
     pickupTimeoutSec = 180,      -- 3 分钟未到接客点 → cancelled
     repPenalty = 5,              -- 超时扣 taxi rep 5
     pickupPollMs = 1000,         -- 接客阶段检查间隔
@@ -275,10 +279,11 @@ local function reportShiftPaid(kind, target, paid, baseOnly)
     reportShiftTrip(target.driverSrc, kind, target.id, target.distanceM)
 end
 
---- 取消原因归一到 timeout / dropped / abandoned（日志字段是可 grep 的机器值）。
+--- 取消原因归一到 timeout / dropped / board_failed / abandoned（日志字段是可 grep 的机器值）。
 local function cancelReasonTag(reason)
     if reason == 'offer_timeout' or reason == 'pickup_timeout' then return 'timeout' end
     if reason == 'driver_dropped' or reason == 'player_dropped' then return 'dropped' end
+    if reason == 'npc_board_failed' then return 'board_failed' end
     return 'abandoned'
 end
 
@@ -930,6 +935,28 @@ function TaxiTrip.CanFinishNpcFare(distanceM, speedMps)
     return distance <= cfg.arriveRadiusM and speed < cfg.minSpeedMps
 end
 
+--- 车里有多少个非玩家乘客（#531 计费门闩，纯函数）。
+--- seatCount 是乘客座数量（不含驾驶座 -1），seatPed(seat) 返回该座位的 ped handle，
+--- isPlayer(ped) 判断该 ped 是否在线玩家。扫描范围只到 seatCount-1。
+---@param seatCount number
+---@param seatPed fun(seat:number):number
+---@param isPlayer fun(ped:number):boolean
+---@return number
+function TaxiTrip.CountNpcPassengers(seatCount, seatPed, isPlayer)
+    local seats = math.floor(tonumber(seatCount) or 0)
+    if seats <= 0 then return 0 end
+    local count = 0
+    for seat = 0, seats - 1 do
+        local ok, ped = pcall(seatPed, seat)
+        local handle = ok and tonumber(ped) or 0
+        if handle and handle ~= 0 then
+            local okPlayer, player = pcall(isPlayer, handle)
+            if not (okPlayer and player == true) then count = count + 1 end
+        end
+    end
+    return count
+end
+
 --- 地址条目归一化：address_pools.lua 的形状是 { coords = {x,y,z}, label, district }。
 ---@param address table|nil
 ---@return table|nil { coords = {x,y,z}, label = string, district = string|nil }
@@ -1224,6 +1251,35 @@ local function distanceBetween(sourceA, sourceB)
     return #(vector3(coordsA.x, coordsA.y, coordsA.z) - vector3(coordsB.x, coordsB.y, coordsB.z))
 end
 
+--- 车牌（#532：HUD 的出租车身份信息）。拿不到就返回 nil，不编一个空字符串。
+local function vehiclePlate(vehicle)
+    if not vehicle or vehicle == 0 then return nil end
+    local ok, plate = pcall(GetVehicleNumberPlateText, vehicle)
+    if not ok or type(plate) ~= 'string' then return nil end
+    local trimmed = plate:match('^%s*(.-)%s*$')
+    if not trimmed or trimmed == '' then return nil end
+    return trimmed
+end
+
+--- 玩家单的仪表读数（#532）：服务端算好原始数字，客户端只负责格式化显示。
+--- 计费从 on_trip 才开始；接客阶段的当前车费一律 0，不显示一个还没产生的起步价。
+local function rideMeter(trip)
+    local distance = tonumber(trip.distanceM) or 0
+    local waitSec = tonumber(trip.waitSec) or 0
+    local fare = 0
+    if trip.state == 'on_trip' or trip.state == 'completed' then
+        fare = TaxiTrip.ComputeFare(distance, waitSec).total
+    end
+    local startedAt = tonumber(trip.startedAt)
+    local elapsed = startedAt and math.max(0, os.time() - startedAt) or 0
+    return {
+        distance_m = math.floor(distance + 0.5),
+        elapsed_sec = elapsed,
+        fare = fare,
+        plate = trip.plate,
+    }
+end
+
 local PHASE_TEXT = {
     requested = '正在为你寻找司机…',
     accepted = '司机已接单 · 去接客',
@@ -1238,6 +1294,7 @@ local function pushState(trip, role)
     if not trip then return end
     local cancelledEarly = trip.receipt and trip.receipt.context
         and trip.receipt.context.cancelled == true
+    local meter = rideMeter(trip)
     local phase = trip.state
     if role == 'passenger' then
         local detail = PHASE_TEXT[trip.state] or trip.state
@@ -1266,6 +1323,10 @@ local function pushState(trip, role)
             title = '出租车 · 乘客',
             detail = detail,
             trip_id = trip.id,
+            distance_m = meter.distance_m,
+            elapsed_sec = meter.elapsed_sec,
+            fare = meter.fare,
+            plate = meter.plate,
         })
     else
         local detail = PHASE_TEXT[trip.state] or trip.state
@@ -1289,6 +1350,10 @@ local function pushState(trip, role)
             title = '出租车 · 司机',
             detail = detail,
             trip_id = trip.id,
+            distance_m = meter.distance_m,
+            elapsed_sec = meter.elapsed_sec,
+            fare = meter.fare,
+            plate = meter.plate,
         })
     end
 end
@@ -1329,6 +1394,37 @@ local function readDriverVehicle(trip)
     local okSpeed, value = pcall(GetEntitySpeed, vehicle)
     if okSpeed and type(value) == 'number' then speed = value end
     return vehicle, coords, speed
+end
+
+--- 这个 ped 是不是在线玩家（服务端没有可靠的 IsPedAPlayer，直接比玩家 ped）。
+local function isPlayerPed(ped)
+    if not ped or ped == 0 then return false end
+    local okPlayers, players = pcall(GetPlayers)
+    if not okPlayers or type(players) ~= 'table' then return false end
+    for _, playerId in ipairs(players) do
+        local source = tonumber(playerId)
+        if source and source > 0 then
+            local okPed, playerPed = pcall(GetPlayerPed, source)
+            if okPed and playerPed == ped then return true end
+        end
+    end
+    return false
+end
+
+--- 司机车里现在有几个非玩家乘客（#531）：服务端可见的座位实体 + 玩家 ped 比对。
+--- 座位数优先读 GetVehicleMaxNumberOfPassengers，读不到就按配置上限扫描。
+local function npcPassengersIn(vehicle)
+    if not vehicle or vehicle == 0 then return 0 end
+    local cfg = TaxiTrip.Config.npc
+    local seatCount = 0
+    local okSeats, maxSeats = pcall(GetVehicleMaxNumberOfPassengers, vehicle)
+    if okSeats and type(maxSeats) == 'number' and maxSeats > 0 then seatCount = maxSeats end
+    if seatCount <= 0 then seatCount = tonumber(cfg.passengerSeatScan) or 8 end
+    return TaxiTrip.CountNpcPassengers(seatCount, function(seat)
+        local ok, ped = pcall(GetPedInVehicleSeat, vehicle, seat)
+        if ok and type(ped) == 'number' then return ped end
+        return 0
+    end, isPlayerPed)
 end
 
 local function npcDistance(a, b)
@@ -1429,7 +1525,10 @@ local function beginTrip(trip)
     })
     if not ok then return false, 'illegal_transition' end
     local vehicle, coords = readDriverVehicle(trip)
-    if vehicle and vehicle ~= 0 then trip.vehicle = vehicle end
+    if vehicle and vehicle ~= 0 then
+        trip.vehicle = vehicle
+        trip.plate = vehiclePlate(vehicle)
+    end
     if coords then
         trip.lastX, trip.lastY, trip.lastZ = coords.x, coords.y, coords.z
     end
@@ -1505,14 +1604,38 @@ local function npcCancelText(reason)
     if reason == 'player_priority' then return '有真人叫车 · NPC 订单已让出' end
     if reason == 'vehicle_gone' then return '车辆不在 · 订单已取消' end
     if reason == 'driver_dropped' then return '司机已断线 · 订单已取消' end
+    if reason == 'npc_board_failed' then return '乘客没能上车 · 本单已取消（不计费）' end
     if reason == 'driver_cancelled' then return '订单已取消' end
     return '班次结束 · 已取消当前订单'
+end
+
+--- NPC 单的仪表读数（#532）：原始数字由服务端算，客户端只做格式化。
+local function npcMeter(order, phase)
+    local distance = tonumber(order.distanceM) or 0
+    local waitSec = tonumber(order.waitSec) or 0
+    local fare = 0
+    if phase == 'on_trip' or phase == 'completed' then
+        fare = TaxiTrip.ComputeNpcFare(distance, waitSec).total
+    end
+    local startedAt = tonumber(order.startedAt)
+    local endedAt = tonumber(order.endedAt) or os.time()
+    local elapsed = startedAt and math.max(0, endedAt - startedAt) or 0
+    -- 目的地仍然只在计费开始后下发（接客阶段给司机看目的地会诱发挑单）。
+    local showDestination = phase == 'on_trip' or phase == 'completed'
+    return {
+        distance_m = math.floor(distance + 0.5),
+        elapsed_sec = elapsed,
+        fare = fare,
+        plate = order.plate,
+        destination_label = showDestination and order.destinationLabel or nil,
+    }
 end
 
 --- NPC 状态单播：复用 S4 的 taxi:client:state，不新增 net event。
 --- 客户端只凭 mode='npc' 走 NPC 生命周期；玩家单的 payload 不带 mode。
 local function pushNpcState(order, phase, detail, extra)
     if not order or not order.driverSrc then return end
+    local meter = npcMeter(order, phase)
     local payload = {
         visible = true,
         role = 'driver',
@@ -1524,6 +1647,11 @@ local function pushNpcState(order, phase, detail, extra)
         pickup = order.pickup,
         passenger_name = order.passengerName,
         clear_npc = false,
+        distance_m = meter.distance_m,
+        elapsed_sec = meter.elapsed_sec,
+        fare = meter.fare,
+        plate = meter.plate,
+        destination_label = meter.destination_label,
     }
     -- 接客阶段不把目的地发给客户端：避免司机看到里程后反复取消刷近单。
     if phase == 'on_trip' and order.destination then payload.destination = order.destination end
@@ -1710,6 +1838,7 @@ function TaxiTrip.GenerateNpcOrder(citizenid)
     }
 
     NpcSeq = NpcSeq + 1
+    local shiftRecord = ShiftVehicles[citizenid]
     local order = {
         id = ('taxi:npc:%d:%d'):format(os.time(), NpcSeq),
         kind = 'npc',
@@ -1721,6 +1850,7 @@ function TaxiTrip.GenerateNpcOrder(citizenid)
         destination = destination,
         destinationLabel = destinationAddress.label,
         passengerName = NPC_NAMES[math.random(1, #NPC_NAMES)],
+        plate = type(shiftRecord) == 'table' and shiftRecord.plate or nil,
         createdAt = os.time(),
         distanceM = 0,
         waitSec = 0,
@@ -1860,22 +1990,41 @@ function TaxiTrip.TickNpcOrder(orderId)
         end
         local vehicle, coords, speed = readDriverVehicle({ driverSrc = order.driverSrc })
         local distance = coords and npcDistance(coords, order.pickup) or math.huge
-        if coords and TaxiTrip.CanStartNpcPickup(distance, speed or 0) then
+        local inPickupZone = coords ~= nil and TaxiTrip.CanStartNpcPickup(distance, speed or 0)
+        -- #531：车停稳还不够，服务端必须看到车里已经有 NPC 乘客才开始计费。
+        local passengers = vehicle and npcPassengersIn(vehicle) or 0
+        local hasPassenger = passengers > 0 or TaxiTrip.Config.npc.requireNpcPassenger ~= true
+        if inPickupZone and hasPassenger then
             transitionNpc(order, 'on_trip')
             enterStarted(order)
             order.vehicle = vehicle
+            order.plate = vehiclePlate(vehicle)
             order.lastX, order.lastY, order.lastZ = coords.x, coords.y, coords.z
             -- NPC 的「接客」与「计费开始」发生在同一次校验：合并成一行，
             -- 保证一单恰好 4 行（派单/接客+计费/到达/结算）。
             logTaxi('接客', 'npc', order.driverCid, order.id,
-                ('上车点距=%s 速度=%s 计费开始'):format(
-                    taxiDistance(distance), taxiSpeed(speed or 0)))
+                ('上车点距=%s 速度=%s 乘客=%d 计费开始'):format(
+                    taxiDistance(distance), taxiSpeed(speed or 0), passengers))
             pushNpcState(order, 'on_trip',
                 ('行程中 · 前往 %s（还有 %d m）'):format(
                     order.destinationLabel or '目的地',
                     math.floor(npcDistance(coords, order.destination) + 0.5)))
             scheduleNpcTick(order.id, TaxiTrip.Config.sampleIntervalMs)
             return true
+        end
+        -- 失败原因要能在日志里看见（每个订单只打一次，别每秒刷屏）：
+        -- 停稳了但离上车点还远（>8 m）→ too_far；停稳在 8 m 内但车里没 NPC → no_npc_passenger。
+        if inPickupZone and not hasPassenger and not order.waitNoPassengerLogged then
+            order.waitNoPassengerLogged = true
+            logTaxi('接客等待', 'npc', order.driverCid, order.id,
+                ('上车点距=%s 速度=%s 乘客=0 原因=no_npc_passenger 计费未开始'):format(
+                    taxiDistance(distance), taxiSpeed(speed or 0)))
+        elseif coords and not inPickupZone and (speed or 0) < TaxiTrip.Config.npc.minSpeedMps
+            and distance <= 30.0 and not order.waitTooFarLogged then
+            order.waitTooFarLogged = true
+            logTaxi('接客等待', 'npc', order.driverCid, order.id,
+                ('上车点距=%s 速度=%s 原因=too_far 计费未开始'):format(
+                    taxiDistance(distance), taxiSpeed(speed or 0)))
         end
         if os.time() - (order.createdAt or os.time()) >= TaxiTrip.Config.npc.pickupTimeoutSec then
             cancelNpcOrder(order, 'pickup_timeout', TaxiTrip.Config.npc.repPenalty, true, false)
@@ -2094,9 +2243,10 @@ end
 --- 取消：乘客中途取消按起步价结算；接客前取消不收费。
 ---@param source number
 ---@param tripId string
+---@param reason string|nil 客户端给的取消原因（目前只认 npc_board_failed）
 ---@return boolean
 ---@return string|table
-function TaxiTrip.Cancel(source, tripId)
+function TaxiTrip.Cancel(source, tripId, reason)
     if type(tripId) ~= 'string' or tripId == '' or #tripId > 64 then return false, 'bad_trip_id' end
     local Player = getPlayer(source)
     if not Player or type(Player.PlayerData) ~= 'table' then return false, 'no_player' end
@@ -2109,9 +2259,12 @@ function TaxiTrip.Cancel(source, tripId)
         if npcOrder.state == 'completed' or npcOrder.state == 'cancelled' then
             return true, { idempotent = true }
         end
-        local okCancel, why = cancelNpcOrder(npcOrder, 'driver_cancelled', 0, true, false)
+        -- #531：客户端 NPC 上下车失败时用既有取消事件带原因；只白名单这一种，
+        -- 其余一律按「司机取消」处理（不收钱、不扣 rep）。
+        local npcReason = reason == 'npc_board_failed' and 'npc_board_failed' or 'driver_cancelled'
+        local okCancel, why = cancelNpcOrder(npcOrder, npcReason, 0, true, false)
         if not okCancel then return false, why or 'cancel_failed' end
-        return true, { idempotent = false, reason = 'driver_cancelled' }
+        return true, { idempotent = false, reason = npcReason }
     end
 
     local trip = Trips[tripId]
@@ -2335,9 +2488,9 @@ RegisterNetEvent('taxi:server:accept', function(tripId)
     end
 end)
 
-RegisterNetEvent('taxi:server:cancel', function(tripId)
+RegisterNetEvent('taxi:server:cancel', function(tripId, reason)
     local src = source
-    TaxiTrip.Cancel(src, tripId)
+    TaxiTrip.Cancel(src, tripId, reason)
 end)
 
 -- #526：客户端生成班次车后回报 netId（或失败原因）。

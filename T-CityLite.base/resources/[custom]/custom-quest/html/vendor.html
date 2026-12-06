@@ -40,15 +40,24 @@
   #status .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
     font-size:12px;color:var(--amber);letter-spacing:.02em}
 
-  /* 右上：出租车行程 HUD（不占热狗摊位状态条的左上位置，两班同时跑也不重叠） */
-  #taxi{position:absolute;right:26px;top:26px;width:300px;max-width:calc(100vw - 52px);
+  /* 左上：出租车行程 HUD（#532 与热狗 #status 同锚点同宽度：left/top 26px、width 340px）。
+     只统一位置与尺寸，黄黑计价器视觉仍是出租车自己的。 */
+  #taxi{position:absolute;left:26px;top:26px;width:340px;
+    max-width:calc(100vw - 52px);max-height:calc(100vh - 52px);overflow:auto;
     background:var(--card);border:1px solid rgba(251,191,36,.35);border-radius:12px;
     padding:12px 14px}
   #taxi .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px}
   #taxi .name{font-size:14px;font-weight:600;letter-spacing:.02em}
   #taxi .state{font-size:11px;padding:2px 8px;border-radius:999px;white-space:nowrap;
     background:rgba(251,191,36,.16);color:var(--amber)}
-  #taxi .detail{font-size:13px;line-height:1.5;color:var(--text)}
+  #taxi .plate{font-size:11px;color:var(--amber);letter-spacing:.12em;margin:-2px 0 7px;
+    font-variant-numeric:tabular-nums}
+  #taxi .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 10px;font-size:12px}
+  #taxi .grid div{color:var(--muted);white-space:nowrap}
+  #taxi .grid b{color:var(--text);font-variant-numeric:tabular-nums;margin-left:4px}
+  #taxi .dest{font-size:12px;color:var(--muted);margin-top:7px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #taxi .detail{font-size:13px;line-height:1.5;color:var(--text);margin-top:6px}
   #taxi .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
     font-size:11px;color:var(--muted)}
 
@@ -132,6 +141,13 @@
     <span class="name" id="tx-title">出租车</span>
     <span class="state" id="tx-phase">行程中</span>
   </div>
+  <div class="plate" id="tx-plate"></div>
+  <div class="grid" id="tx-meter">
+    <div>本单里程<b id="tx-distance">0 m</b></div>
+    <div>已过时间<b id="tx-time">00:00</b></div>
+    <div>当前车费<b id="tx-fare">$0.00</b></div>
+  </div>
+  <div class="dest" id="tx-dest"></div>
   <div class="detail" id="tx-detail">—</div>
   <div class="hint" id="tx-hint">在手机「任务」里可取消叫车</div>
 </div>
@@ -257,6 +273,16 @@
         $('tx-title').textContent = d.title || '出租车';
         $('tx-phase').textContent = TAXI_PHASES[d.phase] || d.phase || '';
         $('tx-detail').textContent = d.detail || '';
+        // #532：数字全部由 Lua 的 FormatFare / FormatTripTime / FormatDistance 格式化，
+        // 这里只贴文本，不在 JS 里再写一份格式。
+        $('tx-distance').textContent = d.distance_text || '0 m';
+        $('tx-time').textContent = d.trip_time_text || '--:--';
+        $('tx-fare').textContent = d.fare_text || '$0.00';
+        show($('tx-meter'), d.has_meter !== false);
+        $('tx-plate').textContent = d.plate ? `车牌 ${d.plate}` : '';
+        show($('tx-plate'), !!d.plate);
+        $('tx-dest').textContent = d.destination_label ? `目的地 · ${d.destination_label}` : '';
+        show($('tx-dest'), !!d.destination_label);
         $('tx-hint').textContent = d.role === 'driver'
           ? '接单 / 取消请在手机「任务」里操作'
           : '取消叫车请在手机「任务」里操作';

@@ -64,6 +64,183 @@ local NPC_DEPART_ARRIVE_M = 2.4    -- 走到离场点这么近就算到达
 local NPC_DEPART_TIMEOUT_MS = 15000
 local NPC_TICK_MS = 250            -- 有 NPC 在动时的推进间隔
 local NPC_SPAWN_FACE_MS = 3000     -- 司机没开车时，乘客每隔 3 s 转向司机
+local NPC_BOARD_ATTEMPTS = 2       -- 上车兜底最多试 2 次（直接放座 → TaskEnterVehicle + 放座）
+local NPC_BOARD_RETRY_MS = 750     -- 两次上车尝试的间隔
+local NPC_ALIGHT_ARRIVE_M = 1.2    -- 离车 2–3 m 的落点这么近就算走完
+
+-- ==============================================================
+-- NPC 上下车状态机（#531）
+-- 纯函数块：不碰 native / 全局，探针直接抽出来跑（taxi_shift_probe.lua）。
+-- ==============================================================
+
+-- [quest-taxi-npc-fsm] begin
+local NPC_FSM_WALK_TIMEOUT_MS = 20000   -- 走到车边 20 s
+local NPC_FSM_BOARD_TIMEOUT_MS = 5000   -- 上车 5 s
+local NPC_ALIGHT_TIMEOUT_MS = 5000      -- 下车（含走离车 2–3 m）5 s
+local NPC_ALIGHT_WANDER_MS = 1000       -- 到点后 1 s 内删除，满足「2 s 内消失」
+
+--- 新会话：ped_spawned（已生成，等司机把车开进 20 m）。
+local function NewNpcFsm(now)
+    return {
+        state = 'ped_spawned',
+        retryUsed = false,
+        walkDeadline = nil,
+        boardDeadline = nil,
+        updatedAt = tonumber(now) or 0,
+    }
+end
+
+--- 超时：任一段超时都退回 walking_to_car 重试一次；重试后再超时 → cancelled。
+---@return string action retry / cancel / none
+local function NpcFsmTimeout(fsm, now)
+    if type(fsm) ~= 'table' then return 'none' end
+    if fsm.state ~= 'walking_to_car' and fsm.state ~= 'boarding' then return 'none' end
+    if fsm.retryUsed == true then
+        fsm.state = 'cancelled'
+        fsm.walkDeadline = nil
+        fsm.boardDeadline = nil
+        return 'cancel'
+    end
+    fsm.retryUsed = true
+    fsm.state = 'walking_to_car'
+    fsm.walkDeadline = (tonumber(now) or 0) + NPC_FSM_WALK_TIMEOUT_MS
+    fsm.boardDeadline = nil
+    return 'retry'
+end
+
+--- 推进状态机（纯函数）。
+--- flags: driverArrived / atDoor / seated / vehicleGone
+---@return string action wait / walk_to_car / walk / board / seated / retry / cancel / none
+local function NpcFsmStep(fsm, now, flags)
+    if type(fsm) ~= 'table' then return 'none' end
+    flags = type(flags) == 'table' and flags or {}
+    now = tonumber(now) or 0
+    fsm.updatedAt = now
+    if fsm.state == 'ped_spawned' then
+        if flags.driverArrived == true then
+            fsm.state = 'walking_to_car'
+            fsm.walkDeadline = now + NPC_FSM_WALK_TIMEOUT_MS
+            return 'walk_to_car'
+        end
+        return 'wait'
+    end
+    if fsm.state == 'walking_to_car' then
+        if flags.vehicleGone == true then
+            fsm.state = 'ped_spawned'
+            fsm.walkDeadline = nil
+            return 'wait'
+        end
+        if flags.atDoor == true then
+            fsm.state = 'boarding'
+            fsm.boardDeadline = now + NPC_FSM_BOARD_TIMEOUT_MS
+            return 'board'
+        end
+        if now >= (fsm.walkDeadline or math.huge) then
+            return NpcFsmTimeout(fsm, now)
+        end
+        return 'walk'
+    end
+    if fsm.state == 'boarding' then
+        if flags.seated == true then
+            fsm.state = 'seated'
+            fsm.boardDeadline = nil
+            return 'seated'
+        end
+        if flags.vehicleGone == true then
+            fsm.state = 'ped_spawned'
+            fsm.boardDeadline = nil
+            return 'wait'
+        end
+        if now >= (fsm.boardDeadline or math.huge) then
+            return NpcFsmTimeout(fsm, now)
+        end
+        return 'board'
+    end
+    return 'none'
+end
+
+--- 新下车流程：leaving（TaskLeaveVehicle）→ walking（走离车 2–3 m）→ wandering（淡出）→ done。
+local function NewNpcAlight(now)
+    return {
+        state = 'leaving',
+        deadline = (tonumber(now) or 0) + NPC_ALIGHT_TIMEOUT_MS,
+        wanderUntil = nil,
+    }
+end
+
+--- 推进下车（纯函数）。flags: inVehicle / atExit。
+---@return string action wait_leave / walk_away / walk / wander / delete / timeout_delete / none
+local function NpcAlightStep(alight, now, flags)
+    if type(alight) ~= 'table' then return 'none' end
+    flags = type(flags) == 'table' and flags or {}
+    now = tonumber(now) or 0
+    if alight.state == 'done' then return 'delete' end
+    if alight.state == 'leaving' then
+        if flags.inVehicle ~= true then
+            alight.state = 'walking'
+            return 'walk_away'
+        end
+        if now >= (alight.deadline or math.huge) then
+            alight.state = 'done'
+            return 'timeout_delete'
+        end
+        return 'wait_leave'
+    end
+    if alight.state == 'walking' then
+        if flags.atExit == true then
+            alight.state = 'wandering'
+            alight.wanderUntil = now + NPC_ALIGHT_WANDER_MS
+            return 'wander'
+        end
+        if now >= (alight.deadline or math.huge) then
+            alight.state = 'done'
+            return 'timeout_delete'
+        end
+        return 'walk'
+    end
+    if alight.state == 'wandering' then
+        if now >= (alight.wanderUntil or math.huge) then
+            alight.state = 'done'
+            return 'delete'
+        end
+        return 'wander'
+    end
+    return 'none'
+end
+-- [quest-taxi-npc-fsm] end
+
+-- ==============================================================
+-- HUD 数字格式（#532）：与热狗 FormatRentRemaining 同一套「Lua 算好、NUI 只显示」，
+-- 服务端只送原始数字（distance_m / elapsed_sec / fare），格式只此一份。
+-- ==============================================================
+
+-- [quest-taxi-readout] begin
+local function FormatFare(value)
+    local amount = tonumber(value)
+    if not amount or amount ~= amount then return '$0.00' end
+    if amount < 0 then amount = 0 end
+    return ('$%.2f'):format(amount)
+end
+
+local function FormatTripTime(seconds)
+    local total = tonumber(seconds)
+    if not total or total ~= total then return '--:--' end
+    total = math.max(0, math.floor(total))
+    local hours = math.floor(total / 3600)
+    local minutes = math.floor((total % 3600) / 60)
+    local secs = total % 60
+    if hours > 0 then return ('%d:%02d:%02d'):format(hours, minutes, secs) end
+    return ('%02d:%02d'):format(minutes, secs)
+end
+
+local function FormatDistance(meters)
+    local distance = tonumber(meters)
+    if not distance or distance ~= distance then return '0 m' end
+    if distance < 0 then distance = 0 end
+    if distance >= 1000 then return ('%.1f km'):format(distance / 1000) end
+    return ('%d m'):format(math.floor(distance + 0.5))
+end
+-- [quest-taxi-readout] end
 
 -- ==============================================================
 -- 本地状态（不要提升成全局！）
@@ -179,6 +356,51 @@ end
 -- 生成 / 上车
 -- ==============================================================
 
+--- 人行道生成点（#531）：address_pools 给的是沿街地址，先在附近找合法人行道点；
+--- 找到的点仍落在车道上时再试四个方向，避免 NPC 站在马路中间。
+local function ResolveNpcSpawnPoint(pickup)
+    if not pickup then return nil end
+    local point = { x = pickup.x, y = pickup.y, z = pickup.z }
+    if type(GetSafeCoordForPed) == 'function' then
+        local ok, found, safe = pcall(GetSafeCoordForPed, point.x, point.y, point.z, true, 0)
+        if ok and found and (type(safe) == 'table' or type(safe) == 'vector3') and safe.x then
+            point = { x = safe.x, y = safe.y, z = safe.z }
+        end
+    end
+
+    local function onRoad(coords)
+        if type(IsPointOnRoad) ~= 'function' then return false end
+        local ok, value = pcall(IsPointOnRoad, coords.x, coords.y, coords.z, false)
+        return ok and (value == true or value == 1)
+    end
+    if not onRoad(point) then return point end
+
+    local offsets = { { 3.0, 0.0 }, { -3.0, 0.0 }, { 0.0, 3.0 }, { 0.0, -3.0 } }
+    for _, offset in ipairs(offsets) do
+        local x, y = point.x + offset[1], point.y + offset[2]
+        local ok, found, safe = pcall(GetSafeCoordForPed, x, y, point.z, true, 0)
+        if ok and found and (type(safe) == 'table' or type(safe) == 'vector3') and safe.x then
+            local candidate = { x = safe.x, y = safe.y, z = safe.z }
+            if not onRoad(candidate) then return candidate end
+        end
+    end
+    return point
+end
+
+--- 生成后的落地校验：贴地（PlaceObjectOnGroundProperly / 地面 Z），
+--- 明显掉进虚空（z < -100）才删掉重来 —— 不误伤坡地/高架下的合法人行道。
+local function GroundNpcPed(ped, coords)
+    if not ped or ped == 0 or not coords then return end
+    pcall(function()
+        local ok, groundZ = GetGroundZFor_3dCoord(coords.x, coords.y, coords.z + 2.0, false)
+        if ok and groundZ and groundZ > 0.1 then
+            SetEntityCoords(ped, coords.x, coords.y, groundZ + 0.1, false, false, false, true)
+        else
+            PlaceObjectOnGroundProperly(ped)
+        end
+    end)
+end
+
 local function SpawnNpcPed(modelName, coords, heading)
     local model = joaat(modelName)
     RequestModel(model)
@@ -194,6 +416,13 @@ local function SpawnNpcPed(modelName, coords, heading)
     local ped = CreatePed(4, model, coords.x, coords.y, coords.z, heading or 0.0, true, true)
     SetModelAsNoLongerNeeded(model)
     if not ped or ped == 0 or not NativeBool(DoesEntityExist(ped)) then return nil end
+
+    GroundNpcPed(ped, coords)
+    local landed = GetEntityCoords(ped)
+    if landed and (landed.z or 0) < -100.0 then
+        DeleteNpcPed(ped)
+        return nil
+    end
 
     pcall(function()
         SetEntityAsMissionEntity(ped, true, true)
@@ -235,13 +464,8 @@ local function SpawnNpcSession(data)
     local pickup = ToVec3(data.pickup)
     if not pickup then return end
 
-    local spawn = pickup
-    if type(GetSafeCoordForPed) == 'function' then
-        local ok, found, safe = pcall(GetSafeCoordForPed, pickup.x, pickup.y, pickup.z, false, 0)
-        if ok and found and (type(safe) == 'table' or type(safe) == 'vector3') and safe.x then
-            spawn = safe
-        end
-    end
+    local spawn = ResolveNpcSpawnPoint(pickup) or pickup
+    local now = GetGameTimer()
 
     local session = {
         tripId = data.trip_id,
@@ -250,8 +474,8 @@ local function SpawnNpcSession(data)
         destination = nil,
         passenger = nil,
         companion = nil,
-        passengerState = 'waiting',
-        spawnedAt = GetGameTimer(),
+        fsm = NewNpcFsm(now),
+        spawnedAt = now,
         vehicle = nil,
         spawning = true,   -- CreatePed 在另一个线程里 yield；期间别让 tick 把空会话清掉
     }
@@ -298,7 +522,53 @@ local function RetireNpcSession()
     retire(old.companion)
 end
 
---- 推进当前 NPC 会话：等待 → 走向车门 → 上后座 → 行程中 → 到达下车。
+--- NPC 是否已经坐在约定的后座（GetPedInVehicleSeat 是唯一判据）。
+local function NpcSeated(ped, vehicle)
+    if not ped or ped == 0 or not vehicle or vehicle == 0 then return false end
+    local ok, seatPed = pcall(GetPedInVehicleSeat, vehicle, NPC_SEAT_REAR_LEFT)
+    return ok and seatPed == ped
+end
+
+--- 上车兜底（#531）：先 SetPedIntoVehicle；座位不对再 TaskEnterVehicle + SetPedIntoVehicle。
+local function BoardNpc(ped, vehicle)
+    if not ped or ped == 0 or not vehicle or vehicle == 0 then return false end
+    pcall(SetPedIntoVehicle, ped, vehicle, NPC_SEAT_REAR_LEFT)
+    if NpcSeated(ped, vehicle) then return true end
+    pcall(function()
+        ClearPedTasks(ped)
+        TaskEnterVehicle(ped, vehicle, -1, NPC_SEAT_REAR_LEFT, 1.0, 1, 0)
+        SetPedIntoVehicle(ped, vehicle, NPC_SEAT_REAR_LEFT)
+    end)
+    return NpcSeated(ped, vehicle)
+end
+
+local function TaskWalkToDoor(ped, door)
+    if not ped or not door then return end
+    pcall(function()
+        ClearPedTasks(ped)
+        FreezeEntityPosition(ped, false)
+        TaskGoToCoordAnyMeans(ped, door.x, door.y, door.z, 1.0, 0, false, 786603, 0.0)
+    end)
+end
+
+--- 下车落点：车左侧 2.5 m（后门同侧）；车没了就从乘客脚下朝当前朝向走 2.5 m。
+local function AlightExitCoords(vehicle, ped)
+    if vehicle and vehicle ~= 0 and NativeBool(DoesEntityExist(vehicle)) then
+        local ok, coords = pcall(GetOffsetFromEntityInWorldCoords, vehicle, -2.5, -1.0, 0.0)
+        if ok and coords then return { x = coords.x, y = coords.y, z = coords.z } end
+    end
+    local coords = GetEntityCoords(ped)
+    local heading = 0.0
+    local okHeading, value = pcall(GetEntityHeading, ped)
+    if okHeading and type(value) == 'number' then heading = value end
+    return {
+        x = (coords.x or 0) + math.cos(math.rad(heading)) * 2.5,
+        y = (coords.y or 0) + math.sin(math.rad(heading)) * 2.5,
+        z = coords.z or 0,
+    }
+end
+
+--- 推进当前 NPC 会话：ped_spawned → walking_to_car → boarding → seated → 到达下车。
 local function UpdateActiveNpc(now)
     local session = Npc
     if not session then return end
@@ -306,63 +576,114 @@ local function UpdateActiveNpc(now)
     local ped = session.passenger
     local pedExists = ped ~= nil and NativeBool(DoesEntityExist(ped))
     local playerPed = PlayerPedId()
-    local vehicle = GetVehiclePedIsIn(playerPed, false)
-    if vehicle == 0 then vehicle = nil end
+    local playerVehicle = GetVehiclePedIsIn(playerPed, false)
+    if playerVehicle == 0 then playerVehicle = nil end
+
+    -- 司机下车后仍以会话里登记的车为交互对象（车门/座位还在这辆车上）。
+    local vehicle = playerVehicle
+    if not vehicle and session.vehicle and NativeBool(DoesEntityExist(session.vehicle)) then
+        vehicle = session.vehicle
+    end
 
     if session.phase == 'assigned' then
         if not pedExists then
             session.passenger = nil
-        elseif session.passengerState == 'waiting' then
-            if vehicle and Distance(GetEntityCoords(vehicle), session.pickup) <= NPC_INTERACT_M then
-                local door = DoorCoords(vehicle)
-                if door then
-                    session.vehicle = vehicle
-                    session.door = door
-                    pcall(function()
-                        ClearPedTasks(ped)
-                        TaskGoToCoordAnyMeans(ped, door.x, door.y, door.z, 1.0, 0, false, 786603, 0.0)
-                    end)
-                    session.passengerState = 'to_car'
-                end
-            elseif now - (session.spawnedAt or now) >= NPC_SPAWN_FACE_MS then
-                -- 司机还没到：乘客面向司机站好，不追着玩家跑。
-                pcall(function() TaskTurnPedToFaceEntity(ped, playerPed, 1500) end)
-                session.spawnedAt = now
+        else
+            local driverArrived = false
+            local door = nil
+            if playerVehicle then
+                driverArrived = Distance(GetEntityCoords(playerVehicle), session.pickup) <= NPC_INTERACT_M
+                if driverArrived then door = DoorCoords(playerVehicle) end
             end
-        elseif session.passengerState == 'to_car' then
-            if not vehicle then
-                session.passengerState = 'waiting'
-                session.vehicle = nil
-            else
-                local door = DoorCoords(vehicle)
-                if door and Distance(GetEntityCoords(ped), door) <= NPC_DOOR_M then
-                    session.vehicle = vehicle
-                    pcall(function()
-                        TaskEnterVehicle(ped, vehicle, -1, NPC_SEAT_REAR_LEFT, 1.0, 1, 0)
-                    end)
-                    session.passengerState = 'boarding'
-                    session.boardUntil = now + 10000
+            if not door and vehicle then door = DoorCoords(vehicle) end
+            local pedCoords = GetEntityCoords(ped)
+            local atDoor = door ~= nil and Distance(pedCoords, door) <= NPC_DOOR_M
+            local seatedVehicle = GetVehiclePedIsIn(ped, false)
+            if seatedVehicle == 0 then seatedVehicle = nil end
+            local seated = seatedVehicle ~= nil and NpcSeated(ped, seatedVehicle)
+            local action = NpcFsmStep(session.fsm, now, {
+                driverArrived = driverArrived,
+                atDoor = atDoor,
+                seated = seated,
+                vehicleGone = vehicle == nil,
+            })
+
+            if action == 'walk_to_car' then
+                session.vehicle = playerVehicle
+                session.door = door
+                session.boardTries = 0
+                session.boardNextAt = 0
+                TaskWalkToDoor(ped, door)
+                print(('[taxi] NPC 上车 阶段=walking_to_car 距离=%d'):format(
+                    math.floor((door and Distance(pedCoords, door) or 0) + 0.5)))
+            elseif action == 'walk' then
+                -- 车辆挪了 >2 m：重下走位任务（不消耗重试次数）。
+                if door and (not session.door or Distance(door, session.door) > 2.0) then
+                    session.door = door
+                    TaskWalkToDoor(ped, door)
+                end
+                if not driverArrived and now - (session.faceAt or 0) >= NPC_SPAWN_FACE_MS then
+                    -- 司机还没到：乘客面向司机站好，不追着玩家跑。
+                    pcall(function() TaskTurnPedToFaceEntity(ped, playerPed, 1500) end)
+                    session.faceAt = now
+                end
+            elseif action == 'board' then
+                if door then session.door = door end
+                if vehicle then
                     if session.companion and NativeBool(DoesEntityExist(session.companion)) then
                         RegisterNpcDeparture(session.companion, session.pickup, nil, 0)
                         session.companion = nil
                     end
+                    local tries = session.boardTries or 0
+                    if tries < NPC_BOARD_ATTEMPTS and now >= (session.boardNextAt or 0) then
+                        session.boardTries = tries + 1
+                        session.boardNextAt = now + NPC_BOARD_RETRY_MS
+                        local seatedNow = BoardNpc(ped, vehicle)
+                        print(('[taxi] NPC 上车 阶段=boarding 座位=%d 距离=%d 尝试=%d 结果=%s'):format(
+                            NPC_SEAT_REAR_LEFT,
+                            math.floor(Distance(GetEntityCoords(ped), GetEntityCoords(vehicle)) + 0.5),
+                            session.boardTries, seatedNow and 'seated' or 'retry'))
+                    end
                 end
-            end
-        elseif session.passengerState == 'boarding' then
-            if NativeBool(IsPedInAnyVehicle(ped, false)) then
-                session.passengerState = 'in_car'
-            elseif session.boardUntil and now >= session.boardUntil and vehicle then
-                pcall(function()
-                    TaskEnterVehicle(ped, vehicle, -1, NPC_SEAT_REAR_LEFT, 1.0, 1, 0)
-                end)
-                session.boardUntil = now + 10000
+            elseif action == 'seated' then
+                if not session.boardedLogged then
+                    session.boardedLogged = true
+                    local distance = vehicle
+                        and Distance(GetEntityCoords(ped), GetEntityCoords(vehicle)) or 0
+                    print(('[taxi] NPC 上车 阶段=boarding 座位=%d 距离=%d 结果=ok'):format(
+                        NPC_SEAT_REAR_LEFT, math.floor(distance + 0.5)))
+                end
+            elseif action == 'retry' then
+                print('[taxi] NPC 上车 阶段=retry 结果=retry 原因=timeout')
+                session.boardTries = 0
+                session.boardNextAt = 0
+                if door then
+                    session.door = door
+                    TaskWalkToDoor(ped, door)
+                end
+            elseif action == 'cancel' then
+                if not session.cancelSent then
+                    session.cancelSent = true
+                    print('[taxi] NPC 上车 阶段=cancel 结果=cancel 原因=timeout')
+                    -- 复用既有上行事件（不新增 net event）；服务端按「司机取消」不收钱、不扣 rep。
+                    TriggerServerEvent('taxi:server:cancel', session.tripId, 'npc_board_failed')
+                    ClearAllNpcPeds()
+                end
+            elseif action == 'wait' then
+                session.door = nil
+                session.boardTries = 0
+                session.boardNextAt = 0
+                if now - (session.faceAt or 0) >= NPC_SPAWN_FACE_MS then
+                    pcall(function() TaskTurnPedToFaceEntity(ped, playerPed, 1500) end)
+                    session.faceAt = now
+                end
             end
         end
     elseif session.phase == 'on_trip' then
-        if pedExists and session.passengerState == 'in_car'
+        if pedExists and session.fsm and session.fsm.state == 'seated'
             and not NativeBool(IsPedInAnyVehicle(ped, false)) then
             -- 撞车/开门被挤出车外：不再追车，避免 NPC 追着车跑。
-            session.passengerState = 'out'
+            session.ejected = true
         end
     elseif session.phase == 'completed' then
         -- 乘客没上成车（门被堵/车开走）也要让同行的人离开，别留一个永远等在路边的 NPC。
@@ -371,18 +692,46 @@ local function UpdateActiveNpc(now)
             session.companion = nil
         end
         if pedExists then
-            local inVehicle = GetVehiclePedIsIn(ped, false)
-            if inVehicle and inVehicle ~= 0 then
-                if not session.leaveTasked then
-                    pcall(function() TaskLeaveVehicle(ped, inVehicle, 0) end)
-                    session.leaveTasked = true
-                    session.leaveAt = now + 1500
-                elseif now >= (session.leaveAt or 0) then
-                    RegisterNpcDeparture(ped, nil, nil, 0)
-                    session.passenger = nil
+            local pedVehicle = GetVehiclePedIsIn(ped, false)
+            if pedVehicle == 0 then pedVehicle = nil end
+            if not session.alight then
+                session.alight = NewNpcAlight(now)
+                session.alightExit = AlightExitCoords(pedVehicle, ped)
+                if pedVehicle then
+                    pcall(function() TaskLeaveVehicle(ped, pedVehicle, 0) end)
                 end
-            else
-                RegisterNpcDeparture(ped, GetEntityCoords(ped), nil, 0)
+            end
+            -- 用水平距离判定落点：坡道/路沿的 z 差不应把「已经走到车边」误判成没走到。
+            local pedNow = GetEntityCoords(ped)
+            local atExit = false
+            if session.alightExit then
+                local dx = (pedNow.x or 0) - (session.alightExit.x or 0)
+                local dy = (pedNow.y or 0) - (session.alightExit.y or 0)
+                atExit = dx * dx + dy * dy <= NPC_ALIGHT_ARRIVE_M * NPC_ALIGHT_ARRIVE_M
+            end
+            local action = NpcAlightStep(session.alight, now, {
+                inVehicle = pedVehicle ~= nil,
+                atExit = atExit,
+            })
+            if action == 'walk_away' then
+                TaskDepartureWalk(ped, session.alightExit)
+            elseif action == 'wander' then
+                if not session.wanderStarted then
+                    session.wanderStarted = true
+                    pcall(function()
+                        ClearPedTasks(ped)
+                        TaskWanderStandard(ped, 10.0, 10)
+                        SetEntityAlpha(ped, 0, false)
+                    end)
+                    print('[taxi] NPC 下车 结果=ok')
+                end
+            elseif action == 'delete' then
+                DeleteNpcPed(ped)
+                session.passenger = nil
+            elseif action == 'timeout_delete' then
+                -- 门被堵/车撞坏下不来：5 s 后直接删，不留悬浮 NPC。
+                print('[taxi] NPC 下车 结果=timeout')
+                DeleteNpcPed(ped)
                 session.passenger = nil
             end
         else
@@ -450,7 +799,6 @@ local function OnNpcState(data)
     if phase == 'completed' then
         if not Npc or Npc.tripId ~= data.trip_id then return end
         Npc.phase = 'completed'
-        Npc.leaveTasked = false
         RemoveNpcBlip()
         EnsureNpcTick(0)
     end
@@ -492,6 +840,11 @@ end
 
 RegisterNetEvent('taxi:client:state', function(data)
     if type(data) ~= 'table' then return end
+    -- #532：服务端只送原始数字，格式化只走 FormatFare / FormatTripTime / FormatDistance
+    -- （与热狗 FormatRentRemaining 同一套「Lua 算好、NUI 只显示」）。
+    local distanceM = NumberOr(data.distance_m, 0)
+    local elapsedSec = NumberOr(data.elapsed_sec, 0)
+    local fare = NumberOr(data.fare, 0)
     push({
         action = 'taxi',
         visible = data.visible == true,
@@ -501,6 +854,16 @@ RegisterNetEvent('taxi:client:state', function(data)
         detail = tostring(data.detail or ''),
         trip_id = type(data.trip_id) == 'string' and data.trip_id or nil,
         mode = type(data.mode) == 'string' and data.mode or nil,
+        has_meter = data.visible == true,
+        distance_m = distanceM,
+        elapsed_sec = elapsedSec,
+        fare = fare,
+        distance_text = FormatDistance(distanceM),
+        trip_time_text = FormatTripTime(elapsedSec),
+        fare_text = FormatFare(fare),
+        plate = type(data.plate) == 'string' and data.plate ~= '' and data.plate or nil,
+        destination_label = type(data.destination_label) == 'string'
+            and data.destination_label ~= '' and data.destination_label or nil,
     })
     if data.mode == 'shift' and data.phase == 'spawn_taxi' then
         SpawnShiftTaxi(data)
@@ -528,6 +891,7 @@ RegisterNetEvent('taxi:client:offer', function(data)
         title = '出租车 · 新单',
         detail = tostring(data.detail or '新单'),
         trip_id = type(data.trip_id) == 'string' and data.trip_id or nil,
+        has_meter = false,
     })
 end)
 

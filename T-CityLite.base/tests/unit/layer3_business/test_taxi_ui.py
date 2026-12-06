@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[3]  # T-CityLite.base/
@@ -30,6 +31,29 @@ def test_taxi_hud_is_wired_to_the_existing_cef_page():
     assert "TAXI_PHASES" in html, "HUD 没有阶段文案映射"
     # 反向：把 HUD 容器改名后，上面那条断言必须不再成立。
     assert 'id="taxi"' not in html.replace('id="taxi"', 'id="taxi-renamed"', 1)
+
+
+def test_taxi_panel_matches_hotdog_anchor_and_keeps_taxi_skin():
+    """#532：位置/尺寸与热狗 #status 完全一致；皮和数字格式仍是出租车自己的。"""
+    html = (QUEST / "html" / "vendor.html").read_text(encoding="utf-8")
+    compact = re.sub(r"\s+", "", html)
+    anchor = "position:absolute;left:26px;top:26px;width:340px;"
+    assert f"#status{{{anchor}" in compact, "热狗状态条锚点变了（#532 的参照值）"
+    assert f"#taxi{{{anchor}" in compact, (
+        "出租车面板没有用热狗同一套位置与尺寸语义（left:26px; top:26px; width:340px）"
+    )
+    # 黄黑计价器视觉保留：琥珀色描边/徽标仍在。
+    assert "rgba(251,191,36,.35)" in html, "出租车黄黑配色被一起改掉了（只该统一位置与尺寸）"
+    for element in ("tx-meter", "tx-distance", "tx-time", "tx-fare", "tx-dest", "tx-plate"):
+        assert f'id="{element}"' in html, f"出租车面板缺关键数字/信息元素 {element}"
+
+    client = (QUEST / "client" / "quest_taxi_client.lua").read_text(encoding="utf-8")
+    for formatter in ("FormatFare", "FormatTripTime", "FormatDistance"):
+        assert formatter in client, f"客户端缺格式化函数 {formatter}"
+    # 状态推送必须走同一套格式化函数，而不是 HTML/JS 各写一份。
+    assert "fare_text = FormatFare(" in client
+    assert "trip_time_text = FormatTripTime(" in client
+    assert "distance_text = FormatDistance(" in client
 
 
 def test_phone_card_has_request_accept_cancel_actions():
