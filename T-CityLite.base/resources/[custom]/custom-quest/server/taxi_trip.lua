@@ -462,13 +462,15 @@ function TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk, netId, reaso
     local id = tonumber(netId)
     local entity = (id and id > 0) and NetworkGetEntityFromNetworkId(id) or 0
     local valid = type(entity) == 'number' and entity ~= 0
+    local failReason = (not valid) and 'entity_missing' or nil
     if valid then
         local okExists, exists = pcall(DoesEntityExist, entity)
         valid = okExists and exists == true
+        if not valid then failReason = 'entity_missing' end
     end
     if valid then
         local okType, entityType = pcall(GetEntityType, entity)
-        if okType and type(entityType) == 'number' and entityType ~= 2 then valid = false end
+        if not (okType and type(entityType) == 'number' and entityType == 2) then valid = false; failReason = 'entity_type' end
     end
     if valid then
         local expectedHash = nil
@@ -480,7 +482,7 @@ function TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk, netId, reaso
             if okJoaat and type(value) == 'number' then expectedHash = value end
         end
         local okModel, entityModel = pcall(GetEntityModel, entity)
-        if expectedHash and (not okModel or entityModel ~= expectedHash) then valid = false end
+        if expectedHash and (not okModel or entityModel ~= expectedHash) then valid = false; failReason = 'model_mismatch' end
     end
     if valid then
         -- 网络归属：客户端生成的载具应归调用方所有；否则等于允许拿别人的车登记后回收。
@@ -489,7 +491,7 @@ function TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk, netId, reaso
         if callerSource and callerSource > 0 then
             local okOwner, owner = pcall(NetworkGetEntityOwner, entity)
             if okOwner and type(owner) == 'number' and owner ~= 0 and owner ~= callerSource then
-                valid = false
+                valid = false; failReason = 'owner_mismatch'
             end
         end
     end
@@ -504,7 +506,7 @@ function TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk, netId, reaso
             if type(bays) ~= 'table' or #bays == 0 then bays = shiftCabSpawns() end
             local bayDistance = math.huge
             bayIndex, bayDistance = nearestCabBay(bays, coords)
-            if not bayIndex or bayDistance > cfg.cabBayRadiusM then valid = false end
+            if not bayIndex or bayDistance > cfg.cabBayRadiusM then valid = false; failReason = 'off_bay' end
 
             local Player = getPlayer(nil, citizenid)
             local source = Player and Player.PlayerData and Player.PlayerData.source
@@ -513,14 +515,14 @@ function TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk, netId, reaso
                 local okPedCoords, pedCoords = pcall(GetEntityCoords, ped)
                 if okPedCoords and pedCoords
                     and shiftPointDistance(coords, pedCoords) > cfg.maxReportDistanceM then
-                    valid = false
+                    valid = false; failReason = 'far_from_driver'
                 end
             end
         end
     end
 
     if not valid then
-        local code = bayIndex and 'off_bay' or 'bad_netid'
+        local code = failReason or 'bad_netid'
         failShiftSpawn(citizenid, code)
         return false, code
     end
