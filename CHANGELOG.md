@@ -62,6 +62,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Fixed
+- **出租车班次车随机出现在附近：改为固定车位表 + 空位检测（#526 跟进）**：
+  taxi_shift 模板新增 cabSpawns（Downtown Cab Co. 三个带朝向的车位，沿用上游 qb-taxijob）；
+  生成请求经既有 `taxi:client:state` 把车位表单播给客户端，客户端按顺序挑第一个空的
+  （`GetClosestVehicle` 3 m 内无车，且 `IsPointClearOfEntity` 不挡），在该车位按 h 生成，
+  不再用 `GetNthClosestVehicleNode` 随机找路口。全占满回报 `no_clear_bay`，服务端打
+  `[taxi] 发车失败 原因=no_clear_bay` 并提示「车位都占满了」。服务端复验从「离车行
+  ≤150 m」收紧为「距任一车位 ≤ 8 m」，成功日志新增 `车位=<n>`。
+  新增 taxi_cab_bay_probe.lua 真跑客户端的车位选择（第 1 个被占 → 第 2 个、全占 →
+  `no_clear_bay`）；班次探针覆盖距车位 5 m 通过 / 12 m 拒绝。反向控制：空位判断改恒真、
+  `no_clear_bay` 改名、阈值改回 40 m、成功日志去掉车位序号，探针都必须红。
+  中文字符集已重跑字体子集。
 - **出租车四连：#526 —— 不发车 / 接客点在水里 / 里程费恒 0 / 车行位置**：
   ① 报到 / 发车 / 收班交互点搬到 Downtown Cab Co.（902.8, -163.3, 74.0）；
   ② 发车改为客户端生成 —— 下行复用既有 `taxi:client:state`（不新增下行 net event），

@@ -106,7 +106,10 @@ TaxiTrip.Config.shift = {
     model = 'taxi',
     platePrefix = 'TX',
     spawnTimeoutMs = 10000,     -- 客户端 10 s 内不回报 → 发车失败
-    maxReportDistanceM = 150.0, -- 回报的实体必须离车行/司机这么近（防登记他人车辆）
+    -- #526 跟进：实体必须落在模板 cabSpawns 的某个车位 8 m 内。旧的「离车行 ≤150 m」太松，
+    -- 随机路口生成的坐标也能过 —— 真机表现就是车「随机出现在附近」。
+    cabBayRadiusM = 8.0,
+    maxReportDistanceM = 150.0, -- 实体还必须离司机这么近（防登记他人车辆）
 }
 
 local STATES = {
@@ -323,6 +326,26 @@ local function shiftDepot()
     return nil
 end
 
+--- 固定车位表只从模板读（config/quests/taxi_shift.lua 的 cabSpawns）。
+---@return table[] { { x, y, z, h }, ... }
+local function shiftCabSpawns()
+    if type(QuestRegistry) ~= 'table' or type(QuestRegistry.GetTemplate) ~= 'function' then
+        return {}
+    end
+    local template = QuestRegistry.GetTemplate(SHIFT_QUEST_ID)
+    local raw = type(template) == 'table' and template.cabSpawns or nil
+    local bays = {}
+    for _, bay in ipairs(type(raw) == 'table' and raw or {}) do
+        if type(bay) == 'table' then
+            local x, y, z = tonumber(bay.x), tonumber(bay.y), tonumber(bay.z)
+            if x and y and z then
+                bays[#bays + 1] = { x = x, y = y, z = z, h = tonumber(bay.h) or 0.0 }
+            end
+        end
+    end
+    return bays
+end
+
 --- 两点距离（不依赖 vector3；探针没有 vector3 也能跑）。
 ---@param a table|nil { x, y, z }
 ---@param b table|nil { x, y, z }
@@ -340,6 +363,22 @@ local function shiftPointDistance(a, b)
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
+--- 最近车位：返回序号（从 1 开始）与距离；没有车位时序号为 nil。
+---@param cabSpawns table[]
+---@param coords table|vector3
+---@return number|nil index
+---@return number distance
+local function nearestCabBay(cabSpawns, coords)
+    local bestIndex, bestDistance = nil, math.huge
+    for index, bay in ipairs(cabSpawns or {}) do
+        local distance = shiftPointDistance(coords, bay)
+        if distance < bestDistance then
+            bestIndex, bestDistance = index, distance
+        end
+    end
+    return bestIndex, bestDistance
+end
+
 --- 发车失败一律留痕（#526）：客户端回报失败、10 s 无回报、netId 复验不过都走这里。
 --- 失败必须让玩家看见，否则又回到「接了任务没反应」。
 ---@param citizenid string
@@ -352,7 +391,14 @@ local function failShiftSpawn(citizenid, reason)
     local Player = getPlayer(nil, citizenid)
     local source = Player and Player.PlayerData and Player.PlayerData.source
     if source and source > 0 then
-        TriggerClientEvent('QBCore:Notify', source, '班次车辆没准备好，请稍后再试', 'error')
+        -- 失败原因要能让玩家采取行动：车位全占满和「车没准备好」不是一回事。
+        local text = '班次车辆没准备好，请稍后再试'
+        if reason == 'no_clear_bay' then
+            text = '出租车行的车位都占满了，请稍后再试'
+        elseif reason == 'no_cab_spawns' then
+            text = '出租车行没有可用车位，请联系管理员'
+        end
+        TriggerClientEvent('QBCore:Notify', source, text, 'error')
     end
 end
 
@@ -447,13 +493,19 @@ function TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk, netId, reaso
             end
         end
     end
+    local bayIndex = nil
     if valid then
         local okCoords, coords = pcall(GetEntityCoords, entity)
-        local depot = record.depot or shiftDepot()
-        if okCoords and coords then
-            if depot and shiftPointDistance(coords, depot) > cfg.maxReportDistanceM then
-                valid = false
-            end
+        if not okCoords or not coords then
+            valid = false
+        else
+            -- #526 跟进：实体必须落在模板车位之一 8 m 内。随机路口生成的坐标在这里被拒。
+            local bays = record.cabSpawns
+            if type(bays) ~= 'table' or #bays == 0 then bays = shiftCabSpawns() end
+            local bayDistance = math.huge
+            bayIndex, bayDistance = nearestCabBay(bays, coords)
+            if not bayIndex or bayDistance > cfg.cabBayRadiusM then valid = false end
+
             local Player = getPlayer(nil, citizenid)
             local source = Player and Player.PlayerData and Player.PlayerData.source
             local ped = source and GetPlayerPed(source) or 0
@@ -468,8 +520,9 @@ function TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk, netId, reaso
     end
 
     if not valid then
-        failShiftSpawn(citizenid, 'bad_netid')
-        return false, 'bad_netid'
+        local code = bayIndex and 'off_bay' or 'bad_netid'
+        failShiftSpawn(citizenid, code)
+        return false, code
     end
 
     record.netId = id
@@ -487,9 +540,10 @@ function TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk, netId, reaso
         })
     end
 
+    record.bay = bayIndex
     local depot = record.depot or shiftDepot() or { x = 0.0, y = 0.0, z = 0.0 }
-    print(('[taxi] 发车 cid=%s 车牌=%s 车行=(%.0f,%.0f,%.0f) 钥匙=%s'):format(
-        maskCitizenid(citizenid), record.plate, depot.x, depot.y, depot.z,
+    print(('[taxi] 发车 cid=%s 车位=%d 车牌=%s 车行=(%.0f,%.0f,%.0f) 钥匙=%s'):format(
+        maskCitizenid(citizenid), bayIndex or 0, record.plate, depot.x, depot.y, depot.z,
         keyOk and 'ok' or 'none'))
     return true, nil
 end
@@ -498,7 +552,7 @@ end
 --- 幂等：已有存活班次车或正在等客户端回报时直接返回，不请求第二辆。
 ---@param citizenid string
 ---@return boolean ok
----@return string|nil reason already_spawned / bad_citizenid / no_player / no_depot / pending
+---@return string|nil reason already_spawned / bad_citizenid / no_player / no_depot / no_cab_spawns / pending
 function TaxiTrip.SpawnShiftTaxi(citizenid)
     if type(citizenid) ~= 'string' or citizenid == '' then return false, 'bad_citizenid' end
     local existing = ShiftVehicles[citizenid]
@@ -518,6 +572,11 @@ function TaxiTrip.SpawnShiftTaxi(citizenid)
         failShiftSpawn(citizenid, 'no_depot')
         return false, 'no_depot'
     end
+    local cabSpawns = shiftCabSpawns()
+    if #cabSpawns == 0 then
+        failShiftSpawn(citizenid, 'no_cab_spawns')
+        return false, 'no_cab_spawns'
+    end
 
     local cfg = TaxiTrip.Config.shift
     ShiftSpawnSeq = ShiftSpawnSeq + 1
@@ -530,6 +589,7 @@ function TaxiTrip.SpawnShiftTaxi(citizenid)
         spawnedAt = os.time(),
         pending = true,
         depot = depot,
+        cabSpawns = cabSpawns,
     }
 
     TriggerClientEvent('taxi:client:state', source, {
@@ -543,6 +603,7 @@ function TaxiTrip.SpawnShiftTaxi(citizenid)
         plate = plate,
         model = cfg.model,
         depot = { x = depot.x, y = depot.y, z = depot.z },
+        cab_spawns = cabSpawns,
         timeout_ms = cfg.spawnTimeoutMs,
     })
 
