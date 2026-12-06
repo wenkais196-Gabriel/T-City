@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **身份/公职/资质 L4 设计稿 + 选型报告 + 施工路线**：新增 `docs/server-design/14-identity-authority.md`
+  （身份只提供事实、权限由动词决定；`branch/agency/rank/jurisdiction` 四维公职；`skill/permit` 两轴资质；
+  五套存储收敛为单一权威）、`docs/research/2026-12-identity-refactor-vs-projection.md`
+  （大爆炸 2.75 / 纯投影 3.55 / 渐进重构 4.08，结论：目标重构、投影先行、逐 verb 切换）、
+  `docs/plan/identity-authority/01-plan.md` 与 `02-build-plan.md`（S1–S8、依赖树、验收与反例）。
+  对应 epic 与切片 issue 已按 Issue 标准建立，链头 S1 可开工，其余 `status:blocked`。
 - **冬季季氛围乐：default 池换成 WINTER SUITE 六首**：`late_night_kitchen_light`、
   `midnight_window_light`、`snow_against_the_glass`、`the_cold_perimeter`、`the_thaw`、
   `umbrella_for_one`，共 17MB，44.1kHz / 192kbps 立体声，与旧 5 首同一母带口径

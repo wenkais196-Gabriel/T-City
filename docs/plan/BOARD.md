@@ -47,6 +47,7 @@
 | [两个遗留问题：调研 → 方案 → 验证（2026-10-31）](../police/plans/2026-10-31-quest-storyengine-and-sonar.md) | active | 单片 | 1 | 0 | - | 2026-11-17 |
 | [计划：剧情抉择 UI 重构（decision surface）](../police/plans/2026-11-01-decision-ui-refactor.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-11-17 |
 | [Agent 模块化施工计划（M1–M7）](agent-module-execution.md) | draft | 单片 | 0 | 0 | 整体 未开始 | 2026-11-17 |
+| [计划：身份 / 公职 / 资质 —— 施工路线（S1–S8）](identity-authority/01-plan.md) | draft | 8 | 0 | 0 | S1 未开始 | 2026-12-06 |
 | [计划：S1 组织金库地基（industry treasury）](industry-ops/01-plan.md) | draft | 6 | 6 | 0 | - | 2026-11-25 |
 | [计划：S2 设施 / 工位 / 库存（industry facility）](industry-ops/02-plan.md) | draft | 6 | 6 | 0 | - | 2026-11-25 |
 | [计划：S3 离线生产（惰性结算 + 库存上限）](industry-ops/03-plan.md) | draft | 6 | 6 | 0 | - | 2026-11-26 |
@@ -68,6 +69,7 @@
 | [调研 + 计划：任务 App 的「可发现性」与平板详情栏](../client/plans/2026-10-27-quests-app-review.md) | archived | 未登记 | 0 | 0 | - | - |
 | [车机中控的输入管线审查（2026-10-31）](../client/plans/2026-10-31-dashboard-input-pipeline.md) | archived | 未登记 | 0 | 0 | - | - |
 | [P1-5 二期施工计划：金额写路径收敛（拒绝语义）](../engineering/2026-11-foundation-p1-5b-money-path-plan.md) | final | 未登记 | 0 | 0 | - | - |
+| [施工 brief：身份 / 公职 / 资质（S1–S8）](identity-authority/02-build-plan.md) | draft | 未登记 | 0 | 0 | - | - |
 | [下一轮（2026-12 → 2027-01）：可运营化与收口](next-wave/00-index.md) | active | 未登记 | 0 | 0 | - | - |
 | [候选清单（2026-11-27 盘点）](next-wave/01-candidates.md) | active | 未登记 | 0 | 0 | - | - |
 | [分片建议：issue 草稿（按依赖排序）](next-wave/02-shards.md) | active | 未登记 | 0 | 0 | - | - |

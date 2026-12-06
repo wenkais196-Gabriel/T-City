@@ -36,6 +36,7 @@ review_by: 2027-04-30
 | 11 | [工作平板](11-work-tablet.md) | 手机和平板是同一台设备的两种形态：surface、pane 契约与不变量 | 系统层（方案细化中） |
 | 12 | [产业运营与组织运营](12-industry-operations.md) | 组织缺的是"自己的钱"不是玩法：账本 → 设施 → 配额 → 周期转生 | 系统层（MVP 设计稿，未排期） |
 | 13 | [组织资金归属](13-org-money-ownership.md) | 一个经济实体只有一处余额：产业组织 `org_treasury` / 服务机构 `job` 账户 | 系统层（S5 已落地） |
+| 14 | [身份、公职与资质](14-identity-authority.md) | 身份只提供事实，权限由动词决定：office / qualification / affiliation 三轴 | 系统层（L4 设计稿，待施工） |
 
 ---
 
