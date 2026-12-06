@@ -412,6 +412,7 @@ function M.taxi_shift_registry(state)
 end
 
 --- #522 的 taxi_shift 模板（车行坐标与生产 config 同值）。
+--- #526 跟进：模板带固定车位表；服务端复验必须能读到它。
 ---@return table
 function M.taxi_shift_template()
     return {
@@ -421,6 +422,11 @@ function M.taxi_shift_template()
             { id = 'step_report_in', data = { coords = { x = 902.8, y = -163.3, z = 74.0 } } },
             { id = 'step_serve_trips', data = {} },
             { id = 'step_return_depot', data = {} },
+        },
+        cabSpawns = {
+            { x = 899.0837, y = -180.4414, z = 73.4115, h = 238.7553 },
+            { x = 895.6, y = -176.2, z = 73.4, h = 238.0 },
+            { x = 903.0, y = -184.6, z = 73.4, h = 238.0 },
         },
     }
 end

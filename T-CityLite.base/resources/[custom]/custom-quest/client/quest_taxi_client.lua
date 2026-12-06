@@ -11,8 +11,9 @@
 --   * 不新增 net event，全部复用 taxi:client:state；订单取消/班次结束一次清掉所有 NPC
 --     （对齐热狗摊 #507 的 clear_all）。
 --
--- 班次车生成（#526）复用同一条 taxi:client:state 下行：服务端请求、客户端在车行
--- 附近找路边节点生成并回报 netId，不新增下行 net event。
+-- 班次车生成（#526 跟进）复用同一条 taxi:client:state 下行：服务端请求、客户端在
+-- 模板的**固定车位**里挑第一个空的生成并回报 netId，不新增下行 net event。
+-- 不再随机找路口节点 —— 那样车会出现在「车行附近的随机位置」。
 --
 -- 主循环：SetTimeout 链增量推进，空闲时完全不排下一拍；不新开无限循环、也不空转等待。
 
@@ -456,8 +457,8 @@ local function OnNpcState(data)
 end
 
 -- ==============================================================
--- 班次出租车生成（#526）：服务端单播 taxi:client:state 请求，客户端在车行附近的
--- 路边节点生成；netId 就绪后回报 taxi:server:shiftSpawnResult。
+-- 班次出租车生成（#526 跟进）：服务端单播 taxi:client:state 请求，客户端在请求携带的
+-- **固定车位表**里按顺序挑第一个空的生成；netId 就绪后回报 taxi:server:shiftSpawnResult。
 -- 模型加载 / netId 等待都用 SetTimeout 链，不新开 Wait 忙等。
 -- ==============================================================
 
@@ -487,39 +488,51 @@ local function WaitForShiftNetId(vehicle, deadline, cb)
     SetTimeout(SHIFT_POLL_MS, function() WaitForShiftNetId(vehicle, deadline, cb) end)
 end
 
---- 车行附近的路边生成点：优先第 nth 个最近道路节点，取第一个没被车占住的；
---- 原生不可用时退回 GetClosestVehicleNode。坐标会写进日志，真机可直接核对。
-local function FindShiftRoadSpot(depot)
-    for nth = 1, 5 do
-        local ok, found, pos, heading = pcall(GetNthClosestVehicleNode,
-            depot.x, depot.y, depot.z, nth, 0, 0, 0)
-        local coords = ok and ToVec3(pos) or nil
-        if NativeBool(found) and coords then
-            local okClosest, vehicle = pcall(GetClosestVehicle,
-                coords.x, coords.y, coords.z, 3.5, 0, 70)
-            if not (okClosest and type(vehicle) == 'number' and vehicle ~= 0) then
-                return {
-                    x = coords.x, y = coords.y, z = coords.z,
-                    heading = tonumber(heading) or 0.0, node = nth,
-                }
+-- [taxi-cab-bay] begin
+-- 固定车位选择：按配置顺序返回第一个空车位。
+-- 空位判据：3 m 内没有载具（GetClosestVehicle），且原生可用时 IsPointClearOfEntity 不挡。
+-- 原生不存在 / 参数不兼容时按「不挡」处理 —— 主判据是 GetClosestVehicle，不能因此不发车。
+local CAB_BAY_BLOCK_RADIUS_M = 3.0
+local CAB_BAY_VEHICLE_TYPE = 71   -- 载具类别过滤：只把汽车/摩托算占用
+
+local function IsCabBayClear(x, y, z)
+    local okVehicle, vehicle = pcall(GetClosestVehicle,
+        x, y, z, CAB_BAY_BLOCK_RADIUS_M, 0, CAB_BAY_VEHICLE_TYPE)
+    if not okVehicle or type(vehicle) ~= 'number' or vehicle ~= 0 then return false end
+    local okClear, clear = pcall(IsPointClearOfEntity, x, y, z)
+    if okClear and (clear == false or clear == 0) then return false end
+    return true
+end
+
+--- 按顺序挑第一个空车位。返回 (序号, 车位) 或 (nil, 原因)。
+--- 原因只有 no_cab_spawns（服务端没给车位表）与 no_clear_bay（全占满）两种。
+---@param cabSpawns table|nil { { x, y, z, h }, ... }
+---@return number|nil index
+---@return table|string bayOrReason
+local function pickClearCabBay(cabSpawns)
+    local bays = {}
+    for _, bay in ipairs(type(cabSpawns) == 'table' and cabSpawns or {}) do
+        if type(bay) == 'table' then
+            local x, y, z = tonumber(bay.x), tonumber(bay.y), tonumber(bay.z)
+            if x and y and z then
+                bays[#bays + 1] = { x = x, y = y, z = z, h = tonumber(bay.h) or 0.0 }
             end
         end
     end
-    local ok, found, pos = pcall(GetClosestVehicleNode, depot.x, depot.y, depot.z, 0, 100.0, 0)
-    local coords = ok and ToVec3(pos) or nil
-    if NativeBool(found) and coords then
-        return { x = coords.x, y = coords.y, z = coords.z, heading = 0.0, node = 0 }
+    if #bays == 0 then return nil, 'no_cab_spawns' end
+    for index, bay in ipairs(bays) do
+        if IsCabBayClear(bay.x, bay.y, bay.z) then return index, bay end
     end
-    return nil
+    return nil, 'no_clear_bay'
 end
+-- [taxi-cab-bay] end
 
 local function SpawnShiftTaxi(data)
     if type(data) ~= 'table' then return end
     local requestId = tostring(data.request_id or '')
     local plate = tostring(data.plate or '')
     local modelName = tostring(data.model or 'taxi')
-    local depot = ToVec3(data.depot)
-    if requestId == '' or not depot then return end
+    if requestId == '' then return end
     if ShiftSpawnPending == requestId then return end
     ShiftSpawnPending = requestId
 
@@ -532,14 +545,15 @@ local function SpawnShiftTaxi(data)
             return
         end
 
-        local spot = FindShiftRoadSpot(depot)
-        if not spot then
+        local bayIndex, bayOrReason = pickClearCabBay(data.cab_spawns)
+        if not bayIndex then
             SetModelAsNoLongerNeeded(model)
-            ReportShiftSpawn(requestId, false, 0, 'no_spawn_point')
+            ReportShiftSpawn(requestId, false, 0, bayOrReason)
             return
         end
+        local bay = bayOrReason
 
-        local vehicle = CreateVehicle(model, spot.x, spot.y, spot.z, spot.heading, true, false)
+        local vehicle = CreateVehicle(model, bay.x, bay.y, bay.z, bay.h, true, false)
         SetModelAsNoLongerNeeded(model)
         if not vehicle or vehicle == 0 then
             ReportShiftSpawn(requestId, false, 0, 'create_failed')
@@ -552,8 +566,8 @@ local function SpawnShiftTaxi(data)
         pcall(SetVehicleHasBeenOwnedByPlayer, vehicle, true)
         pcall(SetVehicleNeedsToBeHotwired, vehicle, false)
 
-        print(('[quest-taxi] 🚕 班次车已生成 车牌=%s 车行=(%.1f,%.1f,%.1f) 车辆=(%.1f,%.1f,%.1f) 节点=%d'):format(
-            plate, depot.x, depot.y, depot.z, spot.x, spot.y, spot.z, spot.node or 0))
+        print(('[quest-taxi] 🚕 班次车已生成 车牌=%s 车位=%d 车辆=(%.1f,%.1f,%.1f) 朝向=%.1f'):format(
+            plate, bayIndex, bay.x, bay.y, bay.z, bay.h))
 
         WaitForShiftNetId(vehicle, GetGameTimer() + SHIFT_NETID_TIMEOUT_MS, function(netId)
             if not netId or netId == 0 then

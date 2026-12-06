@@ -60,11 +60,14 @@ local function countSpawnRequests()
     return count
 end
 
---- 模拟客户端成功生成：造实体 → 回报 netId。
-local function simulateClientSpawn(citizenid, request)
+--- 模拟客户端成功生成：在请求里的第 bayIndex 个车位（可偏移）造实体 → 回报 netId。
+local function simulateClientSpawn(citizenid, request, bayIndex, dx, dy, dz)
     assert(type(request) == 'table', '缺少 spawn 请求')
     local payload = request.payload
-    local entity = newVehicleEntity(payload.depot.x, payload.depot.y, payload.depot.z)
+    local bays = type(payload.cab_spawns) == 'table' and payload.cab_spawns or {}
+    local bay = bays[bayIndex or 1]
+    assert(type(bay) == 'table', 'spawn 请求没带车位表')
+    local entity = newVehicleEntity(bay.x + (dx or 0), bay.y + (dy or 0), bay.z + (dz or 0))
     local netId = lib.taxi_netid(state, entity)
     local ok = TaxiTrip.CompleteShiftSpawn(citizenid, payload.request_id, true, netId, nil)
     return ok, entity, netId
@@ -93,6 +96,14 @@ check('SHIFT_SPAWN_REQUEST_USES_DEPOT',
         and ('%.1f,%.1f,%.1f'):format(request.payload.depot.x, request.payload.depot.y,
             request.payload.depot.z) or 'nil'))
 
+-- #526 跟进：生成请求必须带固定车位表（客户端不再随机找路口节点）。
+check('SHIFT_SPAWN_REQUEST_HAS_CAB_BAYS',
+    request ~= nil and type(request.payload.cab_spawns) == 'table'
+        and #request.payload.cab_spawns == 3
+        and type(request.payload.cab_spawns[1].h) == 'number',
+    ('bays=%s'):format(tostring(request and request.payload.cab_spawns
+        and #request.payload.cab_spawns)))
+
 local spawnOk, spawnedEntity, spawnedNetId = simulateClientSpawn(cidA, request)
 check('SHIFT_CLIENT_SPAWN_COMPLETES', spawnOk == true and spawnedNetId ~= nil,
     ('ok=%s entity=%s netId=%s'):format(tostring(spawnOk), tostring(spawnedEntity),
@@ -118,6 +129,7 @@ local spawnLogs = lib.logs(captured, '[taxi] 发车', logStart)
 check('SHIFT_SPAWN_LOG_LINE',
     #spawnLogs == 1
         and spawnLogs[1]:find('cid=**0001', 1, true) ~= nil
+        and spawnLogs[1]:find('车位=1', 1, true) ~= nil
         and spawnLogs[1]:find('车牌=TX00001', 1, true) ~= nil
         and spawnLogs[1]:find('车行=(903,-163,74)', 1, true) ~= nil,
     ('lines=%d: %s'):format(#spawnLogs, table.concat(spawnLogs, ' | ')))
@@ -201,6 +213,41 @@ check('SHIFT_START_FAILURE_NO_PLAYER_LOG',
     #fLogs == 1 and fLogs[1]:find('cid=**0006', 1, true) ~= nil
         and fLogs[1]:find('原因=no_player', 1, true) ~= nil,
     ('lines=%d: %s'):format(#fLogs, table.concat(fLogs, ' | ')))
+
+-- ── 3.5 服务端复验：实体必须落在某个车位的 8 m 内（#526 跟进） ────────────
+-- 距车位 5 m 通过、12 m 拒绝；随机路口生成的坐标过不了这一条。
+local cidJ = 'cid-baynear0010'
+lib.taxi_player(state, 11, cidJ, 'miner')
+lib.taxi_quest(state, cidJ, 'step_serve_trips')
+local jStart = #captured.output
+local jRequested = TaxiTrip.SpawnShiftTaxi(cidJ)
+local jRequest = lastSpawnRequest()
+local jOk = simulateClientSpawn(cidJ, jRequest, 2, 3.0, 4.0, 0.0)   -- 5 m
+local jLogs = lib.logs(captured, '[taxi] 发车', jStart)
+check('SHIFT_SPAWN_NEAR_BAY_ACCEPTED',
+    jRequested == true and jOk == true and #jLogs == 1
+        and jLogs[1]:find('车位=2', 1, true) ~= nil,
+    ('requested=%s ok=%s lines=%d: %s'):format(tostring(jRequested), tostring(jOk),
+        #jLogs, table.concat(jLogs, ' | ')))
+
+local cidK = 'cid-bayfar0011'
+lib.taxi_player(state, 12, cidK, 'miner')
+lib.taxi_quest(state, cidK, 'step_serve_trips')
+local kStart = #captured.output
+local kRequested = TaxiTrip.SpawnShiftTaxi(cidK)
+local kRequest = lastSpawnRequest()
+local kBay = kRequest.payload.cab_spawns[1]
+local kEntity = newVehicleEntity(kBay.x + 12.0, kBay.y, kBay.z)
+local kNetId = lib.taxi_netid(state, kEntity)
+local kOk, kCode = TaxiTrip.CompleteShiftSpawn(
+    cidK, kRequest.payload.request_id, true, kNetId, nil)
+local kLogs = lib.logs(captured, '[taxi] 发车失败', kStart)
+check('SHIFT_SPAWN_FAR_BAY_REJECTED',
+    kRequested == true and kOk == false and kCode == 'off_bay'
+        and #kLogs == 1 and kLogs[1]:find('原因=off_bay', 1, true) ~= nil,
+    ('requested=%s ok=%s code=%s lines=%d: %s'):format(
+        tostring(kRequested), tostring(kOk), tostring(kCode),
+        #kLogs, table.concat(kLogs, ' | ')))
 
 -- ── 4. 任务结束 → 收车（entity-registry 回收） ───────────────────────
 local cidG = 'cid-release0007'
