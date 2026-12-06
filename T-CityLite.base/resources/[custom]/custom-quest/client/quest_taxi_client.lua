@@ -560,6 +560,11 @@ local function SpawnShiftTaxi(data)
             return
         end
 
+        -- 真机 2026-12-06：服务端拿 netId 常常解析不到实体。显式登记成网络实体，
+        -- 并把控制权留在本客户端，服务端随后才能 NetworkGetEntityFromNetworkId 命中。
+        pcall(NetworkRegisterEntityAsNetworked, vehicle)
+        pcall(SetEntityAsMissionEntity, vehicle, true, true)
+        pcall(NetworkRequestControlOfEntity, vehicle)
         pcall(SetVehicleOnGroundProperly, vehicle)
         pcall(SetEntityAsMissionEntity, vehicle, true, true)
         pcall(SetVehicleNumberPlateText, vehicle, plate)

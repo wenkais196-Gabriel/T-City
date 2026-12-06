@@ -2367,7 +2367,23 @@ RegisterNetEvent('taxi:server:shiftSpawnResult', function(requestId, spawnOk, ne
     if not Player or type(Player.PlayerData) ~= 'table' then return end
     local citizenid = Player.PlayerData.citizenid
     if type(citizenid) ~= 'string' or citizenid == '' then return end
-    TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk == true, netId, reason)
+
+    -- 真机 2026-12-06：客户端刚创建的载具，服务端这一帧常常还解析不到 netId
+    -- （entity_missing）。实体同步有几帧延迟，这里按 150 ms × 12 次复核，
+    -- 而不是立刻判死 —— 否则每次报到都会假失败。
+    local attempt = 0
+    local function verify()
+        attempt = attempt + 1
+        local id = tonumber(netId)
+        local resolved = (id and id > 0) and NetworkGetEntityFromNetworkId(id) or 0
+        local ready = type(resolved) == 'number' and resolved ~= 0
+        if not ready and attempt < 12 and SetTimeout then
+            SetTimeout(150, verify)   -- 只等实体同步，不重复走结算/失败路径
+            return
+        end
+        TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk == true, netId, reason)
+    end
+    verify()
 end)
 
 -- 断线：行程不能悬着。乘客掉线 → 取消（不收费）；司机掉线 → 取消并通知乘客。
