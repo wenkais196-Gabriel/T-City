@@ -96,8 +96,12 @@ function Test-Tcp([string]$TargetHost, [int]$Port, [int]$TimeoutMs = 1500) {
 function Get-ResourceList {
     try {
         $info = Invoke-RestMethod -Uri 'http://127.0.0.1:30130/info.json' -TimeoutSec 3
+        # 冷启动瞬间 info.json 可能返回没有 resources 的对象（或压根是 HTML）。
+        # 缺字段时返回 $null，让调用方走「未响应」分支，而不是在 StrictMode 下炸 .Count。
+        if ($null -eq $info -or $null -eq $info.resources) { return @() }
+        # 返回数组；调用方统一用 @(...) 兜住「单元素数组被展开成标量」的情况
         return @($info.resources)
-    } catch { return $null }
+    } catch { return @() }
 }
 
 # 真正的"起来了"判据是**端口在听**，不是 PID 存在。
@@ -146,8 +150,8 @@ function Show-Status {
         Write-Bad '进程不存在'
     }
 
-    $res = Get-ResourceList
-    if ($null -eq $res) {
+    $res = @(Get-ResourceList)
+    if ($res.Length -eq 0) {
         Write-Bad '未响应'
     } else {
         Write-Ok "资源 $($res.Count) 个"
@@ -335,12 +339,12 @@ function Wait-ResourceLoad([int]$Timeout) {
     $stableSince = $null
     $requiredStable = $null   # 关键资源连续可见的起点
     while ((Get-Date) -lt $deadline) {
-        $res = Get-ResourceList
-        if ($null -eq $res) {
+        $res = @(Get-ResourceList)
+        if ($res.Length -eq 0) {
             Start-Sleep -Seconds 5
             continue
         }
-        if ($res.Count -ne $lastCount) {
+        if (@($res).Count -ne $lastCount) {
             $elapsed = [int]((Get-Date) - $start).TotalSeconds
             Write-Host ("   … {0,3}s  资源 {1}" -f $elapsed, $res.Count)
             $lastCount = $res.Count
@@ -364,7 +368,9 @@ function Wait-ResourceLoad([int]$Timeout) {
 
 function Report-BootChecks($res, [int]$Timeout) {
     # 启动自检：关键资源是否齐全、本次启动后有没有 SCRIPT ERROR、oxmysql 有没有抢跑。
-    if ($null -eq $res) { throw "服务端在 $Timeout 秒内没有响应 :30130" }
+    # 调用方传 @(Get-ResourceList)：空数组等于「没响应」，不要用 $null 判（StrictMode 下更稳）。
+    $res = @($res)
+    if ($res.Length -eq 0) { throw "服务端在 $Timeout 秒内没有响应 :30130" }
 
     $fail = 0
     $missing = @($Required | Where-Object { $res -notcontains $_ })
@@ -395,7 +401,7 @@ function Report-BootChecks($res, [int]$Timeout) {
 function Wait-Ready([int]$Timeout) {
     Write-Step '等资源加载完成'
     Wait-ResourceLoad $Timeout
-    Report-BootChecks (Get-ResourceList) $Timeout
+    Report-BootChecks @(Get-ResourceList) $Timeout
 }
 # ── 主流程 ─────────────────────────────────────────────────────────────────
 try {
@@ -405,7 +411,19 @@ try {
     Ensure-DockerEngine
     Ensure-Database
     Start-Server
-    if (Test-Tcp '127.0.0.1' 30130) { Wait-Ready $TimeoutSeconds }
+    if (Test-Tcp '127.0.0.1' 30130) {
+        try {
+            Wait-Ready $TimeoutSeconds
+        } catch {
+            $msg = $_.Exception.Message
+            # 真问题（关键资源缺失 / SCRIPT ERROR / oxmysql 抢跑 / 端口不响应）必须失败退出；
+            # 脚本自身的意外异常（例如冷启动瞬间 info.json 形状异常导致的 .Count 崩）
+            # 不能把"服务端其实起来了"报成启动失败 —— 2026-12-05 真机就撞过一次。
+            if ($msg -like '启动自检未通过*' -or $msg -like '服务端在*没有响应*') { throw }
+            Write-Warn2 "自检没跑完：$msg"
+            Write-Warn2 '端口在听，服务端已经起来了；自检失败不影响运行，稍后用 .\start.cmd -Status 复核'
+        }
+    }
     exit 0
 } catch {
     Write-Bad $_.Exception.Message
