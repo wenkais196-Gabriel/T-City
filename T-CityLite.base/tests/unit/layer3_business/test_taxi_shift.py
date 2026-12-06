@@ -36,6 +36,7 @@ from lua_probe import BASE
 QUEST = BASE / "resources" / "[custom]" / "custom-quest"
 MODULE = BASE / "resources" / "[custom]" / "custom-vehicles"
 SOURCE = QUEST / "server" / "taxi_trip.lua"
+COMMON = QUEST / "server" / "quest_shift_common.lua"
 CLIENT = QUEST / "client" / "quest_taxi_client.lua"
 SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
 CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
@@ -105,6 +106,7 @@ def write_mutant(tmp_path: Path, old: str, new: str) -> Path:
     assert old in source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
     resource = tmp_path / "mutant-resource"
     (resource / "server").mkdir(parents=True)
+    shutil.copyfile(COMMON, resource / "server" / COMMON.name)
     (resource / "server" / "taxi_trip.lua").write_text(
         source.replace(old, new, 1), encoding="utf-8"
     )
@@ -119,6 +121,7 @@ def write_client_mutant(tmp_path: Path, old: str, new: str) -> Path:
     assert old in client_source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
     resource = tmp_path / "mutant-resource"
     (resource / "server").mkdir(parents=True)
+    shutil.copyfile(COMMON, resource / "server" / COMMON.name)
     shutil.copyfile(SOURCE, resource / "server" / "taxi_trip.lua")
     (resource / "client").mkdir(parents=True)
     (resource / "client" / "quest_taxi_client.lua").write_text(
@@ -189,6 +192,8 @@ def test_taxi_shift_probe_invariants_hold():
         "NPC_FSM_VEHICLE_GONE_BACK_TO_WAIT",
         "NPC_ALIGHT_OK_WITHIN_2S",
         "NPC_ALIGHT_TIMEOUT_DELETES",
+        # S5a：模板缺失时的押金兜底必须钉住
+        "SHIFT_CONFIG_DEPOSIT_IS_200",
         # #532：HUD 数字格式（与热狗 FormatRentRemaining 同一套 Lua 格式化）
         "TAXI_FORMAT_FARE",
         "TAXI_FORMAT_TRIP_TIME",

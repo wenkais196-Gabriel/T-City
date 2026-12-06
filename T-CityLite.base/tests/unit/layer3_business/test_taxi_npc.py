@@ -28,6 +28,7 @@ from lua_probe import BASE
 REPO = BASE.parent
 QUEST = BASE / "resources" / "[custom]" / "custom-quest"
 SERVER = QUEST / "server" / "taxi_trip.lua"
+COMMON = QUEST / "server" / "quest_shift_common.lua"
 CLIENT = QUEST / "client" / "quest_taxi_client.lua"
 PROBE = Path(__file__).resolve().parent / "fixtures" / "taxi_npc_probe.lua"
 LUA = shutil.which("lua5.4")
@@ -67,6 +68,7 @@ def write_mutant(tmp_path: Path, old: str, new: str) -> Path:
     assert old in source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
     resource = tmp_path / "mutant-resource"
     (resource / "server").mkdir(parents=True)
+    shutil.copyfile(COMMON, resource / "server" / COMMON.name)
     (resource / "server" / "taxi_trip.lua").write_text(
         source.replace(old, new, 1), encoding="utf-8"
     )

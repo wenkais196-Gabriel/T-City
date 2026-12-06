@@ -25,6 +25,7 @@ local RES = arg[1] or error('用法: lua5.4 bus_shift_probe.lua <custom-quest资
 local MODULE_DIR = arg[2] or (RES .. '/../custom-vehicles')
 local CONFIG_RES = arg[3] or RES
 
+local commonSource = lib.load_source(RES .. '/server/quest_shift_common.lua')
 local busSource = lib.load_source(RES .. '/server/bus_shift.lua')
 local moduleSource = lib.load_source(MODULE_DIR .. '/server/spawn_at_spots.lua')
 
@@ -39,191 +40,56 @@ local pools = assert(loadfile(CONFIG_RES .. '/config/quests/address_pools.lua'))
 
 local results = {}
 
-local state = lib.taxi_state()
-state.clock = 0
-state.owners = {}
-state.failCalls = {}
-state.abandonCalls = {}
+local state = lib.shift_state()
 local newVehicleEntity = lib.taxi_vehicle_factory(state)
+local rig = lib.shift_timer_rig(state)
 
---- 30 分钟交班时限是长定时器，不能跟短超时一起被 stepTimers 拖到未来。
-local DeferredTimers = {}
-local function schedule(ms, fn)
-    local timer = { ms = ms, due = (state.clock or 0) + (ms or 0), fn = fn }
-    if (ms or 0) > 60 * 1000 then
-        DeferredTimers[#DeferredTimers + 1] = timer
-    else
-        state.timers[#state.timers + 1] = timer
-    end
-end
-
-local function stepTimers(limit)
-    local count = 0
-    while #state.timers > 0 and count < (limit or 2000) do
-        local bestIndex, best = nil, nil
-        for index, timer in ipairs(state.timers) do
-            if not best or timer.due < best.due then bestIndex, best = index, timer end
-        end
-        table.remove(state.timers, bestIndex)
-        if best.due > state.clock then state.clock = best.due end
-        count = count + 1
-        best.fn()
-    end
-    return count
-end
-
-local function drainDeferred(limit)
-    local count = 0
-    while #DeferredTimers > 0 and count < (limit or 2000) do
-        local bestIndex, best = nil, nil
-        for index, timer in ipairs(DeferredTimers) do
-            if not best or timer.due < best.due then bestIndex, best = index, timer end
-        end
-        table.remove(DeferredTimers, bestIndex)
-        if best.due > state.clock then state.clock = best.due end
-        count = count + 1
-        best.fn()
-    end
-    return count
-end
-
---- 服务端可见载具（探针里就是已创建且未删除的 900+ 实体）。
-local function currentVehicles()
-    local list = {}
-    for entity, exists in pairs(state.exists) do
-        if exists ~= false and type(entity) == 'number' and entity >= 900 then
-            list[#list + 1] = entity
-        end
-    end
-    return list
-end
-
--- custom-vehicles 服务端模块把自己导出到 ['custom-vehicles']，bus_shift 再跨资源调用。
-local moduleExports = {}
-local resources = {
-    ['qb-core'] = lib.qb_core_stub(state),
-    ['custom-vehicles'] = moduleExports,
-}
-exports = lib.exports_registry_stub(resources, 'custom-vehicles')
-
-exports('GiveTempKeys', function(plate, citizenid)
-    state.keys[#state.keys + 1] = {
-        plate = plate, citizenid = citizenid, keyType = 'temp', via = 'export',
-    }
-    return true
-end)
-
-QuestEntityRegistry = lib.taxi_shift_registry(state)
-QuestRegistry = {
-    GetTemplate = function(questId) return templateById[questId] end,
-}
-
-local captured = lib.stub(lib.taxi_stubs(state, {
-    GetGameTimer = function() return state.clock or 0 end,
-    SetTimeout = schedule,
-    GetAllVehicles = currentVehicles,
-    GetVehicleNumberPlateText = function(entity) return state.plates[entity] or '' end,
-    NetworkGetEntityOwner = function(entity) return state.owners[entity] or 0 end,
-    -- 公交模型哈希：服务端复验会比对 modelHash('bus') 与实体模型。
-    GetHashKey = function(name) return name == 'bus' and 1938957379 or 0 end,
-    joaat = function(name) return name == 'bus' and 1938957379 or 0 end,
-    GetEntityModel = function() return 1938957379 end,
-    QuestManager = {
-        FailQuest = function(source, questId, reason)
-            state.failCalls[#state.failCalls + 1] = {
-                source = source, questId = questId, reason = reason,
-            }
-            return true
-        end,
-        AbandonQuest = function(source, questId)
-            state.abandonCalls[#state.abandonCalls + 1] = {
-                source = source, questId = questId,
-            }
-            return true
-        end,
-    },
-    GetCurrentResourceName = function() return 'custom-quest' end,
-}))
-
-assert(load(moduleSource, 'spawn_at_spots.lua'))()
-assert(load(busSource, 'bus_shift.lua'))()
+local captured = lib.shift_environment(state, {
+    common_source = commonSource,
+    module_source = moduleSource,
+    server_source = busSource,
+    server_name = 'bus_shift.lua',
+    template = function(questId) return templateById[questId] end,
+    model = 'bus',
+    model_hash = 1938957379,   -- 服务端复验会比对 modelHash('bus') 与实体模型
+    schedule = rig.schedule,
+})
 
 local function check(name, ok, detail) lib.check(results, name, ok, detail) end
 
--- ── 通用助手 ───────────────────────────────────────────────────────────
+-- ── 通用助手（骨架在 probe_lib.lua；这里只留 bus 的事件名 / 回收 questId） ──
+local SPAWN_EVENT = 'quest:client:nodeValidator'
+local ENTITY_QUEST_ID = 'bus_shift'
+
 local function busPlayer(source, citizenid, cash)
-    local player = lib.taxi_player(state, source, citizenid, 'bus', 0)
-    player.money.cash = cash or 500
-    state.coords[state.peds[source]] = lib.vector3(-268.4, -957.5, 31.2)
-    return player
+    return lib.shift_player(state, source, citizenid, 'bus', cash or 500,
+        lib.vector3(-268.4, -957.5, 31.2))
 end
 
 local function spawnRequests()
-    local list = {}
-    for _, event in ipairs(state.clientEvents) do
-        if event.name == 'quest:client:nodeValidator' and type(event.payload) == 'table'
-            and event.payload.phase == 'spawn_bus' then
-            list[#list + 1] = event
-        end
-    end
-    return list
+    return lib.shift_requests(state, SPAWN_EVENT, 'spawn_bus')
 end
 
 local function lastSpawnRequest()
-    local list = spawnRequests()
-    return list[#list]
-end
-
-local function cleanupRequests()
-    local list = {}
-    for _, event in ipairs(state.clientEvents) do
-        if event.name == 'quest:client:nodeValidator' and type(event.payload) == 'table'
-            and event.payload.phase == 'spawn_bus_cleanup' then
-            list[#list + 1] = event
-        end
-    end
-    return list
+    return lib.last_shift_request(state, SPAWN_EVENT, 'spawn_bus')
 end
 
 local function cleanupFor(source)
-    local list = cleanupRequests()
-    for index = #list, 1, -1 do
-        if list[index].source == source then return list[index] end
-    end
-    return nil
+    return lib.cleanup_for(state, SPAWN_EVENT, 'spawn_bus_cleanup', source)
 end
 
 --- 模拟客户端成功生成：在请求里的车位（可偏移）造实体并回报 netId。
 local function simulateClientSpawn(src, request, dx, dy, dz, plateOverride, netIdOverride)
-    assert(type(request) == 'table', '缺少 spawn 请求')
-    local payload = request.payload
-    local spot = payload.spot
-    assert(type(spot) == 'table', 'spawn 请求没带车位')
-    local entity = newVehicleEntity(spot.x + (dx or 0), spot.y + (dy or 0), spot.z + (dz or 0))
-    state.plates[entity] = plateOverride or payload.plate
-    state.owners[entity] = src
-    local netId = netIdOverride
-    if netId == nil then netId = lib.taxi_netid(state, entity) end
-    if netIdOverride ~= nil and netIdOverride > 0 then
-        state.netToEntity[netId] = nil
-    end
-    local handled, code = BusShift.HandleClientSpawnResult(src, {
-        request_id = payload.request_id,
-        ok = true,
-        net_id = netId,
-        reason = nil,
-    })
-    return handled, entity, netId, code
+    return lib.shift_client_spawn(state, newVehicleEntity, src, request,
+        function(srcArg, requestId, netId)
+            return BusShift.HandleClientSpawnResult(srcArg, {
+                request_id = requestId, ok = true, net_id = netId, reason = nil,
+            })
+        end, dx, dy, dz, plateOverride, netIdOverride)
 end
 
 local function recycleCount(citizenid)
-    local count = 0
-    for _, call in ipairs(state.recycleCalls) do
-        if call.citizenid == citizenid and call.questId == 'bus_shift' then
-            count = count + 1
-        end
-    end
-    return count
+    return lib.shift_recycle_count(state, citizenid, ENTITY_QUEST_ID)
 end
 
 local function coordsClose(a, b)
@@ -346,13 +212,16 @@ end
 check('BUS_DEPOT_BAYS_DEPOSIT_AND_LIMIT', #bayProblems == 0,
     table.concat(bayProblems, '; '))
 
+-- 模板缺失时的兜底也必须钉住：把 Config.deposit 改成 0 不能悄悄变成免押金发车。
+check('BUS_CONFIG_DEPOSIT_IS_150', BusShift.Config.deposit == 150,
+    ('config.deposit=%s'):format(tostring(BusShift.Config.deposit)))
+
 -- ==============================================================
 -- 2. 报到 → 发车成功 → 押金 → 30 分钟时限
 -- ==============================================================
 
 BusShift.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 
 local cidA = 'cid-bus0001'
 local playerA = busPlayer(3, cidA, 500)
@@ -476,8 +345,7 @@ check('BUS_RELEASE_IDEMPOTENT',
 -- ==============================================================
 
 BusShift.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 local cidB = 'cid-bus0002'
 local playerB = busPlayer(4, cidB, 500)
 lib.fire(state, 'quest:server:onStepCompleted', cidB, 'bus_v1_city', 'step_clock_in')
@@ -503,8 +371,7 @@ check('BUS_ABANDON_RECYCLES_AND_CLEANS_CLIENT',
 -- ==============================================================
 
 BusShift.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 local cidC = 'cid-bus0003'
 local playerC = busPlayer(5, cidC, 500)
 lib.fire(state, 'quest:server:onStepCompleted', cidC, 'bus_v1_city', 'step_clock_in')
@@ -513,7 +380,7 @@ local spawnOkC, entityC = simulateClientSpawn(5, requestC)
 local recordC = BusShift.GetShiftBus(cidC, 'bus_v1_city')
 local failBefore = #state.failCalls
 local timeoutLogStart = #captured.output
-local drained = drainDeferred()
+local drained = rig.drain()
 local forfeitLogs = lib.logs(captured, '[bus] 押金没收', timeoutLogStart)
 local timeoutLogs = lib.logs(captured, '[bus] 班次超时', timeoutLogStart)
 local cleanupC = cleanupFor(5)
@@ -549,8 +416,7 @@ check('BUS_TIMEOUT_IDEMPOTENT',
 -- ==============================================================
 
 BusShift.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 local cidD = 'cid-bus0004'
 local playerD = busPlayer(6, cidD, 500)
 lib.fire(state, 'quest:server:onStepCompleted', cidD, 'bus_v1_city', 'step_clock_in')
@@ -578,8 +444,7 @@ check('BUS_DROP_RECYCLE_LOG',
 -- ==============================================================
 
 BusShift.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 local cidE = 'cid-bus0005'
 local cidF = 'cid-bus0006'
 local playerE = busPlayer(7, cidE, 500)
@@ -600,8 +465,7 @@ check('BUS_RESOURCE_STOP_REFUNDS_ALL',
 -- ==============================================================
 
 BusShift.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 local cidG = 'cid-bus0007'
 local playerG = busPlayer(9, cidG, 500)
 lib.fire(state, 'quest:server:onStepCompleted', cidG, 'bus_v1_city', 'step_clock_in')
@@ -627,8 +491,7 @@ check('BUS_PENDING_RELEASE_FALLBACK',
 -- ==============================================================
 
 BusShift.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 local cidL = 'cid-bus0012'
 local playerL = busPlayer(14, cidL, 500)
 lib.fire(state, 'quest:server:onStepCompleted', cidL, 'bus_v1_city', 'step_clock_in')
@@ -663,8 +526,7 @@ check('BUS_STALE_PENDING_RECOVERY_COMPLETES',
 
 -- 8.1 车位全满 → all_spots_busy（不发请求、钱不动）
 BusShift.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 local cidH = 'cid-bus0008'
 local playerH = busPlayer(10, cidH, 500)
 local occupancy = {}
@@ -687,15 +549,14 @@ for _, entity in ipairs(occupancy) do state.exists[entity] = false end
 
 -- 8.2 客户端把车生成在 12 m 外 → 服务端复验 off_bay
 BusShift.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 local cidI = 'cid-bus0009'
 local playerI = busPlayer(11, cidI, 500)
 lib.fire(state, 'quest:server:onStepCompleted', cidI, 'bus_v1_city', 'step_clock_in')
 local requestI = lastSpawnRequest()
 local offBayLogStart = #captured.output
 local offBayHandled, offBayEntity = simulateClientSpawn(11, requestI, 12.0, 0.0, 0.0)
-stepTimers(500)
+rig.step(500)
 local offBayLogs = lib.logs(captured, '[bus] 发车失败', offBayLogStart)
 check('BUS_SPAWN_OFF_BAY_REJECTED',
     offBayHandled == true and playerI.money.cash == 500
@@ -708,8 +569,7 @@ check('BUS_SPAWN_OFF_BAY_REJECTED',
 
 -- 8.3 netId 解析不到、车牌也不命中 → net_sync_timeout + cleanup
 BusShift.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 local cidJ = 'cid-bus0010'
 local playerJ = busPlayer(12, cidJ, 500)
 lib.fire(state, 'quest:server:onStepCompleted', cidJ, 'bus_v1_city', 'step_clock_in')
@@ -722,7 +582,7 @@ state.exists[netSyncEntity] = true
 local netSyncHandled = BusShift.HandleClientSpawnResult(12, {
     request_id = requestJ.payload.request_id, ok = true, net_id = 987654, reason = nil,
 })
-stepTimers(600)
+rig.step(600)
 local netSyncLogs = lib.logs(captured, '[bus] 发车失败', netSyncLogStart)
 local netSyncCleanup = cleanupFor(12)
 check('BUS_SPAWN_NET_SYNC_TIMEOUT',
@@ -736,8 +596,7 @@ check('BUS_SPAWN_NET_SYNC_TIMEOUT',
 
 -- 8.4 现金不足 → 不发车 + 差额提示（钱不动）
 BusShift.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 local cidK = 'cid-bus0011'
 local playerK = busPlayer(13, cidK, 50)
 local poorRequests = #spawnRequests()
@@ -779,14 +638,14 @@ check('BUS_ORPHAN_SWEEP_LOG',
     ('lines=%d: %s'):format(#sweepLogs, table.concat(sweepLogs, ' | ')))
 
 -- 启动时只排一次清扫（3000 ms），跑完不再排下一拍。
-state.timers = {}
+rig.reset()
 local orphanOnStart = newVehicleEntity(depot.x, depot.y, depot.z)
 state.plates[orphanOnStart] = 'BUS90002'
 state.exists[orphanOnStart] = true
 local startupLogStart = #captured.output
 lib.fire(state, 'onResourceStart', 'custom-quest')
 local scheduled = #state.timers
-stepTimers(10)
+rig.step(10)
 local startupLogs = lib.logs(captured, '[bus] 孤儿清扫', startupLogStart)
 check('BUS_ORPHAN_SWEEP_ONCE_ON_START',
     scheduled == 1 and #state.timers == 0 and #startupLogs == 1

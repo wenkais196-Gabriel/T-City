@@ -36,6 +36,7 @@ QUEST = BASE / "resources" / "[custom]" / "custom-quest"
 MODULE = BASE / "resources" / "[custom]" / "custom-vehicles"
 AGENT = BASE / "resources" / "[custom]" / "custom-agent-client"
 SERVER = QUEST / "server" / "bus_shift.lua"
+COMMON = QUEST / "server" / "quest_shift_common.lua"
 CLIENT = QUEST / "client" / "quest_bus_client.lua"
 SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
 CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
@@ -48,6 +49,7 @@ EXPECTED_CHECKS = {
     "BUS_STOPS_FROM_ADDRESS_POOLS_bus_v1_full",
     "BUS_ROUTES_EXTEND_BY_PREFIX",
     "BUS_DEPOT_BAYS_DEPOSIT_AND_LIMIT",
+    "BUS_CONFIG_DEPOSIT_IS_150",
     "BUS_REPORT_REQUESTS_CLIENT_SPAWN",
     "BUS_SPAWN_USES_ROUTE_STOP_CHANNEL",
     "BUS_SPAWN_REQUEST_USES_DEPOT",
@@ -112,13 +114,23 @@ def failed_names(data: dict) -> set[str]:
     return {row["name"] for row in data["results"] if not row["ok"]}
 
 
-def write_mutant(tmp_path: Path, old: str, new: str) -> Path:
-    """把 bus_shift.lua 的某个形状替换掉，放进临时资源目录重跑探针。"""
-    source = SERVER.read_text(encoding="utf-8")
+def write_mutant(
+    tmp_path: Path,
+    old: str,
+    new: str,
+    source_path: Path = SERVER,
+) -> Path:
+    """把某个服务端文件的形状替换掉，放进临时资源目录重跑探针。
+
+    探针会同时加载 quest_shift_common.lua；临时资源目录必须带上它（原样）。
+    """
+    source = source_path.read_text(encoding="utf-8")
     assert old in source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
     resource = tmp_path / "mutant-resource"
     (resource / "server").mkdir(parents=True)
-    (resource / "server" / "bus_shift.lua").write_text(
+    shutil.copyfile(SERVER, resource / "server" / SERVER.name)
+    shutil.copyfile(COMMON, resource / "server" / COMMON.name)
+    (resource / "server" / source_path.name).write_text(
         source.replace(old, new, 1), encoding="utf-8"
     )
     return resource
@@ -146,13 +158,25 @@ def test_reverse_deposit_not_charged_makes_probe_red(tmp_path: Path):
     """反向控制：把报到时的 RemoveMoney 短路掉 → 押金收取用例必须红。"""
     resource = write_mutant(
         tmp_path,
-        "    local ok = busShiftCallPlayer(Player, 'RemoveMoney', 'cash', value, 'bus-deposit')",
+        "    local ok = QuestShiftCommon.CallPlayer(Player, 'RemoveMoney', 'cash', value,\n"
+        "        ctx.job .. '-deposit')",
         "    local ok = true   -- 反向控制：不扣钱",
+        source_path=COMMON,
     )
     proc = run_probe(resource)
     assert proc.returncode != 0, "关掉押金收取后探针仍然通过 —— 押金路径没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "BUS_DEPOSIT_CHARGED_ON_SPAWN" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_config_deposit_zero_makes_probe_red(tmp_path: Path):
+    """反向控制：模板缺失时的兜底押金改成 0 → 金额钉住用例必须红（真机验收缺口）。"""
+    resource = write_mutant(tmp_path, "    deposit = 150,", "    deposit = 0,")
+    proc = run_probe(resource)
+    assert proc.returncode != 0, "押金兜底改成 0 后探针仍然通过 —— 押金金额没有被钉住"
+    failed = failed_names(parse_probe(proc))
+    assert "BUS_CONFIG_DEPOSIT_IS_150" in failed, failed
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
@@ -166,6 +190,7 @@ def test_reverse_timeout_refunds_deposit_makes_probe_red(tmp_path: Path):
         "    if reason == 'shift_timeout_forfeit' then\n"
         "        -- 反向控制：超时也退全款。\n"
         "        refund = amount",
+        source_path=COMMON,
     )
     proc = run_probe(resource)
     assert proc.returncode != 0, "超时改成退押金后探针仍然通过 —— 没收路径没有被验证"
@@ -192,6 +217,9 @@ def test_bus_shift_uses_existing_channels_without_new_net_events():
     assert "nodeType == 'BUS_SPAWN_RESULT'" in main_src
     assert "BusShift.HandleClientSpawnResult(src, clientData)" in main_src
 
+    assert "server/quest_shift_common.lua" in manifest
+    assert manifest.index("server/quest_shift_common.lua") < manifest.index("server/taxi_trip.lua")
+    assert manifest.index("server/quest_shift_common.lua") < manifest.index("server/bus_shift.lua")
     assert "server/bus_shift.lua" in manifest
     assert "client/quest_bus_client.lua" in manifest
 

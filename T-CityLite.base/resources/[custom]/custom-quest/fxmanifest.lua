@@ -96,6 +96,7 @@ server_scripts {
     'server/quest_vendor.lua',             -- S4：顾客会话（NPC 报价 / 玩家购买 / Tick 推进）
     'server/quest_vendor_bridge.lua',      -- S4 接线：开卖/Tick/动作事件（只开一条 vendorAction）
     'server/quest_settle.lua',              -- S5：结算账单（六行 + 幂等回执）
+    'server/quest_shift_common.lua',        -- S5a：班次押金/四结局/回收/孤儿清扫共用段（必须先于 taxi/bus）
     'server/taxi_trip.lua',                 -- S4 #480：玩家乘客行程状态机 + 里程采样 + 结算
     'server/bus_shift.lua',                 -- S5a #554：公交班次（押金/30 分钟时限/四结局回收）
     'server/quest_logistics_validators.lua',

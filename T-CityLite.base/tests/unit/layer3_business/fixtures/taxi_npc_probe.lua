@@ -15,6 +15,7 @@ local here = (arg[0] or ''):match('^(.*)[/\\][^/\\]*$') or '.'
 local lib = dofile(here .. '/probe_lib.lua')
 
 local RES = arg[1] or error('用法: lua5.4 taxi_npc_probe.lua <custom-quest资源目录>')
+local commonSource = lib.load_source(RES .. '/server/quest_shift_common.lua')
 local source = lib.load_source(RES .. '/server/taxi_trip.lua')
 local results = {}
 
@@ -101,6 +102,7 @@ local captured = lib.stub({
     },
 })
 
+assert(load(commonSource, 'quest_shift_common.lua'))()
 local chunk = assert(load(source, 'taxi_trip.lua'))
 chunk()
 

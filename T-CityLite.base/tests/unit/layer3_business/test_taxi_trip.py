@@ -27,6 +27,7 @@ from lua_probe import BASE, parse_output
 
 QUEST = BASE / "resources" / "[custom]" / "custom-quest"
 SOURCE = QUEST / "server" / "taxi_trip.lua"
+COMMON = QUEST / "server" / "quest_shift_common.lua"
 CONFIG = QUEST / "config" / "quests" / "taxi_shift.lua"
 OLD_SHELL = QUEST / "config" / "quests" / "quest_public_services.lua"
 REGISTRY = QUEST / "server" / "quest_registry.lua"
@@ -52,6 +53,7 @@ def write_mutant(tmp_path: Path, old: str, new: str) -> Path:
     assert old in source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
     resource = tmp_path / "mutant-resource"
     (resource / "server").mkdir(parents=True)
+    shutil.copyfile(COMMON, resource / "server" / COMMON.name)
     (resource / "server" / "taxi_trip.lua").write_text(
         source.replace(old, new, 1), encoding="utf-8"
     )
