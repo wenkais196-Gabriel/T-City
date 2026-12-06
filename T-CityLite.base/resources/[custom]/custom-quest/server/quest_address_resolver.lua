@@ -87,6 +87,38 @@ function QuestAddressResolver.PickAddress(poolName, originCoords, minDist, maxDi
     return pool[math.random(1, #pool)]
 end
 
+--- 合并多个池的地址，供调用方自己做距离排序/取样。
+---
+--- 与 PickAddress 的区别：PickAddress 在窗口内**随机**挑一个，且兜底返回随机池条目；
+--- 出租车需要「最近 N 个里随机 / 全超范围取最近或最远」，所以只复用这里的池加载，
+--- 排序与取样留在业务侧（server/taxi_trip.lua）。
+---@param poolNames string|string[]
+---@return table[] { { coords = { x, y, z }, label = string, district = string }, ... }
+function QuestAddressResolver.GetAddresses(poolNames)
+    local allPools = loadPools()
+    local names = type(poolNames) == 'table' and poolNames or { poolNames }
+    local out, seen = {}, {}
+    for _, poolName in ipairs(names) do
+        local pool = allPools[poolName]
+        if not pool or #pool == 0 then
+            print(('[quest-address-resolver] ⚠️ 地址池 "%s" 不存在或为空'):format(tostring(poolName)))
+        else
+            for _, addr in ipairs(pool) do
+                if type(addr) == 'table' and type(addr.coords) == 'table'
+                    and tonumber(addr.coords.x) and tonumber(addr.coords.y) then
+                    local key = ('%.2f,%.2f'):format(
+                        tonumber(addr.coords.x), tonumber(addr.coords.y))
+                    if not seen[key] then
+                        seen[key] = true
+                        out[#out + 1] = addr
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
 --- 选取 N 个不相邻的地址（用于多站配送）
 ---@param poolName string
 ---@param originCoords table

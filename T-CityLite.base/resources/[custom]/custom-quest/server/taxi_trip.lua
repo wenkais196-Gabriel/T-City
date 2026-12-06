@@ -14,8 +14,9 @@
 --   * 乘客中途取消：司机只拿起步价（issue #480 的风险成本口径）。
 --
 -- 里程判据（全部服务端算）：
---   相邻采样点距离 > 50 m → 视为瞬移，整段不计；
+--   相邻采样点的**隐含速度** = 距离 / 采样间隔 > 80 m/s（288 km/h）→ 视为瞬移，整段不计；
 --   车辆速度 < 2 m/s → 堵车/停车，整段不计（同时累计等待时间）。
+--   里程只认同一辆车（换车后的两段坐标不拼成一条轨迹）。
 --
 -- 计费常量集中在 TaxiTrip.Config，改值只改这一处。
 -- 钱：乘客/司机只走 Player.Functions.*；市政抽成走 qb-core 的 CityTreasuryDeposit
@@ -38,7 +39,10 @@ TaxiTrip.Config = {
 
     -- 采样
     sampleIntervalMs = 5000,     -- on_trip 采样间隔
-    teleportDistanceM = 50.0,    -- 相邻两点超过 50 m = 瞬移，不计
+    -- 瞬移判据用**隐含速度**（distance / delta），不能用固定米数：
+    -- 5 s 采样下市区 15–30 m/s 的正常行驶就是 75–150 m，固定 50 m 会把正常里程全丢掉。
+    -- 80 m/s = 288 km/h，给高速留足余量；超过它才视为瞬移。
+    maxPlausibleMps = 80.0,
     minSpeedMps = 2.0,           -- 低于 2 m/s = 堵车/停车，该段不计
     arriveRadiusM = 15.0,        -- 司机离乘客 15 m 内算到达接客点
     offerTimeoutMs = 60000,      -- 60 s 无人接单 → 自动取消
@@ -83,63 +87,26 @@ TaxiTrip.Config.npc = {
     pickupPollMs = 1000,         -- 接客阶段检查间隔
     driverNoVehicleRetryMs = 3000, -- 司机还没上车时不要生成订单（否则白扣 rep）
 
-    -- 目的地池：从 address_pools.lua 里挑的真实地面点，按 1.5–6 km 过滤。
-    -- 池内没有合适点时退回「以上车点为圆心随机 1.5–6 km」的几何点。
-    destinations = {
-        { x = 207.21, y = -85.17, z = 69.17 },
-        { x = 319.95, y = -121.57, z = 68.35 },
-        { x = 330.25, y = -202.46, z = 54.09 },
-        { x = 121.74, y = 40.65, z = 73.52 },
-        { x = 401.07, y = 98.84, z = 101.48 },
-        { x = -315.44, y = -3.85, z = 48.21 },
-        { x = -482.89, y = -17.06, z = 45.11 },
-        { x = -85.15, y = 38.50, z = 71.90 },
-        { x = -599.09, y = -251.03, z = 36.28 },
-        { x = -722.48, y = -98.19, z = 38.20 },
-        { x = 825.21, y = -96.19, z = 80.60 },
-        { x = 172.52, y = 183.49, z = 105.73 },
-        { x = -88.85, y = 214.90, z = 96.41 },
-        { x = -239.00, y = 205.80, z = 83.88 },
-        { x = -323.08, y = 134.50, z = 67.36 },
-        { x = 480.0, y = -1800.0, z = 28.0 },
-        { x = 200.0, y = -1600.0, z = 28.0 },
-        { x = 50.0, y = -1900.0, z = 24.0 },
-        { x = 900.0, y = -2200.0, z = 32.0 },
-        { x = 1100.0, y = -2500.0, z = 20.0 },
-        { x = 500.0, y = -3000.0, z = 6.0 },
-        { x = 153.68, y = -3211.88, z = 5.91 },
-        { x = 800.0, y = -3100.0, z = 6.0 },
-        { x = 700.0, y = -2900.0, z = 6.0 },
-        { x = 1000.0, y = -3000.0, z = 6.0 },
-        { x = 600.0, y = -200.0, z = 35.0 },
-        { x = 69.09, y = 127.68, z = 79.21 },
-        { x = 1700.0, y = 3500.0, z = 35.0 },
-        { x = 1950.0, y = 3700.0, z = 32.0 },
-        { x = 2100.0, y = 4800.0, z = 41.0 },
-        { x = 2500.0, y = 4600.0, z = 36.0 },
-        { x = 600.0, y = 2800.0, z = 42.0 },
-        { x = 545.0, y = 2660.0, z = 42.0 },
-        { x = -200.0, y = 4000.0, z = 33.0 },
-        { x = -400.0, y = 6200.0, z = 32.0 },
-        { x = -300.0, y = 6100.0, z = 32.0 },
-        { x = -100.0, y = 6300.0, z = 32.0 },
-        { x = -600.0, y = 5600.0, z = 30.0 },
-        { x = -1500.0, y = 3800.0, z = 33.0 },
-        { x = -3100.0, y = 2800.0, z = 12.0 },
+    -- 地址池（config/quests/address_pools.lua）：上车点/目的地都从贴路网的地址里选，
+    -- 不再用随机角度采样。只取地面池，航空/停机坪不进出租车候选。
+    addressPools = {
+        'downtown_residential',
+        'industrial_south',
+        'sandy_shores_rural',
+        'paleto_bay_north',
+        'port_logistics',
     },
+    pickupSamples = 5,           -- 距司机 100–300 m 的地址里取最近 5 个随机
+    destSamples = 3,             -- 距上车点 1.5–6 km 的地址里取最近 3 个随机
 }
 
---- 班次出租车（#522）：报到后由服务端生成，任务结束/失败/断线由 entity-registry 回收。
+--- 班次出租车（#522 / #526）：报到后由**客户端**在车行附近的路边生成，
+--- 服务端只做 netId 复验、登记与钥匙；任务结束/失败/断线由 entity-registry 回收。
 TaxiTrip.Config.shift = {
     model = 'taxi',
-    spawnMinM = 8.0,          -- 车行周围采样环内径
-    spawnMaxM = 20.0,         -- 外径
-    spawnStepM = 3.0,         -- 每圈 8 / 11 / 14 / 17 / 20 m
-    spawnAngles = 12,         -- 每圈 12 个方向（30° 一格）
-    clearanceM = 4.0,         -- 候选点这个半径内有车就算占用
     platePrefix = 'TX',
-    spawnAttempts = 8,        -- 非阻塞续做：实体/netId 最多复核 8 次
-    spawnRetryMs = 150,       -- 每次复核间隔（100–200 ms）
+    spawnTimeoutMs = 10000,     -- 客户端 10 s 内不回报 → 发车失败
+    maxReportDistanceM = 150.0, -- 回报的实体必须离车行/司机这么近（防登记他人车辆）
 }
 
 local STATES = {
@@ -225,12 +192,6 @@ local function maskCitizenid(citizenid)
     local text = tostring(citizenid or '')
     if #text <= 4 then return '**' .. text end
     return '**' .. text:sub(-4)
-end
-
-local function taxiCoord(value)
-    local num = tonumber(value)
-    if not num or num ~= num then return '0' end
-    return ('%.0f'):format(num)
 end
 
 local function taxiDistance(value)
@@ -332,10 +293,13 @@ local function callPlayer(Player, method, ...)
 end
 
 -- ==============================================================
--- 班次出租车（#522）：报到发车 / 收车
+-- 班次出租车（#522 / #526）：报到发车 / 收车
 --
--- 服务端权威：车由服务端生成，钥匙只发临时钥匙，实体登记到 QuestEntityRegistry
--- （recyclePolicy = on_quest_end）：任务完成/失败/断线时统一回收。
+-- 为什么车由客户端生成：本 build 上 CreateVehicleServerSetter 返回的实体始终不落地
+-- （真机 8 次复核全是 entity_not_ready）。改成服务端单播 `taxi:client:state`
+-- （复用既有下行通道，不新增下行 net event）请求客户端在车行附近的路边生成；
+-- 客户端回报 netId 后，服务端才做车牌 / 临时钥匙 / QuestEntityRegistry 登记。
+-- 服务端仍是权威：netId 必须能反查到实体、车型匹配、离车行与司机都在阈值内。
 -- 不走 QuestRental 的押金/租金逻辑 —— 班次车不是租车。
 -- ==============================================================
 
@@ -359,84 +323,37 @@ local function shiftDepot()
     return nil
 end
 
---- 候选点周围有没有车。优先 GetClosestVehicle；原生不可用时退回 GetAllVehicles 扫描。
----@param x number
----@param y number
----@param z number
----@return boolean blocked
-local function shiftVehicleNear(x, y, z)
-    local radius = TaxiTrip.Config.shift.clearanceM
-    local okClosest, closest = pcall(GetClosestVehicle, x, y, z, radius, 0, 70)
-    if okClosest and type(closest) == 'number' and closest ~= 0 then return true end
-    local okList, vehicles = pcall(GetAllVehicles)
-    if okList and type(vehicles) == 'table' then
-        for _, vehicle in ipairs(vehicles) do
-            local okExists, exists = pcall(DoesEntityExist, vehicle)
-            if okExists and exists then
-                local coords = GetEntityCoords(vehicle)
-                if coords and #(vector3(x, y, z) - coords) < radius then return true end
-            end
-        end
+--- 两点距离（不依赖 vector3；探针没有 vector3 也能跑）。
+---@param a table|nil { x, y, z }
+---@param b table|nil { x, y, z }
+---@return number
+local function shiftPointDistance(a, b)
+    -- GetEntityCoords 在 FiveM 返回 vector3（type 为 'vector3'，不是 table）。
+    local kindA, kindB = type(a), type(b)
+    if (kindA ~= 'table' and kindA ~= 'vector3')
+        or (kindB ~= 'table' and kindB ~= 'vector3') then
+        return math.huge
     end
-    return false
+    local dx = (tonumber(a.x) or 0) - (tonumber(b.x) or 0)
+    local dy = (tonumber(a.y) or 0) - (tonumber(b.y) or 0)
+    local dz = (tonumber(a.z) or 0) - (tonumber(b.z) or 0)
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
---- IsPointClearOfEntity 是补充判据（不同构建的参数顺序可能不同）：只在它明确说
---- “false = 占用”时否决；签名不符/原生缺失都不影响 spawn，最终以车辆距离为准。
----@param x number
----@param y number
----@param z number
----@return boolean blocked
-local function shiftPointBlocked(x, y, z)
-    if IsPointClearOfEntity == nil then return false end
-    local ok, clear = pcall(IsPointClearOfEntity, x, y, z, TaxiTrip.Config.shift.clearanceM)
-    return ok and clear == false
-end
-
---- 在车行 8–20 m 环上按 30° 采样，返回第一个空位。
---- 若点判据（IsPointClearOfEntity）把所有候选都判占用（常见于签名不符），
---- 退回第一个「车辆距离判空」的点，避免一个不可信的 native 让发车恒失败。
----@param depot table { x, y, z }
----@return table|nil { x, y, z, heading }
-local function shiftSpawnPoint(depot)
-    local cfg = TaxiTrip.Config.shift
-    local fallback = nil
-    for distance = cfg.spawnMinM, cfg.spawnMaxM, cfg.spawnStepM do
-        for index = 0, cfg.spawnAngles - 1 do
-            local angle = math.rad(index * (360.0 / cfg.spawnAngles))
-            local x = depot.x + math.cos(angle) * distance
-            local y = depot.y + math.sin(angle) * distance
-            if not shiftVehicleNear(x, y, depot.z) then
-                -- 车头朝车行：玩家报到后转身就能上车。
-                local spot = {
-                    x = x, y = y, z = depot.z,
-                    heading = math.deg(math.atan(depot.y - y, depot.x - x)),
-                }
-                if not shiftPointBlocked(x, y, depot.z) then return spot end
-                fallback = fallback or spot
-            end
-        end
+--- 发车失败一律留痕（#526）：客户端回报失败、10 s 无回报、netId 复验不过都走这里。
+--- 失败必须让玩家看见，否则又回到「接了任务没反应」。
+---@param citizenid string
+---@param reason string
+local function failShiftSpawn(citizenid, reason)
+    ShiftVehicles[citizenid] = nil
+    local depot = shiftDepot() or { x = 0.0, y = 0.0, z = 0.0 }
+    print(('[taxi] 发车失败 cid=%s 原因=%s 车行=(%.0f,%.0f,%.0f)'):format(
+        maskCitizenid(citizenid), tostring(reason), depot.x, depot.y, depot.z))
+    local Player = getPlayer(nil, citizenid)
+    local source = Player and Player.PlayerData and Player.PlayerData.source
+    if source and source > 0 then
+        TriggerClientEvent('QBCore:Notify', source, '班次车辆没准备好，请稍后再试', 'error')
     end
-    return fallback
-end
-
---- 服务端生成载具；CreateVehicleServerSetter 不可用时退回 CreateVehicle。
---- 这里**不等实体落地**：实体/netId 由 verifyShiftSpawn 用 SetTimeout 链非阻塞续做。
----@param model string
----@param spot table
----@return number|nil vehicle
-local function createShiftVehicle(model, spot)
-    if CreateVehicleServerSetter ~= nil then
-        local ok, created = pcall(CreateVehicleServerSetter,
-            model, 'automobile', spot.x, spot.y, spot.z, spot.heading)
-        if ok and type(created) == 'number' and created ~= 0 then return created end
-    end
-    if CreateVehicle ~= nil then
-        local ok, created = pcall(CreateVehicle,
-            model, spot.x, spot.y, spot.z, spot.heading, true, false)
-        if ok and type(created) == 'number' and created ~= 0 then return created end
-    end
-    return nil
 end
 
 --- 钥匙：优先 custom-vehicles 的服务端临时钥匙（下线自动释放）；
@@ -469,76 +386,119 @@ local function shiftVehicleAlive(record)
     return type(entity) == 'number' and entity ~= 0 and DoesEntityExist(entity) == true
 end
 
---- 非阻塞复核发车结果：实体落地 + netId 就绪后才登记/给钥匙/打日志。
---- 生产上 CreateVehicleServerSetter 返回后实体有几帧延迟，所以用 SetTimeout 链续做，
---- 绝不在事件线程里 Wait。attempt 从 0 起算，最多 cfg.spawnAttempts 次。
+--- 客户端生成结果回报（net event handler 的唯一实现）。
+--- 只认该玩家自己 pending 的那次请求：requestId 必须匹配，netId 必须反查到实体、
+--- 实体类型是载具、模型是 taxi、离车行与司机都不超过 maxReportDistanceM。
 ---@param citizenid string
----@param vehicle number
----@param plate string
----@param depot table
----@param attempt number
+---@param requestId string
+---@param spawnOk boolean
+---@param netId number|nil
+---@param reason string|nil
 ---@return boolean ok
----@return string|nil reason pending / entity_not_ready / cancelled
-local function verifyShiftSpawn(citizenid, vehicle, plate, depot, attempt)
-    attempt = (attempt or 0) + 1
+---@return string|nil code
+function TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk, netId, reason)
+    if type(citizenid) ~= 'string' or citizenid == '' then return false, 'bad_citizenid' end
+    if type(requestId) ~= 'string' or requestId == '' or #requestId > 64 then
+        return false, 'bad_request'
+    end
     local record = ShiftVehicles[citizenid]
-    if type(record) ~= 'table' or record.entity ~= vehicle then
-        -- 等待期间任务结束/被收车/重开了一次发车：这次续做已过期。
-        pcall(DeleteEntity, vehicle)
-        return false, 'cancelled'
-    end
+    if type(record) ~= 'table' or record.pending ~= true then return false, 'no_pending' end
+    if record.requestId ~= requestId then return false, 'stale_request' end
 
-    local netId = 0
-    if DoesEntityExist(vehicle) == true then
-        local okNet, value = pcall(NetworkGetNetworkIdFromEntity, vehicle)
-        if okNet and type(value) == 'number' and value ~= 0 then netId = value end
-    end
-
-    if netId ~= 0 then
-        pcall(SetVehicleNumberPlateText, vehicle, plate)
-        record.netId = netId
-        record.pending = false
-
-        local Player = getPlayer(nil, citizenid)
-        local source = Player and Player.PlayerData and Player.PlayerData.source
-        local keyOk = giveShiftKeys(source, citizenid, plate)
-        if QuestEntityRegistry ~= nil and QuestEntityRegistry.Register ~= nil then
-            pcall(QuestEntityRegistry.Register, citizenid, SHIFT_QUEST_ID, 'shift_taxi', netId, {
-                model = TaxiTrip.Config.shift.model,
-                recyclePolicy = 'on_quest_end',
-            })
-        end
-
-        print(('[taxi] 发车 cid=%s 车牌=%s 车行=(%.0f,%.0f,%.0f) 钥匙=%s'):format(
-            maskCitizenid(citizenid), plate, depot.x, depot.y, depot.z,
-            keyOk and 'ok' or 'none'))
-        return true
+    if spawnOk ~= true then
+        local tag = tostring(reason or 'client_failed'):gsub('[^%w_]', '_'):sub(1, 32)
+        if tag == '' then tag = 'client_failed' end
+        failShiftSpawn(citizenid, tag)
+        return false, tag
     end
 
     local cfg = TaxiTrip.Config.shift
-    if attempt >= cfg.spawnAttempts or not SetTimeout then
-        pcall(DeleteEntity, vehicle)
-        ShiftVehicles[citizenid] = nil
-        print(('[taxi] 发车失败 cid=%s 原因=entity_not_ready 车行=(%.0f,%.0f,%.0f)'):format(
-            maskCitizenid(citizenid), depot.x, depot.y, depot.z))
-        local Player = getPlayer(nil, citizenid)
-        local source = Player and Player.PlayerData and Player.PlayerData.source
-        if source and source > 0 then
-            TriggerClientEvent('QBCore:Notify', source, '班次车辆没准备好，请稍后再试', 'error')
+    local id = tonumber(netId)
+    local entity = (id and id > 0) and NetworkGetEntityFromNetworkId(id) or 0
+    local valid = type(entity) == 'number' and entity ~= 0
+    if valid then
+        local okExists, exists = pcall(DoesEntityExist, entity)
+        valid = okExists and exists == true
+    end
+    if valid then
+        local okType, entityType = pcall(GetEntityType, entity)
+        if okType and type(entityType) == 'number' and entityType ~= 2 then valid = false end
+    end
+    if valid then
+        local expectedHash = nil
+        local okHash, hash = pcall(GetHashKey, cfg.model)
+        if okHash and type(hash) == 'number' then
+            expectedHash = hash
+        else
+            local okJoaat, value = pcall(joaat, cfg.model)
+            if okJoaat and type(value) == 'number' then expectedHash = value end
         end
-        return false, 'entity_not_ready'
+        local okModel, entityModel = pcall(GetEntityModel, entity)
+        if expectedHash and (not okModel or entityModel ~= expectedHash) then valid = false end
+    end
+    if valid then
+        -- 网络归属：客户端生成的载具应归调用方所有；否则等于允许拿别人的车登记后回收。
+        local caller = getPlayer(nil, citizenid)
+        local callerSource = caller and caller.PlayerData and caller.PlayerData.source
+        if callerSource and callerSource > 0 then
+            local okOwner, owner = pcall(NetworkGetEntityOwner, entity)
+            if okOwner and type(owner) == 'number' and owner ~= 0 and owner ~= callerSource then
+                valid = false
+            end
+        end
+    end
+    if valid then
+        local okCoords, coords = pcall(GetEntityCoords, entity)
+        local depot = record.depot or shiftDepot()
+        if okCoords and coords then
+            if depot and shiftPointDistance(coords, depot) > cfg.maxReportDistanceM then
+                valid = false
+            end
+            local Player = getPlayer(nil, citizenid)
+            local source = Player and Player.PlayerData and Player.PlayerData.source
+            local ped = source and GetPlayerPed(source) or 0
+            if ped and ped ~= 0 then
+                local okPedCoords, pedCoords = pcall(GetEntityCoords, ped)
+                if okPedCoords and pedCoords
+                    and shiftPointDistance(coords, pedCoords) > cfg.maxReportDistanceM then
+                    valid = false
+                end
+            end
+        end
     end
 
-    SetTimeout(cfg.spawnRetryMs, function()
-        verifyShiftSpawn(citizenid, vehicle, plate, depot, attempt)
-    end)
-    return true, 'pending'
+    if not valid then
+        failShiftSpawn(citizenid, 'bad_netid')
+        return false, 'bad_netid'
+    end
+
+    record.netId = id
+    record.pending = false
+    record.requestId = nil
+
+    pcall(SetVehicleNumberPlateText, entity, record.plate)
+    local Player = getPlayer(nil, citizenid)
+    local source = Player and Player.PlayerData and Player.PlayerData.source
+    local keyOk = giveShiftKeys(source, citizenid, record.plate)
+    if QuestEntityRegistry ~= nil and QuestEntityRegistry.Register ~= nil then
+        pcall(QuestEntityRegistry.Register, citizenid, SHIFT_QUEST_ID, 'shift_taxi', id, {
+            model = cfg.model,
+            recyclePolicy = 'on_quest_end',
+        })
+    end
+
+    local depot = record.depot or shiftDepot() or { x = 0.0, y = 0.0, z = 0.0 }
+    print(('[taxi] 发车 cid=%s 车牌=%s 车行=(%.0f,%.0f,%.0f) 钥匙=%s'):format(
+        maskCitizenid(citizenid), record.plate, depot.x, depot.y, depot.z,
+        keyOk and 'ok' or 'none'))
+    return true, nil
 end
 
---- 报到发车。幂等：同一玩家已有存活班次车（或正在复核）时直接返回，不生成第二辆。
+--- 报到发车：向**该玩家自己**单播一次客户端生成请求（复用 taxi:client:state）。
+--- 幂等：已有存活班次车或正在等客户端回报时直接返回，不请求第二辆。
 ---@param citizenid string
 ---@return boolean ok
----@return string|nil reason already_spawned / bad_citizenid / no_depot / no_spawn_point / spawn_failed / entity_not_ready / pending
+---@return string|nil reason already_spawned / bad_citizenid / no_player / no_depot / pending
 function TaxiTrip.SpawnShiftTaxi(citizenid)
     if type(citizenid) ~= 'string' or citizenid == '' then return false, 'bad_citizenid' end
     local existing = ShiftVehicles[citizenid]
@@ -547,24 +507,55 @@ function TaxiTrip.SpawnShiftTaxi(citizenid)
     end
     ShiftVehicles[citizenid] = nil
 
+    local Player = getPlayer(nil, citizenid)
+    local source = Player and Player.PlayerData and Player.PlayerData.source
+    if not source or source <= 0 then
+        failShiftSpawn(citizenid, 'no_player')
+        return false, 'no_player'
+    end
     local depot = shiftDepot()
-    if not depot then return false, 'no_depot' end
-    local spot = shiftSpawnPoint(depot)
-    if not spot then return false, 'no_spawn_point' end
+    if not depot then
+        failShiftSpawn(citizenid, 'no_depot')
+        return false, 'no_depot'
+    end
 
     local cfg = TaxiTrip.Config.shift
-    local vehicle = createShiftVehicle(cfg.model, spot)
-    if not vehicle then return false, 'spawn_failed' end
-
     ShiftSpawnSeq = ShiftSpawnSeq + 1
     local plate = ('%s%05d'):format(cfg.platePrefix, ShiftSpawnSeq % 100000)
+    local requestId = ('taxi:%d:%d'):format(os.time(), ShiftSpawnSeq)
+
     ShiftVehicles[citizenid] = {
-        entity = vehicle,
         plate = plate,
+        requestId = requestId,
         spawnedAt = os.time(),
         pending = true,
+        depot = depot,
     }
-    return verifyShiftSpawn(citizenid, vehicle, plate, depot, 0)
+
+    TriggerClientEvent('taxi:client:state', source, {
+        visible = false,
+        role = 'driver',
+        mode = 'shift',
+        phase = 'spawn_taxi',
+        title = '出租车 · 班次',
+        detail = '正在准备班次车辆…',
+        request_id = requestId,
+        plate = plate,
+        model = cfg.model,
+        depot = { x = depot.x, y = depot.y, z = depot.z },
+        timeout_ms = cfg.spawnTimeoutMs,
+    })
+
+    if SetTimeout then
+        SetTimeout(cfg.spawnTimeoutMs, function()
+            local record = ShiftVehicles[citizenid]
+            if type(record) == 'table' and record.pending == true
+                and record.requestId == requestId then
+                failShiftSpawn(citizenid, 'client_timeout')
+            end
+        end)
+    end
+    return true, 'pending'
 end
 
 --- 收车。实体删除交给 entity-registry（它同时通知客户端清引用）；注册表不可用时兜底直删。
@@ -894,56 +885,94 @@ function TaxiTrip.CanFinishNpcFare(distanceM, speedMps)
     return distance <= cfg.arriveRadiusM and speed < cfg.minSpeedMps
 end
 
---- 从 from 点沿 angleDeg 方向走 distanceM 的点（不夹取；测试直接喂数字）。
----@param from table|vector3
----@param angleDeg number
----@param distanceM number
----@return table { x, y, z }
-function TaxiTrip.PointAt(from, angleDeg, distanceM)
-    local angle = math.rad(tonumber(angleDeg) or 0)
-    local distance = math.max(0, tonumber(distanceM) or 0)
+--- 地址条目归一化：address_pools.lua 的形状是 { coords = {x,y,z}, label, district }。
+---@param address table|nil
+---@return table|nil { coords = {x,y,z}, label = string, district = string|nil }
+local function normalizeAddress(address)
+    if type(address) ~= 'table' or type(address.coords) ~= 'table' then return nil end
+    local x = tonumber(address.coords.x)
+    local y = tonumber(address.coords.y)
+    if not x or not y then return nil end
     return {
-        x = (tonumber(from and from.x) or 0) + math.cos(angle) * distance,
-        y = (tonumber(from and from.y) or 0) + math.sin(angle) * distance,
-        z = tonumber(from and from.z) or 0,
+        coords = { x = x, y = y, z = tonumber(address.coords.z) or 0.0 },
+        label = tostring(address.label or '未命名地址'),
+        district = address.district,
     }
 end
 
---- 接客点：距司机 100–300 m（越界夹紧，绝不派一个就在脚下的点）。
----@param driverCoords table|vector3
----@param angleDeg number
----@param distanceM number
----@return table
-function TaxiTrip.PickNpcPickup(driverCoords, angleDeg, distanceM)
-    local cfg = TaxiTrip.Config.npc
-    local distance = tonumber(distanceM) or cfg.pickupMinM
-    if distance < cfg.pickupMinM then distance = cfg.pickupMinM end
-    if distance > cfg.pickupMaxM then distance = cfg.pickupMaxM end
-    return TaxiTrip.PointAt(driverCoords, angleDeg, distance)
+--- 地址按到 origin 的距离升序排列（纯函数；测试直接喂地址表）。
+---@param addresses table[]
+---@param origin table|vector3
+---@return table[] { { coords, label, district, distance }, ... }
+function TaxiTrip.RankAddresses(addresses, origin)
+    local ranked = {}
+    for _, address in ipairs(addresses or {}) do
+        local item = normalizeAddress(address)
+        if item then
+            item.distance = shiftPointDistance(item.coords, origin)
+            ranked[#ranked + 1] = item
+        end
+    end
+    table.sort(ranked, function(a, b) return a.distance < b.distance end)
+    return ranked
 end
 
---- 目的地候选：池内距上车点 1.5–6 km 的点。纯函数，测试可喂固定点表。
----@param points table[]
----@param pickup table|vector3
+--- 上车点：距司机 100–300 m 的地址取最近 N 个随机；全超范围取最近的一个。
+--- 不再使用随机角度采样 —— 那种点会落在水里/海滩上（#526 真机）。
+---@param addresses table[]
+---@param origin table|vector3
 ---@param minM number|nil
 ---@param maxM number|nil
----@return table[]
-function TaxiTrip.NpcDestinationsInRange(points, pickup, minM, maxM)
+---@param samples number|nil
+---@return table|nil { coords, label, district, distance }
+---@return string|nil reason
+function TaxiTrip.SelectPickupAddress(addresses, origin, minM, maxM, samples)
+    local cfg = TaxiTrip.Config.npc
+    local low = tonumber(minM) or cfg.pickupMinM
+    local high = tonumber(maxM) or cfg.pickupMaxM
+    local limit = math.max(1, tonumber(samples) or cfg.pickupSamples or 5)
+    local ranked = TaxiTrip.RankAddresses(addresses, origin)
+    if #ranked == 0 then return nil, 'no_addresses' end
+    local inRange = {}
+    for _, item in ipairs(ranked) do
+        if item.distance >= low and item.distance <= high then
+            inRange[#inRange + 1] = item
+            if #inRange >= limit then break end
+        end
+    end
+    if #inRange > 0 then return inRange[math.random(1, #inRange)] end
+    return ranked[1]
+end
+
+--- 目的地：距上车点 1.5–6 km 的地址取最近 N 个随机；全超范围取最远的一个。
+---@param addresses table[]
+---@param origin table|vector3
+---@param minM number|nil
+---@param maxM number|nil
+---@param samples number|nil
+---@return table|nil { coords, label, district, distance }
+---@return string|nil reason
+function TaxiTrip.SelectDestinationAddress(addresses, origin, minM, maxM, samples)
     local cfg = TaxiTrip.Config.npc
     local low = tonumber(minM) or cfg.destMinM
     local high = tonumber(maxM) or cfg.destMaxM
-    local out = {}
-    for _, point in ipairs(points or {}) do
-        local dx = (tonumber(point.x) or 0) - (tonumber(pickup and pickup.x) or 0)
-        local dy = (tonumber(point.y) or 0) - (tonumber(pickup and pickup.y) or 0)
-        local dz = (tonumber(point.z) or 0) - (tonumber(pickup and pickup.z) or 0)
-        local distance = math.sqrt(dx * dx + dy * dy + dz * dz)
-        if distance >= low and distance <= high then out[#out + 1] = point end
+    local limit = math.max(1, tonumber(samples) or cfg.destSamples or 3)
+    local ranked = TaxiTrip.RankAddresses(addresses, origin)
+    if #ranked == 0 then return nil, 'no_addresses' end
+    local inRange = {}
+    for _, item in ipairs(ranked) do
+        if item.distance >= low and item.distance <= high then
+            inRange[#inRange + 1] = item
+            if #inRange >= limit then break end
+        end
     end
-    return out
+    if #inRange > 0 then return inRange[math.random(1, #inRange)] end
+    return ranked[#ranked]
 end
 
---- 采样一段：先判瞬移（> 50 m 整段丢弃），再判速度（< 2 m/s 不计里程、计入等待）。
+--- 采样一段：先按**隐含速度**判瞬移，再判速度（< 2 m/s 不计里程、计入等待）。
+--- 隐含速度 = distance / delta。不能用固定米数：5 s 采样下市区 15–30 m/s 的正常
+--- 行驶就是 75–150 m，固定 50 m 阈值会把正常里程整段丢掉（#526 真机 191 s 只累 6 m）。
 --- 返回 'teleport' / 'idle' / 'counted'，方便调用方与测试直接断言。
 ---@param trip table
 ---@param sample table { distanceM, speedMps, deltaSec }
@@ -958,7 +987,8 @@ function TaxiTrip.Accumulate(trip, sample)
     if delta < 0 then delta = 0 end
 
     -- 瞬移判定必须是第一条：先判速度的话，200 m 的跳跃在瞬移瞬间速度也可能 < 2 m/s。
-    if distance > cfg.teleportDistanceM then return 'teleport' end
+    local implied = (delta > 0) and (distance / delta) or distance
+    if implied > cfg.maxPlausibleMps then return 'teleport' end
     if speed < cfg.minSpeedMps then
         trip.waitSec = (trip.waitSec or 0) + delta
         return 'idle'
@@ -1100,9 +1130,13 @@ function TaxiTrip.IsDriverOnShift(source)
             end
             ShiftExpiredNotified[citizenid] = nil
 
-            -- #522：班次车已发出，或玩家已经坐进车里（资源重启后班次车没了，
-            -- 玩家自己开车回来也算在班，避免卡死）。
-            if shiftVehicleAlive(ShiftVehicles[citizenid]) then return true, nil end
+            -- #522/#526：班次车已发出、正在等客户端生成，或玩家已经坐进车里
+            --（资源重启后班次车没了，玩家自己开车回来也算在班，避免卡死）。
+            local shiftRecord = ShiftVehicles[citizenid]
+            if shiftVehicleAlive(shiftRecord)
+                or (type(shiftRecord) == 'table' and shiftRecord.pending == true) then
+                return true, nil
+            end
             local ped = GetPlayerPed(source)
             if ped and ped ~= 0 then
                 local vehicle = GetVehiclePedIsIn(ped, false)
@@ -1260,15 +1294,20 @@ local function npcDistance(a, b)
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
---- 采样累加（#522）：玩家单/NPC 单共用 delta/距离/等待的计算与游标更新。
+--- 采样累加（#522 / #526）：玩家单/NPC 单共用 delta/距离/等待的计算与游标更新。
+--- 计费全程只认**同一辆车**：换车后两段坐标不属于同一条轨迹，距离直接不算，
+--- 只把游标挪到新车上，避免「上别人的车」把两辆车的位移拼成一段里程。
 ---@param target table trip / order
+---@param vehicle number|nil 当前司机车辆（GetEntitySpeed 的来源）
 ---@param coords table
 ---@param speed number|nil
-local function accumulateSample(target, coords, speed)
+local function accumulateSample(target, vehicle, coords, speed)
     local now = os.time()
     local delta = math.max(1, now - (target.lastSampleAt or now - 5))
+    if vehicle and vehicle ~= 0 and not target.vehicle then target.vehicle = vehicle end
+    local sameVehicle = not target.vehicle or target.vehicle == vehicle
     local distance = 0
-    if target.lastX then
+    if target.lastX and sameVehicle then
         distance = npcDistance(coords, { x = target.lastX, y = target.lastY, z = target.lastZ })
     end
     TaxiTrip.Accumulate(target, { distanceM = distance, speedMps = speed or 0, deltaSec = delta })
@@ -1344,7 +1383,8 @@ local function beginTrip(trip)
         log = function(o) logTaxi('计费开始', 'player', o.driverCid, o.id, nil) end,
     })
     if not ok then return false, 'illegal_transition' end
-    local _, coords = readDriverVehicle(trip)
+    local vehicle, coords = readDriverVehicle(trip)
+    if vehicle and vehicle ~= 0 then trip.vehicle = vehicle end
     if coords then
         trip.lastX, trip.lastY, trip.lastZ = coords.x, coords.y, coords.z
     end
@@ -1391,12 +1431,12 @@ function TaxiTrip.Tick(tripId)
             TaxiTrip.Complete(tripId, 'passenger_left')
             return
         end
-        local _, coords, speed = readDriverVehicle(trip)
+        local vehicle, coords, speed = readDriverVehicle(trip)
         if not coords then
             TaxiTrip.Complete(tripId, 'vehicle_gone')
             return
         end
-        accumulateSample(trip, coords, speed)
+        accumulateSample(trip, vehicle, coords, speed)
         pushState(trip, 'passenger')
         pushState(trip, 'driver')
         scheduleTick(tripId, TaxiTrip.Config.sampleIntervalMs)
@@ -1545,9 +1585,22 @@ local function completeNpcOrder(order, reason, remaining)
 
     releaseNpcOrder(order)
     pushNpcState(order, 'completed',
-        ('已送达 · 本单净收入 $%s'):format(moneyText(fareNet)))
+        ('已送达 %s · 本单净收入 $%s'):format(
+            order.destinationLabel or '目的地', moneyText(fareNet)))
     TaxiTrip.ResumeNpcOrders(order.driverCid)
     return true, receipt
+end
+
+--- 出租车用的地面地址池。加载失败时返回空表（本单不派、留痕），
+--- 绝不退回「随机角度 + 随机距离」的几何点 —— 那种点会落在水里。
+---@return table[]
+local function taxiAddresses()
+    local ok, addresses = pcall(function()
+        return QuestAddressResolver.GetAddresses(TaxiTrip.Config.npc.addressPools)
+    end)
+    if ok and type(addresses) == 'table' then return addresses end
+    print('[taxi] ⚠️ 地址池不可用，本单不派')
+    return {}
 end
 
 --- 派一单 NPC 订单。返回 (true, order) / (false, code)。
@@ -1589,18 +1642,27 @@ function TaxiTrip.GenerateNpcOrder(citizenid)
     local coords = GetEntityCoords(ped)
     if not coords then return false, 'no_coords' end
 
-    local pickupDistance = cfg.pickupMinM + math.random() * (cfg.pickupMaxM - cfg.pickupMinM)
-    local pickup = TaxiTrip.PickNpcPickup(coords, math.random() * 360.0, pickupDistance)
-
-    local candidates = TaxiTrip.NpcDestinationsInRange(cfg.destinations, pickup)
-    local destination
-    if #candidates > 0 then
-        local picked = candidates[math.random(1, #candidates)]
-        destination = { x = picked.x, y = picked.y, z = picked.z }
-    else
-        local destDistance = cfg.destMinM + math.random() * (cfg.destMaxM - cfg.destMinM)
-        destination = TaxiTrip.PointAt(pickup, math.random() * 360.0, destDistance)
+    local addresses = taxiAddresses()
+    local pickupAddress = TaxiTrip.SelectPickupAddress(addresses, coords)
+    if not pickupAddress then
+        print(('[taxi] 派单失败 cid=%s 原因=no_pickup_address'):format(maskCitizenid(citizenid)))
+        return false, 'no_pickup_address'
     end
+    local destinationAddress = TaxiTrip.SelectDestinationAddress(addresses, pickupAddress.coords)
+    if not destinationAddress then
+        print(('[taxi] 派单失败 cid=%s 原因=no_destination_address'):format(maskCitizenid(citizenid)))
+        return false, 'no_destination_address'
+    end
+    local pickup = {
+        x = pickupAddress.coords.x,
+        y = pickupAddress.coords.y,
+        z = pickupAddress.coords.z,
+    }
+    local destination = {
+        x = destinationAddress.coords.x,
+        y = destinationAddress.coords.y,
+        z = destinationAddress.coords.z,
+    }
 
     NpcSeq = NpcSeq + 1
     local order = {
@@ -1610,7 +1672,9 @@ function TaxiTrip.GenerateNpcOrder(citizenid)
         driverCid = citizenid,
         driverSrc = src,
         pickup = pickup,
+        pickupLabel = pickupAddress.label,
         destination = destination,
+        destinationLabel = destinationAddress.label,
         passengerName = NPC_NAMES[math.random(1, #NPC_NAMES)],
         createdAt = os.time(),
         distanceM = 0,
@@ -1621,13 +1685,13 @@ function TaxiTrip.GenerateNpcOrder(citizenid)
     ByDriver[citizenid] = order.id
 
     logTaxi('派单', 'npc', order.driverCid, order.id,
-        ('上车点=(%s,%s) 目的=(%s,%s) 距离=%s'):format(
-            taxiCoord(pickup.x), taxiCoord(pickup.y),
-            taxiCoord(destination.x), taxiCoord(destination.y),
+        ('上车点=%s 目的=%s 距离=%s'):format(
+            order.pickupLabel, order.destinationLabel,
             taxiDistance(npcDistance(coords, pickup))))
 
     pushNpcState(order, 'assigned',
-        ('新乘客 · 前往接客点（约 %d m）'):format(math.floor(npcDistance(coords, pickup) + 0.5)))
+        ('新乘客 · 前往 %s（约 %d m）'):format(
+            order.pickupLabel, math.floor(npcDistance(coords, pickup) + 0.5)))
     scheduleNpcTick(order.id, cfg.pickupPollMs)
     return true, order
 end
@@ -1749,11 +1813,12 @@ function TaxiTrip.TickNpcOrder(orderId)
             cancelNpcOrder(order, 'shift_end', 0, false, false)
             return true
         end
-        local _, coords, speed = readDriverVehicle({ driverSrc = order.driverSrc })
+        local vehicle, coords, speed = readDriverVehicle({ driverSrc = order.driverSrc })
         local distance = coords and npcDistance(coords, order.pickup) or math.huge
         if coords and TaxiTrip.CanStartNpcPickup(distance, speed or 0) then
             transitionNpc(order, 'on_trip')
             enterStarted(order)
+            order.vehicle = vehicle
             order.lastX, order.lastY, order.lastZ = coords.x, coords.y, coords.z
             -- NPC 的「接客」与「计费开始」发生在同一次校验：合并成一行，
             -- 保证一单恰好 4 行（派单/接客+计费/到达/结算）。
@@ -1761,7 +1826,8 @@ function TaxiTrip.TickNpcOrder(orderId)
                 ('上车点距=%s 速度=%s 计费开始'):format(
                     taxiDistance(distance), taxiSpeed(speed or 0)))
             pushNpcState(order, 'on_trip',
-                ('行程中 · 目的地还有 %d m'):format(
+                ('行程中 · 前往 %s（还有 %d m）'):format(
+                    order.destinationLabel or '目的地',
                     math.floor(npcDistance(coords, order.destination) + 0.5)))
             scheduleNpcTick(order.id, TaxiTrip.Config.sampleIntervalMs)
             return true
@@ -1787,13 +1853,13 @@ function TaxiTrip.TickNpcOrder(orderId)
             end
         end
 
-        local _, coords, speed = readDriverVehicle({ driverSrc = order.driverSrc })
+        local vehicle, coords, speed = readDriverVehicle({ driverSrc = order.driverSrc })
         if not coords then
             cancelNpcOrder(order, 'vehicle_gone', 0, true, false)
             return true
         end
 
-        accumulateSample(order, coords, speed)
+        accumulateSample(order, vehicle, coords, speed)
 
         local remaining = npcDistance(coords, order.destination)
         if TaxiTrip.CanFinishNpcFare(remaining, speed or 0) then
@@ -1801,7 +1867,8 @@ function TaxiTrip.TickNpcOrder(orderId)
             return true
         end
         pushNpcState(order, 'on_trip',
-            ('行程中 · 目的地还有 %d m'):format(math.floor(remaining + 0.5)))
+            ('行程中 · 前往 %s（还有 %d m）'):format(
+                order.destinationLabel or '目的地', math.floor(remaining + 0.5)))
         scheduleNpcTick(order.id, TaxiTrip.Config.sampleIntervalMs)
         return true
     end
@@ -2226,6 +2293,18 @@ end)
 RegisterNetEvent('taxi:server:cancel', function(tripId)
     local src = source
     TaxiTrip.Cancel(src, tripId)
+end)
+
+-- #526：客户端生成班次车后回报 netId（或失败原因）。
+-- 鉴权：只按 `source` 解析 caller；只接受该 caller 自己 pending 的 requestId；
+-- netId 还要在 CompleteShiftSpawn 里过实体存在 / 载具类型 / taxi 模型 / 距离复验。
+RegisterNetEvent('taxi:server:shiftSpawnResult', function(requestId, spawnOk, netId, reason)
+    local src = source
+    local Player = getPlayer(src)
+    if not Player or type(Player.PlayerData) ~= 'table' then return end
+    local citizenid = Player.PlayerData.citizenid
+    if type(citizenid) ~= 'string' or citizenid == '' then return end
+    TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk == true, netId, reason)
 end)
 
 -- 断线：行程不能悬着。乘客掉线 → 取消（不收费）；司机掉线 → 取消并通知乘客。

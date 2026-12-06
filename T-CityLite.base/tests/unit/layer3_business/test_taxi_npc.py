@@ -178,21 +178,26 @@ def test_reverse_removing_settlement_log_makes_the_probe_red(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
-# 静态契约：不新增 net event / 不新开忙等循环 / 客户端生命周期接线
+# 静态契约：net event 数量封顶 / 不新开忙等循环 / 客户端生命周期接线
+#
+# #526 只允许新增**一条**服务端事件 taxi:server:shiftSpawnResult（客户端生成结果回报，
+# 已登记 allowlist 并在 handler 里按 source 自作用域 + pending request 复验）；
+# 下行的生成请求复用既有 taxi:client:state，客户端事件数仍为 2。
 # ---------------------------------------------------------------------------
 
 def server_surface_problems(server_src: str, client_src: str) -> list[str]:
     problems: list[str] = []
-    for event in ("taxi:server:request", "taxi:server:accept", "taxi:server:cancel"):
+    for event in ("taxi:server:request", "taxi:server:accept", "taxi:server:cancel",
+                  "taxi:server:shiftSpawnResult"):
         if f"RegisterNetEvent('{event}'" not in server_src:
             problems.append(f"服务端缺 {event}")
-    if server_src.count("RegisterNetEvent(") != 3:
-        problems.append("服务端 net event 数量变了（本片禁止新增）")
+    if server_src.count("RegisterNetEvent(") != 4:
+        problems.append("服务端 net event 数量变了（#526 起封顶 4 条）")
     for event in ("taxi:client:state", "taxi:client:offer"):
         if f"RegisterNetEvent('{event}'" not in client_src:
             problems.append(f"客户端缺 {event}")
     if client_src.count("RegisterNetEvent(") != 2:
-        problems.append("客户端 net event 数量变了（本片禁止新增）")
+        problems.append("客户端 net event 数量变了（下行生成请求复用 taxi:client:state，不得新增）")
     for label, text in (("server", server_src), ("client", client_src)):
         code = "\n".join(line.split("--", 1)[0] for line in text.splitlines())
         if "while true" in code:
