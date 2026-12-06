@@ -23,14 +23,22 @@
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
+from functools import partial
 from pathlib import Path
 
 import pytest
 
-from lua_probe import BASE
+from lua_probe import (
+    BASE,
+    LUA,
+    assert_probe_ok,
+    failed_names,
+    mutant_dir,
+    parse_probe,
+    run_probe_process,
+    stage_file,
+    write_mutant_file,
+)
 
 QUEST = BASE / "resources" / "[custom]" / "custom-quest"
 MODULE = BASE / "resources" / "[custom]" / "custom-vehicles"
@@ -41,7 +49,6 @@ CLIENT = QUEST / "client" / "quest_bus_client.lua"
 SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
 CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
 PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_shift_probe.lua"
-LUA = shutil.which("lua5.4")  # NOSONAR
 
 EXPECTED_CHECKS = {
     "BUS_STOPS_FROM_ADDRESS_POOLS_bus_v1_city",
@@ -88,30 +95,7 @@ EXPECTED_CHECKS = {
 }
 
 
-def run_probe(
-    resource_dir: Path = QUEST,
-    module_dir: Path = MODULE,
-    config_dir: Path = QUEST,
-) -> subprocess.CompletedProcess[str]:
-    assert LUA is not None, "需要 lua5.4"
-    return subprocess.run(
-        [LUA, str(PROBE), str(resource_dir), str(module_dir), str(config_dir)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=90,
-    )
-
-
-def parse_probe(proc: subprocess.CompletedProcess[str]) -> dict:
-    lines = [line for line in proc.stdout.splitlines() if line.strip().startswith("{")]
-    assert lines, f"探针没有输出 JSON：\nstdout={proc.stdout}\nstderr={proc.stderr}"
-    return json.loads(lines[-1])
-
-
-def failed_names(data: dict) -> set[str]:
-    return {row["name"] for row in data["results"] if not row["ok"]}
+run_probe = partial(run_probe_process, PROBE)
 
 
 def write_mutant(
@@ -124,28 +108,16 @@ def write_mutant(
 
     探针会同时加载 quest_shift_common.lua；临时资源目录必须带上它（原样）。
     """
-    source = source_path.read_text(encoding="utf-8")
-    assert old in source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
-    resource = tmp_path / "mutant-resource"
-    (resource / "server").mkdir(parents=True)
-    shutil.copyfile(SERVER, resource / "server" / SERVER.name)
-    shutil.copyfile(COMMON, resource / "server" / COMMON.name)
-    (resource / "server" / source_path.name).write_text(
-        source.replace(old, new, 1), encoding="utf-8"
-    )
+    resource = mutant_dir(tmp_path)
+    stage_file(SERVER, resource, "server/bus_shift.lua")
+    stage_file(COMMON, resource, "server/quest_shift_common.lua")
+    write_mutant_file(source_path, resource / "server" / source_path.name, old, new)
     return resource
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4；缺它就只能跑静态断言")
 def test_bus_shift_probe_invariants_hold():
-    proc = run_probe()
-    assert proc.returncode == 0, f"探针失败：\n{proc.stdout}\n{proc.stderr}"
-    data = parse_probe(proc)
-    assert data["ok"] is True and data["failed"] == 0, (
-        "有用例失败：\n"
-        + "\n".join(f"  {row['name']}: {row['detail']}"
-                    for row in data["results"] if not row["ok"])
-    )
+    data = assert_probe_ok(run_probe(QUEST, MODULE, QUEST))
     names = {row["name"] for row in data["results"]}
     assert names == EXPECTED_CHECKS, (
         f"断言集合变了：多 {sorted(names - EXPECTED_CHECKS)}，"
@@ -163,7 +135,7 @@ def test_reverse_deposit_not_charged_makes_probe_red(tmp_path: Path):
         "    local ok = true   -- 反向控制：不扣钱",
         source_path=COMMON,
     )
-    proc = run_probe(resource)
+    proc = run_probe(resource, MODULE, QUEST)
     assert proc.returncode != 0, "关掉押金收取后探针仍然通过 —— 押金路径没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "BUS_DEPOSIT_CHARGED_ON_SPAWN" in failed, failed
@@ -173,7 +145,7 @@ def test_reverse_deposit_not_charged_makes_probe_red(tmp_path: Path):
 def test_reverse_config_deposit_zero_makes_probe_red(tmp_path: Path):
     """反向控制：模板缺失时的兜底押金改成 0 → 金额钉住用例必须红（真机验收缺口）。"""
     resource = write_mutant(tmp_path, "    deposit = 150,", "    deposit = 0,")
-    proc = run_probe(resource)
+    proc = run_probe(resource, MODULE, QUEST)
     assert proc.returncode != 0, "押金兜底改成 0 后探针仍然通过 —— 押金金额没有被钉住"
     failed = failed_names(parse_probe(proc))
     assert "BUS_CONFIG_DEPOSIT_IS_150" in failed, failed
@@ -192,7 +164,7 @@ def test_reverse_timeout_refunds_deposit_makes_probe_red(tmp_path: Path):
         "        refund = amount",
         source_path=COMMON,
     )
-    proc = run_probe(resource)
+    proc = run_probe(resource, MODULE, QUEST)
     assert proc.returncode != 0, "超时改成退押金后探针仍然通过 —— 没收路径没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "BUS_TIMEOUT_DEPOSIT_FORFEITED" in failed, failed

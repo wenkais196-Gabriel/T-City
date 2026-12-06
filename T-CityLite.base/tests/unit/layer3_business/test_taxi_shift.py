@@ -24,14 +24,12 @@
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
+from functools import partial
 from pathlib import Path
 
 import pytest
 
-from lua_probe import BASE
+from lua_probe import BASE, LUA, assert_probe_ok, failed_names, parse_probe, prepare_mutant, run_probe_process  # noqa: E501
 
 QUEST = BASE / "resources" / "[custom]" / "custom-quest"
 MODULE = BASE / "resources" / "[custom]" / "custom-vehicles"
@@ -43,113 +41,44 @@ CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
 PROBE = Path(__file__).resolve().parent / "fixtures" / "taxi_shift_probe.lua"
 SPOT_PROBE = Path(__file__).resolve().parent / "fixtures" / "taxi_cab_bay_probe.lua"
 CLIENT_PROBE = Path(__file__).resolve().parent / "fixtures" / "vehicle_spawn_client_probe.lua"
-LUA = shutil.which("lua5.4")  # NOSONAR
 
 
-def run_probe(
-    resource_dir: Path = QUEST,
-    module_dir: Path = MODULE,
-    config_dir: Path = QUEST,
-) -> subprocess.CompletedProcess[str]:
-    assert LUA is not None, "需要 lua5.4"
-    return subprocess.run(
-        [LUA, str(PROBE), str(resource_dir), str(module_dir), str(config_dir)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=90,
-    )
+#: 探针同时读 server 与 client 的纯函数块（#531/#532），临时资源目录必须原样带齐。
+TAXI_RESOURCE_FILES = (
+    (COMMON, "server/quest_shift_common.lua"),
+    (SOURCE, "server/taxi_trip.lua"),
+    (CLIENT, "client/quest_taxi_client.lua"),
+)
 
-
-def run_spot_probe(module_dir: Path = MODULE) -> subprocess.CompletedProcess[str]:
-    assert LUA is not None, "需要 lua5.4"
-    return subprocess.run(
-        [LUA, str(SPOT_PROBE), str(module_dir)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=90,
-    )
-
-
-def run_client_probe(module_dir: Path = MODULE) -> subprocess.CompletedProcess[str]:
-    assert LUA is not None, "需要 lua5.4"
-    return subprocess.run(
-        [LUA, str(CLIENT_PROBE), str(module_dir)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=90,
-    )
-
-
-def parse_probe(proc: subprocess.CompletedProcess[str]) -> dict:
-    lines = [line for line in proc.stdout.splitlines() if line.strip().startswith("{")]
-    assert lines, f"探针没有输出 JSON：\nstdout={proc.stdout}\nstderr={proc.stderr}"
-    return json.loads(lines[-1])
-
-
-def failed_names(data: dict) -> set[str]:
-    return {row["name"] for row in data["results"] if not row["ok"]}
+run_probe = partial(run_probe_process, PROBE)
+run_spot_probe = partial(run_probe_process, SPOT_PROBE)
+run_client_probe = partial(run_probe_process, CLIENT_PROBE)
 
 
 def write_mutant(tmp_path: Path, old: str, new: str) -> Path:
-    """把 taxi_trip.lua 的某个形状替换掉，放进临时资源目录重跑探针。
-
-    探针同时读 client/quest_taxi_client.lua 的纯函数块（#531/#532），
-    所以临时资源目录必须原样带上客户端文件。
-    """
-    source = SOURCE.read_text(encoding="utf-8")
-    assert old in source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
-    resource = tmp_path / "mutant-resource"
-    (resource / "server").mkdir(parents=True)
-    shutil.copyfile(COMMON, resource / "server" / COMMON.name)
-    (resource / "server" / "taxi_trip.lua").write_text(
-        source.replace(old, new, 1), encoding="utf-8"
+    """把 taxi_trip.lua 的某个形状替换掉，放进临时资源目录重跑探针。"""
+    return prepare_mutant(
+        tmp_path, TAXI_RESOURCE_FILES, SOURCE, "server/taxi_trip.lua", old, new
     )
-    (resource / "client").mkdir(parents=True)
-    shutil.copyfile(CLIENT, resource / "client" / "quest_taxi_client.lua")
-    return resource
 
 
 def write_client_mutant(tmp_path: Path, old: str, new: str) -> Path:
     """把 quest_taxi_client.lua 的某个形状替换掉，服务端文件保持原样。"""
-    client_source = CLIENT.read_text(encoding="utf-8")
-    assert old in client_source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
-    resource = tmp_path / "mutant-resource"
-    (resource / "server").mkdir(parents=True)
-    shutil.copyfile(COMMON, resource / "server" / COMMON.name)
-    shutil.copyfile(SOURCE, resource / "server" / "taxi_trip.lua")
-    (resource / "client").mkdir(parents=True)
-    (resource / "client" / "quest_taxi_client.lua").write_text(
-        client_source.replace(old, new, 1), encoding="utf-8"
+    return prepare_mutant(
+        tmp_path, TAXI_RESOURCE_FILES, CLIENT, "client/quest_taxi_client.lua", old, new
     )
-    return resource
 
 
 def write_module_mutant(tmp_path: Path, relative: str, old: str, new: str) -> Path:
     """把 custom-vehicles 的某个文件替换掉，放进临时模块目录重跑探针。"""
-    source = (MODULE / relative).read_text(encoding="utf-8")
-    assert old in source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
-    module = tmp_path / "mutant-module"
-    target = module / relative
-    target.parent.mkdir(parents=True)
-    target.write_text(source.replace(old, new, 1), encoding="utf-8")
-    return module
+    return prepare_mutant(
+        tmp_path, (), MODULE / relative, relative, old, new, name="mutant-module"
+    )
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4；缺它就只能跑静态断言")
 def test_taxi_shift_probe_invariants_hold():
-    proc = run_probe()
-    assert proc.returncode == 0, f"探针失败：\n{proc.stdout}\n{proc.stderr}"
-    data = parse_probe(proc)
-    assert data["ok"] is True and data["failed"] == 0, (
-        "有用例失败：\n"
-        + "\n".join(f"  {row['name']}: {row['detail']}" for row in data["results"] if not row["ok"])
-    )
+    data = assert_probe_ok(run_probe(QUEST, MODULE, QUEST))
     # 防止断言名改名后套件静默变空。
     names = {row["name"] for row in data["results"]}
     assert {
@@ -219,7 +148,7 @@ def test_reverse_removing_timeout_retry_makes_probe_red(tmp_path: Path):
         "        return 'cancel'\n"
         "    end",
     )
-    proc = run_probe(resource)
+    proc = run_probe(resource, MODULE, QUEST)
     assert proc.returncode != 0, "关掉超时重试后探针仍然通过 —— 重试一次没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "NPC_FSM_WALK_TIMEOUT_RETRY_ONCE" in failed, failed
@@ -235,7 +164,7 @@ def test_reverse_removing_shift_start_failure_log_makes_probe_red(tmp_path: Path
         "            maskCitizenid(citizenid), lastReason))",
         "        -- 班次未启动日志已删除（反向控制）",
     )
-    proc = run_probe(resource)
+    proc = run_probe(resource, MODULE, QUEST)
     assert proc.returncode != 0, "删掉失败日志后探针仍然通过 —— 「失败可见」没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "SHIFT_START_FAILURE_LOG" in failed, failed
@@ -260,7 +189,7 @@ def test_reverse_readding_job_lock_breaks_the_miner_regression(tmp_path: Path):
         "    local job = Player.PlayerData.job\n"
         "    if type(job) ~= 'table' or job.name ~= 'taxi' then return false, 'not_taxi' end",
     )
-    proc = run_probe(resource)
+    proc = run_probe(resource, MODULE, QUEST)
     assert proc.returncode != 0, "重新加回职业锁后探针仍然通过 —— miner 回归用例没有在验证任何东西"
     failed = failed_names(parse_probe(proc))
     assert "SHIFT_MINER_JOB_STILL_ON_SHIFT" in failed, failed
@@ -274,7 +203,7 @@ def test_reverse_removing_spawn_idempotency_guard_makes_probe_red(tmp_path: Path
         "    if type(existing) == 'table' and (existing.pending == true or shiftVehicleAlive(existing)) then",
         "    if false then",
     )
-    proc = run_probe(resource)
+    proc = run_probe(resource, MODULE, QUEST)
     assert proc.returncode != 0, "拆掉幂等判断后探针仍然通过 —— 重复推进没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "SHIFT_REPORT_IDEMPOTENT_NO_SECOND_TAXI" in failed, failed
@@ -328,13 +257,7 @@ def test_shift_spawn_delegates_to_module_and_reuses_state_channel():
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
 def test_vehicle_spawn_client_probe_invariants_hold():
-    proc = run_client_probe()
-    assert proc.returncode == 0, f"客户端生成探针失败：\n{proc.stdout}\n{proc.stderr}"
-    data = parse_probe(proc)
-    assert data["ok"] is True and data["failed"] == 0, (
-        "有用例失败：\n"
-        + "\n".join(f"  {row['name']}: {row['detail']}" for row in data["results"] if not row["ok"])
-    )
+    data = assert_probe_ok(run_client_probe(MODULE), "客户端生成探针")
     names = {row["name"] for row in data["results"]}
     assert {
         "VEHICLE_SPAWN_CREATE_ARGS",
@@ -376,7 +299,7 @@ def test_reverse_plate_trim_removed_makes_probe_red(tmp_path: Path):
         "    local trimmed = text:match('^%s*(.-)%s*$')",
         "    local trimmed = text",
     )
-    proc = run_probe(module_dir=module)
+    proc = run_probe(QUEST, module, QUEST)
     assert proc.returncode != 0, "去掉车牌去空格后探针仍然通过 —— 车牌兜底没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "SHIFT_SPAWN_PLATE_FALLBACK" in failed, failed
@@ -385,7 +308,7 @@ def test_reverse_plate_trim_removed_makes_probe_red(tmp_path: Path):
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
 def test_cab_bay_picker_prefers_first_clear():
     """固定车位：4 个车位、第 1 个被占 → 选第 2 个；全占 → all_spots_busy。"""
-    proc = run_spot_probe()
+    proc = run_spot_probe(MODULE)
     assert proc.returncode == 0, f"车位探针失败：\n{proc.stdout}\n{proc.stderr}"
     data = parse_probe(proc)
     names = {row["name"] for row in data["results"]}
@@ -434,7 +357,7 @@ def test_reverse_all_occupied_reason_is_all_spots_busy(tmp_path: Path):
 def test_reverse_bay_radius_back_to_40m_makes_probe_red(tmp_path: Path):
     """把「距车位 ≤ 8 m」放宽回 40 m 后，12 m 外的实体也能过 —— 复验用例必须红。"""
     resource = write_mutant(tmp_path, "cabBayRadiusM = 8.0,", "cabBayRadiusM = 40.0,")
-    proc = run_probe(resource)
+    proc = run_probe(resource, MODULE, QUEST)
     assert proc.returncode != 0, "放宽到 40 m 后探针仍然通过 —— 车位复验没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "SHIFT_SPAWN_FAR_BAY_REJECTED" in failed, failed
@@ -444,7 +367,7 @@ def test_reverse_bay_radius_back_to_40m_makes_probe_red(tmp_path: Path):
 def test_reverse_removing_bay_index_from_spawn_log_makes_probe_red(tmp_path: Path):
     """把成功日志里的 `车位=<n>` 改名后，日志用例必须红（#526 跟进）。"""
     resource = write_mutant(tmp_path, "车位=%d ", "位置=%d ")
-    proc = run_probe(resource)
+    proc = run_probe(resource, MODULE, QUEST)
     assert proc.returncode != 0, "改掉车位序号后探针仍然通过 —— 日志字段没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "SHIFT_SPAWN_LOG_LINE" in failed, failed
@@ -458,7 +381,7 @@ def test_reverse_removing_spawn_failure_log_makes_probe_red(tmp_path: Path):
         "[taxi] 发车失败",
         "[taxi-disabled] 发车失败",
     )
-    proc = run_probe(resource)
+    proc = run_probe(resource, MODULE, QUEST)
     assert proc.returncode != 0, "删掉发车失败日志后探针仍然通过 —— 「失败可见」没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "SHIFT_SPAWN_FAILURE_LOG" in failed, failed
