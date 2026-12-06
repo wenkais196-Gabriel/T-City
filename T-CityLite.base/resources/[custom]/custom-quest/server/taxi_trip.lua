@@ -100,16 +100,24 @@ TaxiTrip.Config.npc = {
     destSamples = 3,             -- 距上车点 1.5–6 km 的地址里取最近 3 个随机
 }
 
---- 班次出租车（#522 / #526）：报到后由**客户端**在车行附近的路边生成，
---- 服务端只做 netId 复验、登记与钥匙；任务结束/失败/断线由 entity-registry 回收。
+--- 班次出租车（#522 / #526）：报到后由**客户端**在固定车位生成，
+--- 服务端只做选位 / 实体复验 / 发钥匙 / 登记；生成流程复用 custom-vehicles 的
+--- `exports['custom-vehicles']:SpawnAtSpots`（未来所有玩家车辆生成都走它）。
+--- 任务结束/失败/断线由 entity-registry 回收。
 TaxiTrip.Config.shift = {
     model = 'taxi',
     platePrefix = 'TX',
-    spawnTimeoutMs = 10000,     -- 客户端 10 s 内不回报 → 发车失败
-    -- #526 跟进：实体必须落在模板 cabSpawns 的某个车位 8 m 内。旧的「离车行 ≤150 m」太松，
+    -- 服务端等客户端回报的窗口。真机上车从 CreateVehicle 到服务端可见要好几秒，
+    -- 原来的 2.4 s 是 entity_missing 假失败的直接原因；模块内部还会把下限夹到 15 s。
+    spawnTimeoutMs = 20000,
+    -- 客户端回报后，服务端等实体可见的窗口（每 500 ms 一轮，打日志）。
+    verifyTimeoutMs = 15000,
+    entityPollMs = 500,
+    -- #526 跟进：实体必须落在选中的车位 8 m 内。旧的「离车行 ≤150 m」太松，
     -- 随机路口生成的坐标也能过 —— 真机表现就是车「随机出现在附近」。
     cabBayRadiusM = 8.0,
-    maxReportDistanceM = 150.0, -- 实体还必须离司机这么近（防登记他人车辆）
+    -- 车位占用检测半径（服务端可见载具）。4 个实测车位彼此间距 > 3.5 m。
+    spotRadiusM = 3.5,
 }
 
 local STATES = {
@@ -379,44 +387,53 @@ local function nearestCabBay(cabSpawns, coords)
     return bestIndex, bestDistance
 end
 
---- 发车失败一律留痕（#526）：客户端回报失败、10 s 无回报、netId 复验不过都走这里。
+--- 失败时的现场快照（只读）：车位 60 m 内服务端可见载具数 + 最近距离。
+--- 注意 GetEntityCoords 返回 vector3，必须整体接住；临时诊断命令曾经把它拆成 x,y,z
+--- 四个返回值，结果在第一辆车上就 arithmetic on nil —— 那个「60 m 内 0 辆」的结论是
+--- 命令自己崩了，不是服务端真的看不见车。
+---@param bays table[]
+---@return number count
+---@return number nearest
+local function shiftNearbyVehicleSnapshot(bays)
+    local vehicles = GetAllVehicles and GetAllVehicles() or {}
+    local count, nearest = 0, math.huge
+    for _, vehicle in pairs(vehicles) do
+        local okCoords, coords = pcall(GetEntityCoords, vehicle)
+        if okCoords and coords then
+            local _, distance = nearestCabBay(bays or {}, coords)
+            if distance <= 60.0 then count = count + 1 end
+            if distance < nearest then nearest = distance end
+        end
+    end
+    return count, nearest
+end
+
+--- 发车失败一律留痕（#526）：客户端回报失败、等待超时、实体复验不过都走这里。
 --- 失败必须让玩家看见，否则又回到「接了任务没反应」。
+--- 日志末尾带车位附近的载具快照，下一次真机失败可以直接判断「服务端有没有这辆车」。
 ---@param citizenid string
 ---@param reason string
 local function failShiftSpawn(citizenid, reason)
     ShiftVehicles[citizenid] = nil
     local depot = shiftDepot() or { x = 0.0, y = 0.0, z = 0.0 }
-    print(('[taxi] 发车失败 cid=%s 原因=%s 车行=(%.0f,%.0f,%.0f)'):format(
-        maskCitizenid(citizenid), tostring(reason), depot.x, depot.y, depot.z))
+    local nearby, nearest = shiftNearbyVehicleSnapshot(shiftCabSpawns())
+    print(('[taxi] 发车失败 cid=%s 原因=%s 车行=(%.0f,%.0f,%.0f) 车位60m内=%d 最近=%s'):format(
+        maskCitizenid(citizenid), tostring(reason), depot.x, depot.y, depot.z,
+        nearby, nearest == math.huge and '--' or ('%.1f'):format(nearest)))
     local Player = getPlayer(nil, citizenid)
     local source = Player and Player.PlayerData and Player.PlayerData.source
     if source and source > 0 then
         -- 失败原因要能让玩家采取行动：车位全占满和「车没准备好」不是一回事。
         local text = '班次车辆没准备好，请稍后再试'
-        if reason == 'no_clear_bay' then
+        if reason == 'all_spots_busy' then
             text = '出租车行的车位都占满了，请稍后再试'
         elseif reason == 'no_cab_spawns' then
             text = '出租车行没有可用车位，请联系管理员'
+        elseif reason == 'off_bay' then
+            text = '班次车辆没停在车位上，请稍后再试'
         end
         TriggerClientEvent('QBCore:Notify', source, text, 'error')
     end
-end
-
---- 钥匙：优先 custom-vehicles 的服务端临时钥匙（下线自动释放）；
---- 导出不可用时退回旧客户端事件（兼容 qb-vehiclekeys 桥）。
----@param source number|nil
----@param citizenid string
----@param plate string
----@return boolean
-local function giveShiftKeys(source, citizenid, plate)
-    local ok, granted = pcall(function()
-        return exports['custom-vehicles']:GiveTempKeys(plate, citizenid)
-    end)
-    if ok and granted ~= nil and granted ~= false then return true end
-    if source and source > 0 then
-        return pcall(TriggerClientEvent, 'vehiclekeys:client:SetOwner', source, plate)
-    end
-    return false
 end
 
 --- 同一玩家的班次车还在不在（pending 用实体 handle；已发车用 netId 反查）。
@@ -432,124 +449,39 @@ local function shiftVehicleAlive(record)
     return type(entity) == 'number' and entity ~= 0 and DoesEntityExist(entity) == true
 end
 
---- 客户端生成结果回报（net event handler 的唯一实现）。
---- 只认该玩家自己 pending 的那次请求：requestId 必须匹配，netId 必须反查到实体、
---- 实体类型是载具、模型是 taxi、离车行与司机都不超过 maxReportDistanceM。
----@param citizenid string
+--- 客户端生成结果回报（由 net event handler 转进 custom-vehicles 的模块）。
+--- 鉴权：只按调用方 `source` 解析 citizenid；requestId 必须命中该玩家自己 pending 的请求；
+--- 实体存在 / 载具类型 / taxi 模型 / 所选车位 8 m 的复验全部在模块里完成。
+---@param src number
 ---@param requestId string
 ---@param spawnOk boolean
 ---@param netId number|nil
 ---@param reason string|nil
----@return boolean ok
+---@return boolean handled
 ---@return string|nil code
-function TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk, netId, reason)
-    if type(citizenid) ~= 'string' or citizenid == '' then return false, 'bad_citizenid' end
-    if type(requestId) ~= 'string' or requestId == '' or #requestId > 64 then
-        return false, 'bad_request'
-    end
-    local record = ShiftVehicles[citizenid]
-    if type(record) ~= 'table' or record.pending ~= true then return false, 'no_pending' end
-    if record.requestId ~= requestId then return false, 'stale_request' end
+function TaxiTrip.HandleShiftSpawnResult(src, requestId, spawnOk, netId, reason)
+    local source = tonumber(src)
+    local Player = source and getPlayer(source) or nil
+    if not Player or type(Player.PlayerData) ~= 'table' then return false, 'no_player' end
+    local citizenid = Player.PlayerData.citizenid
+    if type(citizenid) ~= 'string' or citizenid == '' then return false, 'no_citizenid' end
 
-    if spawnOk ~= true then
-        local tag = tostring(reason or 'client_failed'):gsub('[^%w_]', '_'):sub(1, 32)
-        if tag == '' then tag = 'client_failed' end
-        failShiftSpawn(citizenid, tag)
-        return false, tag
+    local ok, handled, code = pcall(function()
+        return exports['custom-vehicles']:HandleSpawnResult(
+            source, citizenid, requestId, spawnOk == true, netId, reason)
+    end)
+    if not ok then
+        print(('[taxi] 发车失败 cid=%s 原因=spawn_module_unavailable err=%s'):format(
+            maskCitizenid(citizenid), tostring(handled)))
+        failShiftSpawn(citizenid, 'spawn_module_unavailable')
+        return false, 'spawn_module_unavailable'
     end
-
-    local cfg = TaxiTrip.Config.shift
-    local id = tonumber(netId)
-    local entity = (id and id > 0) and NetworkGetEntityFromNetworkId(id) or 0
-    local valid = type(entity) == 'number' and entity ~= 0
-    if valid then
-        local okExists, exists = pcall(DoesEntityExist, entity)
-        valid = okExists and exists == true
-    end
-    if valid then
-        local okType, entityType = pcall(GetEntityType, entity)
-        if okType and type(entityType) == 'number' and entityType ~= 2 then valid = false end
-    end
-    if valid then
-        local expectedHash = nil
-        local okHash, hash = pcall(GetHashKey, cfg.model)
-        if okHash and type(hash) == 'number' then
-            expectedHash = hash
-        else
-            local okJoaat, value = pcall(joaat, cfg.model)
-            if okJoaat and type(value) == 'number' then expectedHash = value end
-        end
-        local okModel, entityModel = pcall(GetEntityModel, entity)
-        if expectedHash and (not okModel or entityModel ~= expectedHash) then valid = false end
-    end
-    if valid then
-        -- 网络归属：客户端生成的载具应归调用方所有；否则等于允许拿别人的车登记后回收。
-        local caller = getPlayer(nil, citizenid)
-        local callerSource = caller and caller.PlayerData and caller.PlayerData.source
-        if callerSource and callerSource > 0 then
-            local okOwner, owner = pcall(NetworkGetEntityOwner, entity)
-            if okOwner and type(owner) == 'number' and owner ~= 0 and owner ~= callerSource then
-                valid = false
-            end
-        end
-    end
-    local bayIndex = nil
-    if valid then
-        local okCoords, coords = pcall(GetEntityCoords, entity)
-        if not okCoords or not coords then
-            valid = false
-        else
-            -- #526 跟进：实体必须落在模板车位之一 8 m 内。随机路口生成的坐标在这里被拒。
-            local bays = record.cabSpawns
-            if type(bays) ~= 'table' or #bays == 0 then bays = shiftCabSpawns() end
-            local bayDistance = math.huge
-            bayIndex, bayDistance = nearestCabBay(bays, coords)
-            if not bayIndex or bayDistance > cfg.cabBayRadiusM then valid = false end
-
-            local Player = getPlayer(nil, citizenid)
-            local source = Player and Player.PlayerData and Player.PlayerData.source
-            local ped = source and GetPlayerPed(source) or 0
-            if ped and ped ~= 0 then
-                local okPedCoords, pedCoords = pcall(GetEntityCoords, ped)
-                if okPedCoords and pedCoords
-                    and shiftPointDistance(coords, pedCoords) > cfg.maxReportDistanceM then
-                    valid = false
-                end
-            end
-        end
-    end
-
-    if not valid then
-        local code = bayIndex and 'off_bay' or 'bad_netid'
-        failShiftSpawn(citizenid, code)
-        return false, code
-    end
-
-    record.netId = id
-    record.pending = false
-    record.requestId = nil
-
-    pcall(SetVehicleNumberPlateText, entity, record.plate)
-    local Player = getPlayer(nil, citizenid)
-    local source = Player and Player.PlayerData and Player.PlayerData.source
-    local keyOk = giveShiftKeys(source, citizenid, record.plate)
-    if QuestEntityRegistry ~= nil and QuestEntityRegistry.Register ~= nil then
-        pcall(QuestEntityRegistry.Register, citizenid, SHIFT_QUEST_ID, 'shift_taxi', id, {
-            model = cfg.model,
-            recyclePolicy = 'on_quest_end',
-        })
-    end
-
-    record.bay = bayIndex
-    local depot = record.depot or shiftDepot() or { x = 0.0, y = 0.0, z = 0.0 }
-    print(('[taxi] 发车 cid=%s 车位=%d 车牌=%s 车行=(%.0f,%.0f,%.0f) 钥匙=%s'):format(
-        maskCitizenid(citizenid), bayIndex or 0, record.plate, depot.x, depot.y, depot.z,
-        keyOk and 'ok' or 'none'))
-    return true, nil
+    return handled == true, code
 end
 
---- 报到发车：向**该玩家自己**单播一次客户端生成请求（复用 taxi:client:state）。
+--- 报到发车：调用 custom-vehicles 的可复用生成模块，在固定车位里挑第一个空的。
 --- 幂等：已有存活班次车或正在等客户端回报时直接返回，不请求第二辆。
+--- 成功/失败都由模块的 cb 收口；模块内部等实体最多 15 s（非阻塞 SetTimeout 链）。
 ---@param citizenid string
 ---@return boolean ok
 ---@return string|nil reason already_spawned / bad_citizenid / no_player / no_depot / no_cab_spawns / pending
@@ -581,41 +513,79 @@ function TaxiTrip.SpawnShiftTaxi(citizenid)
     local cfg = TaxiTrip.Config.shift
     ShiftSpawnSeq = ShiftSpawnSeq + 1
     local plate = ('%s%05d'):format(cfg.platePrefix, ShiftSpawnSeq % 100000)
-    local requestId = ('taxi:%d:%d'):format(os.time(), ShiftSpawnSeq)
 
     ShiftVehicles[citizenid] = {
         plate = plate,
-        requestId = requestId,
         spawnedAt = os.time(),
         pending = true,
         depot = depot,
         cabSpawns = cabSpawns,
     }
 
-    TriggerClientEvent('taxi:client:state', source, {
-        visible = false,
-        role = 'driver',
-        mode = 'shift',
-        phase = 'spawn_taxi',
-        title = '出租车 · 班次',
-        detail = '正在准备班次车辆…',
-        request_id = requestId,
-        plate = plate,
-        model = cfg.model,
-        depot = { x = depot.x, y = depot.y, z = depot.z },
-        cab_spawns = cabSpawns,
-        timeout_ms = cfg.spawnTimeoutMs,
-    })
-
-    if SetTimeout then
-        SetTimeout(cfg.spawnTimeoutMs, function()
-            local record = ShiftVehicles[citizenid]
-            if type(record) == 'table' and record.pending == true
-                and record.requestId == requestId then
-                failShiftSpawn(citizenid, 'client_timeout')
+    local function onSpawnResult(spawnOk, plateOrReason, netId, info)
+        local record = ShiftVehicles[citizenid]
+        -- 只认当前这次发车：旧请求被 superseded / 玩家已经收车时不要再改状态。
+        -- 如果车已经生成出来但记录没了，按车牌删掉，避免孤儿。
+        if type(record) ~= 'table' or record.plate ~= plate then
+            if spawnOk == true then
+                pcall(function() exports['custom-vehicles']:DeleteVehicleByPlate(plate) end)
             end
-        end)
+            return
+        end
+        if spawnOk ~= true then
+            failShiftSpawn(citizenid, tostring(plateOrReason or 'spawn_failed'))
+            return
+        end
+
+        -- 模块已经在回调前发好临时钥匙；这里只登记实体会话（任务结束统一回收）。
+        record.pending = false
+        record.netId = tonumber(netId) or 0
+        record.entity = info and info.entity or nil
+        record.bay = info and info.spotIndex or nil
+        if QuestEntityRegistry ~= nil and QuestEntityRegistry.Register ~= nil then
+            pcall(QuestEntityRegistry.Register, citizenid, SHIFT_QUEST_ID, 'shift_taxi', record.netId, {
+                model = cfg.model,
+                recyclePolicy = 'on_quest_end',
+            })
+        end
+
+        local depotNow = record.depot or depot
+        print(('[taxi] 发车 cid=%s 车位=%d 车牌=%s 车行=(%.0f,%.0f,%.0f) 钥匙=%s'):format(
+            maskCitizenid(citizenid), record.bay or 0, record.plate,
+            depotNow.x, depotNow.y, depotNow.z,
+            info and info.keyOk and 'ok' or 'none'))
     end
+
+    local called, sent, sendReason = pcall(function()
+        return exports['custom-vehicles']:SpawnAtSpots(cfg.model, cabSpawns, {
+            source = source,
+            citizenid = citizenid,
+            plate = plate,
+            requestEvent = 'taxi:client:state',   -- 复用既有下行事件，不新增 net event
+            phase = 'spawn_taxi',
+            requestExtra = {
+                visible = false,
+                role = 'driver',
+                mode = 'shift',
+                title = '出租车 · 班次',
+                detail = '正在准备班次车辆…',
+                depot = { x = depot.x, y = depot.y, z = depot.z },
+                cab_spawns = cabSpawns,
+            },
+            radius = cfg.spotRadiusM,
+            verifyRadius = cfg.cabBayRadiusM,
+            timeoutMs = cfg.spawnTimeoutMs,
+            verifyTimeoutMs = cfg.verifyTimeoutMs,
+            pollMs = cfg.entityPollMs,
+        }, onSpawnResult)
+    end)
+    if not called then
+        print(('[taxi] 发车失败 cid=%s 原因=spawn_module_unavailable err=%s'):format(
+            maskCitizenid(citizenid), tostring(sent)))
+        failShiftSpawn(citizenid, 'spawn_module_unavailable')
+        return false, 'spawn_module_unavailable'
+    end
+    if sent == false then return false, sendReason end
     return true, 'pending'
 end
 
@@ -2358,14 +2328,11 @@ end)
 
 -- #526：客户端生成班次车后回报 netId（或失败原因）。
 -- 鉴权：只按 `source` 解析 caller；只接受该 caller 自己 pending 的 requestId；
--- netId 还要在 CompleteShiftSpawn 里过实体存在 / 载具类型 / taxi 模型 / 距离复验。
+-- 实体存在 / 载具类型 / taxi 模型 / 所选车位 8 m 的复验与 15 s 等待都在 custom-vehicles
+-- 的 SpawnAtSpots 模块里（netId 解析、车牌扫描、DoesEntityExist 三者取并集）。
 RegisterNetEvent('taxi:server:shiftSpawnResult', function(requestId, spawnOk, netId, reason)
     local src = source
-    local Player = getPlayer(src)
-    if not Player or type(Player.PlayerData) ~= 'table' then return end
-    local citizenid = Player.PlayerData.citizenid
-    if type(citizenid) ~= 'string' or citizenid == '' then return end
-    TaxiTrip.CompleteShiftSpawn(citizenid, requestId, spawnOk == true, netId, reason)
+    TaxiTrip.HandleShiftSpawnResult(src, requestId, spawnOk, netId, reason)
 end)
 
 -- 断线：行程不能悬着。乘客掉线 → 取消（不收费）；司机掉线 → 取消并通知乘客。

@@ -199,22 +199,38 @@ function M.make_player(source, citizenid, job, bank, cash)
 end
 
 --- qb-core 导出桩：GetPlayer / GetPlayerByCitizenId / 市政入账。
+--- 兼容两种 exports 桩：旧 exports_stub 会把资源表当 self 传进来，新的
+--- exports_registry_stub 按 FiveM 语义不传 self —— 这里统一丢掉第一个 self。
 ---@param state table { players = {}, city = {} }
 function M.qb_core_stub(state)
-    return {
-        GetPlayer = function(_, source) return state.players[tonumber(source) or -1] end,
-        GetPlayerByCitizenId = function(_, citizenid)
-            for _, player in pairs(state.players) do
-                if player.PlayerData.citizenid == citizenid then return player end
-            end
-            return nil
-        end,
-        CityTreasuryDeposit = function(_, amount, reason, ref, cb)
-            state.city[#state.city + 1] = { amount = amount, reason = reason, ref = ref }
-            if cb then cb(true) end
-            return true
-        end,
-    }
+    local core = { _is_core_stub = true }
+
+    local function args_without_self(...)
+        local args = { ... }
+        if type(args[1]) == 'table' and args[1]._is_core_stub then table.remove(args, 1) end
+        return args
+    end
+
+    core.GetPlayer = function(...)
+        local args = args_without_self(...)
+        return state.players[tonumber(args[1]) or -1]
+    end
+    core.GetPlayerByCitizenId = function(...)
+        local args = args_without_self(...)
+        local citizenid = args[1]
+        for _, player in pairs(state.players) do
+            if player.PlayerData.citizenid == citizenid then return player end
+        end
+        return nil
+    end
+    core.CityTreasuryDeposit = function(...)
+        local args = args_without_self(...)
+        local amount, reason, ref, cb = args[1], args[2], args[3], args[4]
+        state.city[#state.city + 1] = { amount = amount, reason = reason, ref = ref }
+        if cb then cb(true) end
+        return true
+    end
+    return core
 end
 
 --- 可调用 exports 桩：同时支持 exports('Name', fn) 与 exports['resource']:Method()。
@@ -228,6 +244,39 @@ function M.exports_stub(resources)
                 return resources[name]
             end
             return setmetatable({}, { __index = function() return function() return nil end end })
+        end,
+    })
+    return exports_table
+end
+
+--- 带注册表的 exports 桩：本资源 exports('Name', fn) 写进 resources[ownResource]，
+--- 其它资源从 resources 里查。用于「被测资源自己导出、别的资源再调用」的探针。
+--- `exports['res']:Method(...)` 的 colon **不把资源表当 self 传**（与 FiveM 一致），
+--- 所以这里返回的是绑定了方法表的代理，而不是裸表。
+---@param resources table 资源名 → 导出表（必须包含 ownResource）
+---@param ownResource string 被测资源名
+---@return table
+function M.exports_registry_stub(resources, ownResource)
+    local exports_table
+    exports_table = setmetatable({}, {
+        __call = function(_, name, fn)
+            if type(resources[ownResource]) ~= 'table' then resources[ownResource] = {} end
+            resources[ownResource][name] = fn
+        end,
+        __index = function(_, name)
+            local resource = type(resources) == 'table' and resources[name] or nil
+            if type(resource) ~= 'table' then
+                return setmetatable({}, { __index = function() return function() return nil end end })
+            end
+            return setmetatable({}, {
+                __index = function(_, method)
+                    local fn = resource[method]
+                    if type(fn) ~= 'function' then return function() return nil end end
+                    -- colon 调用会把代理表当第一个参数传进来；FiveM 的 exports 不会，
+                    -- 所以这里把 self 丢掉。
+                    return function(_, ...) return fn(...) end
+                end,
+            })
         end,
     })
     return exports_table
@@ -423,10 +472,12 @@ function M.taxi_shift_template()
             { id = 'step_serve_trips', data = {} },
             { id = 'step_return_depot', data = {} },
         },
+        -- 与 config/quests/taxi_shift.lua 的 2026-12-06 实测车位同值。
         cabSpawns = {
-            { x = 899.0837, y = -180.4414, z = 73.4115, h = 238.7553 },
-            { x = 895.6, y = -176.2, z = 73.4, h = 238.0 },
-            { x = 903.0, y = -184.6, z = 73.4, h = 238.0 },
+            { x = 916.1802, y = -170.9407, z = 74.0330, h = 99.2126 },
+            { x = 899.3802, y = -180.3297, z = 73.4264, h = 238.1102 },
+            { x = 908.6638, y = -183.2571, z = 73.7634, h = 56.6929 },
+            { x = 911.3802, y = -163.8330, z = 73.9487, h = 195.5905 },
         },
     }
 end

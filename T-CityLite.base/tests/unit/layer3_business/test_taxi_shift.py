@@ -1,19 +1,24 @@
 """出租车班次（#522 / #526 跟进）—— 报到发车、固定车位、职业锁放开、失败可见。
 
-判据：
-1. 报到推进 → 服务端单播 ``taxi:client:state`` 生成请求（带固定车位表）；客户端回报
-   netId 后登记 1 次 + 临时钥匙 + ``[taxi] 发车 车位=<n>``；重复报到不请求第二辆（幂等）；
-2. 客户端回报失败 / 10 s 无回报 → ``[taxi] 发车失败 原因=…`` + 玩家通知；
-   删掉这行日志探针必须红；
-3. 固定车位：客户端按顺序挑第一个空的（GetClosestVehicle / IsPointClearOfEntity），
-   全占满回报 ``no_clear_bay``；服务端复验实体距任一车位 ≤ 8 m（12 m 必须拒绝）；
-4. ``IsDriverOnShift``：活跃 taxi_shift + 已发车（或人在车里）→ true；任务不在 → false；
+判据（最终实现：生成逻辑收进 custom-vehicles 的 SpawnAtSpots 模块）：
+1. 报到推进 → 服务端选固定车位并单播 ``taxi:client:state``（phase=spawn_taxi）；
+   客户端回报后登记 1 次 + 临时钥匙 + ``[taxi] 发车 车位=<n>``；重复报到不请求第二辆（幂等）；
+2. 客户端回报失败 / 20 s 无回报 / 15 s 内服务端看不到实体 →
+   ``[taxi] 发车失败 原因=…`` + 玩家通知；删掉这行日志探针必须红；
+   等待期间每轮都打「第 N 轮 / netId 解析 / 车牌命中」，超时按车牌清理并给客户端发 cleanup；
+3. 固定车位：服务端按顺序挑第一个空的（服务端可见载具 + 3.5 m），全占 → ``all_spots_busy``；
+   服务端复验实体距所选车位 ≤ 8 m（12 m 必须拒绝）；
+4. netId 解析不到时按车牌（去尾空格）兜底；
+5. ``IsDriverOnShift``：活跃 taxi_shift + 已发车（或人在车里）→ true；任务不在 → false；
    **职业是 miner 也必须 true**（``SHIFT_MINER_JOB_STILL_ON_SHIFT``）；
-5. ``StartNpcShift`` 重试 5 次耗尽 → 一行 ``[taxi] 班次未启动 cid=**xxxx 原因=…``
+6. ``StartNpcShift`` 重试 5 次耗尽 → 一行 ``[taxi] 班次未启动 cid=**xxxx 原因=…``
    + 一条 ``QBCore:Notify``；删掉这行日志探针必须红。
 
-探针 fixtures/taxi_shift_probe.lua **真加载** server/taxi_trip.lua，只桩 FiveM 原生与
-entity-registry；fixtures/taxi_cab_bay_probe.lua 用标记块真跑客户端的车位选择。
+探针：
+* fixtures/taxi_shift_probe.lua **真加载** server/taxi_trip.lua +
+  custom-vehicles/server/spawn_at_spots.lua，只桩 FiveM 原生与 entity-registry；
+* fixtures/taxi_cab_bay_probe.lua 用标记块真跑服务端车位选择；
+* fixtures/vehicle_spawn_client_probe.lua 真加载客户端生成序列（SetNetworkIdCanMigrate）。
 骨架（读源码 / 断言 / JSON / 桩）统一走 fixtures/probe_lib.lua（#515）。
 """
 
@@ -29,17 +34,25 @@ import pytest
 from lua_probe import BASE
 
 QUEST = BASE / "resources" / "[custom]" / "custom-quest"
+MODULE = BASE / "resources" / "[custom]" / "custom-vehicles"
 SOURCE = QUEST / "server" / "taxi_trip.lua"
 CLIENT = QUEST / "client" / "quest_taxi_client.lua"
+SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
+CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
 PROBE = Path(__file__).resolve().parent / "fixtures" / "taxi_shift_probe.lua"
-CAB_PROBE = Path(__file__).resolve().parent / "fixtures" / "taxi_cab_bay_probe.lua"
+SPOT_PROBE = Path(__file__).resolve().parent / "fixtures" / "taxi_cab_bay_probe.lua"
+CLIENT_PROBE = Path(__file__).resolve().parent / "fixtures" / "vehicle_spawn_client_probe.lua"
 LUA = shutil.which("lua5.4")  # NOSONAR
 
 
-def run_probe(resource_dir: Path = QUEST) -> subprocess.CompletedProcess[str]:
+def run_probe(
+    resource_dir: Path = QUEST,
+    module_dir: Path = MODULE,
+    config_dir: Path = QUEST,
+) -> subprocess.CompletedProcess[str]:
     assert LUA is not None, "需要 lua5.4"
     return subprocess.run(
-        [LUA, str(PROBE), str(resource_dir)],
+        [LUA, str(PROBE), str(resource_dir), str(module_dir), str(config_dir)],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -48,10 +61,22 @@ def run_probe(resource_dir: Path = QUEST) -> subprocess.CompletedProcess[str]:
     )
 
 
-def run_cab_bay_probe(resource_dir: Path = QUEST) -> subprocess.CompletedProcess[str]:
+def run_spot_probe(module_dir: Path = MODULE) -> subprocess.CompletedProcess[str]:
     assert LUA is not None, "需要 lua5.4"
     return subprocess.run(
-        [LUA, str(CAB_PROBE), str(resource_dir)],
+        [LUA, str(SPOT_PROBE), str(module_dir)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=90,
+    )
+
+
+def run_client_probe(module_dir: Path = MODULE) -> subprocess.CompletedProcess[str]:
+    assert LUA is not None, "需要 lua5.4"
+    return subprocess.run(
+        [LUA, str(CLIENT_PROBE), str(module_dir)],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -82,16 +107,15 @@ def write_mutant(tmp_path: Path, old: str, new: str) -> Path:
     return resource
 
 
-def write_client_mutant(tmp_path: Path, old: str, new: str) -> Path:
-    """把 quest_taxi_client.lua 的某个形状替换掉，放进临时资源目录重跑车位探针。"""
-    source = CLIENT.read_text(encoding="utf-8")
+def write_module_mutant(tmp_path: Path, relative: str, old: str, new: str) -> Path:
+    """把 custom-vehicles 的某个文件替换掉，放进临时模块目录重跑探针。"""
+    source = (MODULE / relative).read_text(encoding="utf-8")
     assert old in source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
-    resource = tmp_path / "mutant-resource"
-    (resource / "client").mkdir(parents=True)
-    (resource / "client" / "quest_taxi_client.lua").write_text(
-        source.replace(old, new, 1), encoding="utf-8"
-    )
-    return resource
+    module = tmp_path / "mutant-module"
+    target = module / relative
+    target.parent.mkdir(parents=True)
+    target.write_text(source.replace(old, new, 1), encoding="utf-8")
+    return module
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4；缺它就只能跑静态断言")
@@ -114,8 +138,14 @@ def test_taxi_shift_probe_invariants_hold():
         "SHIFT_SPAWN_REGISTRY_POLICY_ON_QUEST_END",
         "SHIFT_SPAWN_KEYS_GIVEN",
         "SHIFT_SPAWN_LOG_LINE",
+        "SHIFT_SPAWN_WAIT_LOG_ROUNDS",
         "SHIFT_SPAWN_NEAR_BAY_ACCEPTED",
+        "SHIFT_SPAWN_SERVER_PICKS_FIRST_FREE",
         "SHIFT_SPAWN_FAR_BAY_REJECTED",
+        "SHIFT_SPAWN_ALL_SPOTS_BUSY",
+        "SHIFT_SPAWN_NET_SYNC_TIMEOUT",
+        "SHIFT_SPAWN_TIMEOUT_CLEANUP_REQUEST",
+        "SHIFT_SPAWN_PLATE_FALLBACK",
         "SHIFT_REPORT_IDEMPOTENT_NO_SECOND_TAXI",
         "SHIFT_DUPLICATE_CLIENT_REPORT_IGNORED",
         "SHIFT_MINER_JOB_STILL_ON_SHIFT",
@@ -155,8 +185,14 @@ def test_reverse_readding_job_lock_breaks_the_miner_regression(tmp_path: Path):
     """把旧的 `job.name == 'taxi'` 锁加回 IsDriverOnShift，miner 回归用例必须红。"""
     resource = write_mutant(
         tmp_path,
+        "function TaxiTrip.IsDriverOnShift(source)\n"
+        "    local Player = getPlayer(source)\n"
+        "    if not Player or type(Player.PlayerData) ~= 'table' then return false, 'no_player' end\n"
         "    local citizenid = Player.PlayerData.citizenid\n"
         "    if type(citizenid) ~= 'string' or citizenid == '' then return false, 'no_citizenid' end",
+        "function TaxiTrip.IsDriverOnShift(source)\n"
+        "    local Player = getPlayer(source)\n"
+        "    if not Player or type(Player.PlayerData) ~= 'table' then return false, 'no_player' end\n"
         "    local citizenid = Player.PlayerData.citizenid\n"
         "    if type(citizenid) ~= 'string' or citizenid == '' then return false, 'no_citizenid' end\n"
         "    local job = Player.PlayerData.job\n"
@@ -182,44 +218,112 @@ def test_reverse_removing_spawn_idempotency_guard_makes_probe_red(tmp_path: Path
     assert "SHIFT_REPORT_IDEMPOTENT_NO_SECOND_TAXI" in failed, failed
 
 
-def shift_client_spawn_problems(client_src: str) -> list[str]:
-    """客户端生成班次车的必需接线（#526 跟进）。"""
-    required = (
-        "pickClearCabBay",
-        "GetClosestVehicle",
-        "IsPointClearOfEntity",
-        "CreateVehicle(",
-        "NetworkGetNetworkIdFromEntity",
-        "TriggerServerEvent('taxi:server:shiftSpawnResult'",
+def shift_spawn_problems(quest_client_src: str, module_client_src: str) -> list[str]:
+    """班次发车的必需接线：quest 只做委托，生成序列在 custom-vehicles。"""
+    quest_required = (
+        "exports['custom-vehicles']:SpawnAtSpots",
+        "taxi:server:shiftSpawnResult",
         "spawn_taxi",
     )
-    return [token for token in required if token not in client_src]
+    module_required = (
+        "CreateVehicle(model",   # 用带参数的形状，避免注释里的 CreateVehicle(...) 蒙混过关
+        "NetworkGetNetworkIdFromEntity",
+        "SetNetworkIdCanMigrate",
+        "SetVehicleHasBeenOwnedByPlayer",
+        "SetVehicleNeedsToBeHotwired",
+        "SetVehicleFuelLevel",
+        "TriggerServerEvent",
+        "DespawnSpawned",
+    )
+    problems = [token for token in quest_required if token not in quest_client_src]
+    problems += [f"module:{token}" for token in module_required if token not in module_client_src]
+    # 反向：quest 客户端如果再自己写一套生成，必须被抓出来。
+    if "CreateVehicle(" in quest_client_src:
+        problems.append("quest client 又自己写生成逻辑（CreateVehicle）")
+    return problems
 
 
-def test_shift_spawn_is_client_generated_and_reuses_state_channel():
-    """下行必须复用既有 taxi:client:state（不新增 quest:client:taxiSpawn）。"""
+def test_shift_spawn_delegates_to_module_and_reuses_state_channel():
+    """下行复用 taxi:client:state，生成序列在 custom-vehicles（不新增 net event）。"""
     client_src = CLIENT.read_text(encoding="utf-8")
-    problems = shift_client_spawn_problems(client_src)
-    assert not problems, "客户端发车接线缺少：" + ", ".join(problems)
+    module_src = CLIENT_MODULE.read_text(encoding="utf-8")
+    problems = shift_spawn_problems(client_src, module_src)
+    assert not problems, "班次发车接线缺少：" + ", ".join(problems)
     assert "RegisterNetEvent('taxi:client:state'" in client_src
     assert "quest:client:taxiSpawn" not in client_src, (
         "新增了下行 net event —— #526 要求复用 taxi:client:state，省掉 allowlist/鉴权面")
     assert client_src.count("RegisterNetEvent(") == 2, "客户端 net event 数变了"
-    # #526 跟进：不再在车行附近随机找路口节点 —— 车必须停在固定车位里。
+    # #526 跟进：不再在车行附近随机找路口节点，也不再自己挑车位。
     assert "GetNthClosestVehicleNode" not in client_src, (
         "又出现随机路口节点生成了 —— 真机上就是「随机出现在附近」")
     assert "FindShiftRoadSpot" not in client_src, "旧的随机找点函数还在"
-
-    # 反向：删掉 CreateVehicle 后，同一判定必须报错。
-    broken = client_src.replace("CreateVehicle(", "CreateVehicleRemoved(", 1)
-    assert "CreateVehicle(" in shift_client_spawn_problems(broken), (
+    assert "pickClearCabBay" not in client_src, "quest 客户端还在自己挑车位"
+    # 反向：删掉模块客户端的 CreateVehicle 后，同一判定必须报错。
+    broken = module_src.replace("CreateVehicle(model", "CreateVehicleRemoved(model", 1)
+    assert "module:CreateVehicle(model" in shift_spawn_problems(client_src, broken), (
         "CreateVehicle 删除后判定仍然通过 —— 客户端生成没有被验证")
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
-def test_cab_bay_picker_prefers_first_clear_bay():
-    """固定车位：3 个车位、第 1 个被占 → 选第 2 个；全占 → no_clear_bay。"""
-    proc = run_cab_bay_probe()
+def test_vehicle_spawn_client_probe_invariants_hold():
+    proc = run_client_probe()
+    assert proc.returncode == 0, f"客户端生成探针失败：\n{proc.stdout}\n{proc.stderr}"
+    data = parse_probe(proc)
+    assert data["ok"] is True and data["failed"] == 0, (
+        "有用例失败：\n"
+        + "\n".join(f"  {row['name']}: {row['detail']}" for row in data["results"] if not row["ok"])
+    )
+    names = {row["name"] for row in data["results"]}
+    assert {
+        "VEHICLE_SPAWN_CREATE_ARGS",
+        "VEHICLE_SPAWN_CAN_MIGRATE",
+        "VEHICLE_SPAWN_OWNS_VEHICLE",
+        "VEHICLE_SPAWN_NOT_HOTWIRE",
+        "VEHICLE_SPAWN_FUEL_FULL",
+        "VEHICLE_SPAWN_PLATE_WRITTEN",
+        "VEHICLE_SPAWN_REPORTS_RESULT",
+        "VEHICLE_SPAWN_MODEL_UNLOADED",
+        "VEHICLE_SPAWN_DESPAWN_BY_PLATE",
+        "VEHICLE_SPAWN_TIMEOUT_DELETES",
+        "VEHICLE_SPAWN_TIMEOUT_REPORTS",
+        "VEHICLE_SPAWN_MODEL_TIMEOUT",
+    } <= names
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_removing_set_network_id_can_migrate_makes_probe_red(tmp_path: Path):
+    """去掉 SetNetworkIdCanMigrate 后，客户端生成探针必须红（真机 entity_missing 的教训）。"""
+    module = write_module_mutant(
+        tmp_path,
+        "client/spawn_at_spots.lua",
+        "            pcall(SetNetworkIdCanMigrate, netId, true)",
+        "            -- SetNetworkIdCanMigrate 已删除（反向控制）",
+    )
+    proc = run_client_probe(module)
+    assert proc.returncode != 0, "去掉 SetNetworkIdCanMigrate 后探针仍然通过 —— 迁移登记没有被验证"
+    failed = failed_names(parse_probe(proc))
+    assert "VEHICLE_SPAWN_CAN_MIGRATE" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_plate_trim_removed_makes_probe_red(tmp_path: Path):
+    """车牌比对不去尾空格后，netId 解析不到的兜底用例必须红。"""
+    module = write_module_mutant(
+        tmp_path,
+        "server/spawn_at_spots.lua",
+        "    local trimmed = text:match('^%s*(.-)%s*$')",
+        "    local trimmed = text",
+    )
+    proc = run_probe(module_dir=module)
+    assert proc.returncode != 0, "去掉车牌去空格后探针仍然通过 —— 车牌兜底没有被验证"
+    failed = failed_names(parse_probe(proc))
+    assert "SHIFT_SPAWN_PLATE_FALLBACK" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_cab_bay_picker_prefers_first_clear():
+    """固定车位：4 个车位、第 1 个被占 → 选第 2 个；全占 → all_spots_busy。"""
+    proc = run_spot_probe()
     assert proc.returncode == 0, f"车位探针失败：\n{proc.stdout}\n{proc.stderr}"
     data = parse_probe(proc)
     names = {row["name"] for row in data["results"]}
@@ -235,29 +339,31 @@ def test_cab_bay_picker_prefers_first_clear_bay():
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
 def test_reverse_occupied_bay_is_not_skipped(tmp_path: Path):
-    """把空位判断改成恒真后，第 1 个车位被占仍会选它 —— 用例必须红。"""
-    resource = write_client_mutant(
+    """把服务端占用判断改成恒假后，第 1 个车位被占仍会选它 —— 用例必须红。"""
+    module = write_module_mutant(
         tmp_path,
-        "        if IsCabBayClear(bay.x, bay.y, bay.z) then",
-        "        if true then",
+        "server/spawn_at_spots.lua",
+        "        if okCoords and coords and spawnPointDistance(coords, spot) < limit then",
+        "        if false then",
     )
-    proc = run_cab_bay_probe(resource)
-    assert proc.returncode != 0, "拆掉空位判断后车位探针仍然通过 —— 占用检测没有被验证"
+    proc = run_spot_probe(module)
+    assert proc.returncode != 0, "拆掉占用判断后车位探针仍然通过 —— 占用检测没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "CAB_BAY_SKIPS_OCCUPIED" in failed, failed
     assert "CAB_BAY_ALL_OCCUPIED" in failed, failed
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
-def test_reverse_all_occupied_reason_is_no_clear_bay(tmp_path: Path):
-    """全占满的原因被改名后，调用方就拿不到 no_clear_bay —— 用例必须红。"""
-    resource = write_client_mutant(
+def test_reverse_all_occupied_reason_is_all_spots_busy(tmp_path: Path):
+    """全占满的原因被改名后，调用方就拿不到 all_spots_busy —— 用例必须红。"""
+    module = write_module_mutant(
         tmp_path,
-        "    return nil, 'no_clear_bay'",
+        "server/spawn_at_spots.lua",
+        "    return nil, 'all_spots_busy'",
         "    return nil, 'blocked'",
     )
-    proc = run_cab_bay_probe(resource)
-    assert proc.returncode != 0, "改掉 no_clear_bay 后车位探针仍然通过 —— 失败原因没有被验证"
+    proc = run_spot_probe(module)
+    assert proc.returncode != 0, "改掉 all_spots_busy 后车位探针仍然通过 —— 失败原因没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "CAB_BAY_ALL_OCCUPIED" in failed, failed
 
@@ -282,15 +388,13 @@ def test_reverse_removing_bay_index_from_spawn_log_makes_probe_red(tmp_path: Pat
     assert "SHIFT_SPAWN_LOG_LINE" in failed, failed
 
 
-
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
 def test_reverse_removing_spawn_failure_log_makes_probe_red(tmp_path: Path):
     """删掉 `[taxi] 发车失败` 这行日志后，客户端回报失败 / 超时用例必须红（#526）。"""
     resource = write_mutant(
         tmp_path,
-        "    print(('[taxi] 发车失败 cid=%s 原因=%s 车行=(%.0f,%.0f,%.0f)'):format(\n"
-        "        maskCitizenid(citizenid), tostring(reason), depot.x, depot.y, depot.z))",
-        "    -- 发车失败日志已删除（反向控制）",
+        "[taxi] 发车失败",
+        "[taxi-disabled] 发车失败",
     )
     proc = run_probe(resource)
     assert proc.returncode != 0, "删掉发车失败日志后探针仍然通过 —— 「失败可见」没有被验证"

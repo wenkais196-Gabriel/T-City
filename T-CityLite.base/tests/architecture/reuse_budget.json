@@ -33,6 +33,10 @@
     "isPointInside": {
       "max": 5,
       "reason": "PolyZone 内部实现（随 vendored 资源发布），不迁"
+    },
+    "NativeBool": {
+      "max": 4,
+      "reason": "一行 BOOL 归一化（true/1）。客户端热路径不能走跨资源导出；custom-quest 三份是历史遗留，custom-vehicles 生成模块新增一份，合并要动三个客户端文件，暂登记为有意重复"
     }
   }
 }
