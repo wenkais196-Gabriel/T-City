@@ -457,15 +457,14 @@ local function OnNpcState(data)
 end
 
 -- ==============================================================
--- 班次出租车生成（#526 跟进）：服务端单播 taxi:client:state 请求，客户端在请求携带的
--- **固定车位表**里按顺序挑第一个空的生成；netId 就绪后回报 taxi:server:shiftSpawnResult。
--- 模型加载 / netId 等待都用 SetTimeout 链，不新开 Wait 忙等。
+-- 班次出租车生成（#526 跟进）：生成逻辑已经收进 custom-vehicles 的可复用模块
+-- （server/client/spawn_at_spots.lua）：服务端选固定车位 + 15 s 非阻塞复验，
+-- 客户端 CreateVehicle 后 SetNetworkIdCanMigrate 并回报。这里只做跨资源调用与失败兜底。
+--
+-- 为什么不再在 quest 客户端里写一套：真机 2026-12-06 证明「客户端拿到 netId ≠ 服务端
+-- 可见」，修这个问题要同时改选位、等待、清理、发钥匙；再复制到别的任务车就会再踩一遍。
+-- 不新增 net event：仍然复用 taxi:client:state（下行）与 taxi:server:shiftSpawnResult（上行）。
 -- ==============================================================
-
-local SHIFT_MODEL_TIMEOUT_MS = 5000
-local SHIFT_NETID_TIMEOUT_MS = 4000
-local SHIFT_POLL_MS = 50
-local ShiftSpawnPending = nil   -- 正在处理的 request_id（同一个请求只处理一次）
 
 local function ReportShiftSpawn(requestId, ok, netId, reason)
     if type(requestId) ~= 'string' or requestId == '' then return end
@@ -473,116 +472,18 @@ local function ReportShiftSpawn(requestId, ok, netId, reason)
         ok and nil or tostring(reason or 'client_failed'))
 end
 
---- 等模型加载（SetTimeout 链；RequestModel 是异步的，不能在这里 Wait）。
-local function WaitForShiftModel(model, deadline, cb)
-    if NativeBool(HasModelLoaded(model)) then cb(true) return end
-    if GetGameTimer() >= deadline then cb(false) return end
-    SetTimeout(SHIFT_POLL_MS, function() WaitForShiftModel(model, deadline, cb) end)
-end
-
---- 等实体拿到 netId（CreateVehicle 后网络注册有几帧延迟）。
-local function WaitForShiftNetId(vehicle, deadline, cb)
-    local ok, netId = pcall(NetworkGetNetworkIdFromEntity, vehicle)
-    if ok and type(netId) == 'number' and netId ~= 0 then cb(netId) return end
-    if not NativeBool(DoesEntityExist(vehicle)) or GetGameTimer() >= deadline then cb(0) return end
-    SetTimeout(SHIFT_POLL_MS, function() WaitForShiftNetId(vehicle, deadline, cb) end)
-end
-
--- [taxi-cab-bay] begin
--- 固定车位选择：按配置顺序返回第一个空车位。
--- 空位判据：3 m 内没有载具（GetClosestVehicle），且原生可用时 IsPointClearOfEntity 不挡。
--- 原生不存在 / 参数不兼容时按「不挡」处理 —— 主判据是 GetClosestVehicle，不能因此不发车。
-local CAB_BAY_BLOCK_RADIUS_M = 3.0
-local CAB_BAY_VEHICLE_TYPE = 71   -- 载具类别过滤：只把汽车/摩托算占用
-
-local function IsCabBayClear(x, y, z)
-    local okVehicle, vehicle = pcall(GetClosestVehicle,
-        x, y, z, CAB_BAY_BLOCK_RADIUS_M, 0, CAB_BAY_VEHICLE_TYPE)
-    if not okVehicle or type(vehicle) ~= 'number' or vehicle ~= 0 then return false end
-    local okClear, clear = pcall(IsPointClearOfEntity, x, y, z)
-    if okClear and (clear == false or clear == 0) then return false end
-    return true
-end
-
---- 按顺序挑第一个空车位。返回 (序号, 车位) 或 (nil, 原因)。
---- 原因只有 no_cab_spawns（服务端没给车位表）与 no_clear_bay（全占满）两种。
----@param cabSpawns table|nil { { x, y, z, h }, ... }
----@return number|nil index
----@return table|string bayOrReason
-local function pickClearCabBay(cabSpawns)
-    local bays = {}
-    for _, bay in ipairs(type(cabSpawns) == 'table' and cabSpawns or {}) do
-        if type(bay) == 'table' then
-            local x, y, z = tonumber(bay.x), tonumber(bay.y), tonumber(bay.z)
-            if x and y and z then
-                bays[#bays + 1] = { x = x, y = y, z = z, h = tonumber(bay.h) or 0.0 }
-            end
-        end
-    end
-    if #bays == 0 then return nil, 'no_cab_spawns' end
-    for index, bay in ipairs(bays) do
-        if IsCabBayClear(bay.x, bay.y, bay.z) then return index, bay end
-    end
-    return nil, 'no_clear_bay'
-end
--- [taxi-cab-bay] end
-
+--- 交给 custom-vehicles 的可复用模块生成（服务端已选好车位，客户端只负责创建/登记/回报）。
+--- 模块导出不可用时仍然要让服务端看见失败，否则玩家只会看到「接了任务没反应」。
 local function SpawnShiftTaxi(data)
     if type(data) ~= 'table' then return end
     local requestId = tostring(data.request_id or '')
-    local plate = tostring(data.plate or '')
-    local modelName = tostring(data.model or 'taxi')
     if requestId == '' then return end
-    if ShiftSpawnPending == requestId then return end
-    ShiftSpawnPending = requestId
-
-    local model = joaat(modelName)
-    RequestModel(model)
-    WaitForShiftModel(model, GetGameTimer() + SHIFT_MODEL_TIMEOUT_MS, function(loaded)
-        if not loaded then
-            SetModelAsNoLongerNeeded(model)
-            ReportShiftSpawn(requestId, false, 0, 'model_load_failed')
-            return
-        end
-
-        local bayIndex, bayOrReason = pickClearCabBay(data.cab_spawns)
-        if not bayIndex then
-            SetModelAsNoLongerNeeded(model)
-            ReportShiftSpawn(requestId, false, 0, bayOrReason)
-            return
-        end
-        local bay = bayOrReason
-
-        local vehicle = CreateVehicle(model, bay.x, bay.y, bay.z, bay.h, true, false)
-        SetModelAsNoLongerNeeded(model)
-        if not vehicle or vehicle == 0 then
-            ReportShiftSpawn(requestId, false, 0, 'create_failed')
-            return
-        end
-
-        -- 真机 2026-12-06：服务端拿 netId 常常解析不到实体。显式登记成网络实体，
-        -- 并把控制权留在本客户端，服务端随后才能 NetworkGetEntityFromNetworkId 命中。
-        pcall(NetworkRegisterEntityAsNetworked, vehicle)
-        pcall(SetEntityAsMissionEntity, vehicle, true, true)
-        pcall(NetworkRequestControlOfEntity, vehicle)
-        pcall(SetVehicleOnGroundProperly, vehicle)
-        pcall(SetEntityAsMissionEntity, vehicle, true, true)
-        pcall(SetVehicleNumberPlateText, vehicle, plate)
-        pcall(SetVehicleHasBeenOwnedByPlayer, vehicle, true)
-        pcall(SetVehicleNeedsToBeHotwired, vehicle, false)
-
-        print(('[quest-taxi] 🚕 班次车已生成 车牌=%s 车位=%d 车辆=(%.1f,%.1f,%.1f) 朝向=%.1f'):format(
-            plate, bayIndex, bay.x, bay.y, bay.z, bay.h))
-
-        WaitForShiftNetId(vehicle, GetGameTimer() + SHIFT_NETID_TIMEOUT_MS, function(netId)
-            if not netId or netId == 0 then
-                pcall(DeleteEntity, vehicle)
-                ReportShiftSpawn(requestId, false, 0, 'netid_not_ready')
-                return
-            end
-            ReportShiftSpawn(requestId, true, netId, nil)
-        end)
+    local ok = pcall(function()
+        exports['custom-vehicles']:SpawnAtSpots(data, 'taxi:server:shiftSpawnResult')
     end)
+    if not ok then
+        ReportShiftSpawn(requestId, false, 0, 'spawn_module_unavailable')
+    end
 end
 
 -- ==============================================================
@@ -603,6 +504,13 @@ RegisterNetEvent('taxi:client:state', function(data)
     })
     if data.mode == 'shift' and data.phase == 'spawn_taxi' then
         SpawnShiftTaxi(data)
+        return
+    end
+    -- 服务端 15 s 内没看到这辆车（或复验失败）时，让本客户端删掉自己创建的那辆。
+    if data.mode == 'shift' and data.phase == 'spawn_taxi_cleanup' then
+        pcall(function()
+            exports['custom-vehicles']:DespawnSpawned(data.plate, data.request_id)
+        end)
         return
     end
     if data.mode == 'npc' then
