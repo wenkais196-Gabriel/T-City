@@ -489,7 +489,21 @@ function TaxiTrip.SpawnShiftTaxi(citizenid)
     if type(citizenid) ~= 'string' or citizenid == '' then return false, 'bad_citizenid' end
     local existing = ShiftVehicles[citizenid]
     if type(existing) == 'table' and (existing.pending == true or shiftVehicleAlive(existing)) then
-        return true, 'already_spawned'
+        -- 2026-12-06 真机：这条早退是静默的，玩家看到的是「车没出来、也没日志」。
+        -- pending 超过模块窗口（25 s）视为僵尸记录：清掉重发，而不是让玩家干等。
+        local age = os.time() - (tonumber(existing.spawnedAt) or 0)
+        local stale = existing.pending == true and age > 25
+        if not stale then
+            print(('[taxi] 发车跳过 cid=%s 原因=already_spawned pending=%s 年龄=%ds 车牌=%s'):format(
+                maskCitizenid(citizenid), tostring(existing.pending == true), age,
+                tostring(existing.plate)))
+            return true, 'already_spawned'
+        end
+        print(('[taxi] 发车清理僵尸记录 cid=%s 车牌=%s 年龄=%ds'):format(
+            maskCitizenid(citizenid), tostring(existing.plate), age))
+        if type(existing.plate) == 'string' and existing.plate ~= '' then
+            pcall(function() exports['custom-vehicles']:DeleteVehicleByPlate(existing.plate) end)
+        end
     end
     ShiftVehicles[citizenid] = nil
 
