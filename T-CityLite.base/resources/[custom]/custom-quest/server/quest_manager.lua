@@ -469,6 +469,7 @@ local REASON_ZH = {
     rental_timeout = '租借超时，押金已没收',
     shift_timeout = '班次超时未收班，押金已没收',
     deposit_missing = '押金不足，班次未发车',
+    bus_spawn_failed = '班次车辆没准备好',
     unknown = '未知原因',
 }
 local function reasonZh(reason)
@@ -1558,6 +1559,11 @@ function QuestManager.AbandonQuest(source, questId)
             quest_id = questId,
         })
     end
+
+    -- 服务端内部事件（**不是** net event）：手机 App 的放弃走
+    -- exports['custom-quest']:AbandonQuest，不经过 quest:server:abandon 的 net handler；
+    -- 班次模块（server/bus_shift.lua）靠这条事件收车并按「主动放弃退半」结算押金。
+    TriggerEvent('quest:server:onQuestAbandoned', citizenid, questId)
 
     QuestPrint('🏳️ Quest abandoned: %s → %s', citizenid, questId)
     return true, 'Quest abandoned'

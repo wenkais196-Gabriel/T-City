@@ -36,12 +36,18 @@ local function NormalizePlate(text)
 end
 
 --- 回报调用方已有的上行事件。事件名由调用方传入，模块自己不注册 net event。
----@param resultEvent string|nil
+--- 也接受函数回调：调用方需要在现有上行事件上包一层自己的 payload 时（bus 的
+--- BUS_SPAWN_RESULT），不必为此新增一个 net event。
+---@param resultEvent string|function|nil
 ---@param requestId string
 ---@param ok boolean
 ---@param netId number
 ---@param reason string|nil
 local function Report(resultEvent, requestId, ok, netId, reason)
+    if type(resultEvent) == 'function' then
+        resultEvent(requestId, ok, netId, reason)
+        return true
+    end
     if type(resultEvent) ~= 'string' or resultEvent == '' then return false end
     TriggerServerEvent(resultEvent, requestId, ok, netId, reason)
     return true
