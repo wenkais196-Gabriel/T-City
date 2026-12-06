@@ -307,6 +307,11 @@ function M.taxi_stubs(state, extra)
         SetVehicleNumberPlateText = function(entity, plate) state.plates[entity] = plate end,
         NetworkGetNetworkIdFromEntity = function(entity) return M.taxi_netid(state, entity) end,
         NetworkGetEntityFromNetworkId = function(netId) return state.netToEntity[netId] or 0 end,
+        -- #526：服务端复验客户端回报的 netId（实体类型 / 模型 / 坐标）。
+        GetEntityType = function() return 2 end,
+        GetEntityModel = function() return 1938957379 end,
+        GetHashKey = function(name) return name == 'taxi' and 1938957379 or 0 end,
+        joaat = function(name) return name == 'taxi' and 1938957379 or 0 end,
         QuestMoney = function(value) return ('%.2f'):format(tonumber(value) or 0) end,
         QuestDB = {
             GetActiveQuestsSync = function(citizenid) return state.activeQuests[citizenid] or {} end,
@@ -350,7 +355,7 @@ function M.taxi_player(state, source, citizenid, jobName, bank)
     state.players[source] = player
     local ped = 10000 + source
     state.peds[source] = ped
-    state.coords[ped] = M.vector3(200.0, -1000.0, 29.0)
+    state.coords[ped] = M.vector3(902.8, -163.3, 74.0)
     state.vehicles[ped] = 0
     return player, ped
 end
@@ -413,7 +418,7 @@ function M.taxi_shift_template()
         id = 'taxi_shift',
         conditions = { max_minutes = 20 },
         steps = {
-            { id = 'step_report_in', data = { coords = { x = 200.0, y = -1000.0, z = 29.0 } } },
+            { id = 'step_report_in', data = { coords = { x = 902.8, y = -163.3, z = 74.0 } } },
             { id = 'step_serve_trips', data = {} },
             { id = 'step_return_depot', data = {} },
         },

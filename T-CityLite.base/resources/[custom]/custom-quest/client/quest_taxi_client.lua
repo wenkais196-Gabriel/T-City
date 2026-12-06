@@ -11,6 +11,9 @@
 --   * 不新增 net event，全部复用 taxi:client:state；订单取消/班次结束一次清掉所有 NPC
 --     （对齐热狗摊 #507 的 clear_all）。
 --
+-- 班次车生成（#526）复用同一条 taxi:client:state 下行：服务端请求、客户端在车行
+-- 附近找路边节点生成并回报 netId，不新增下行 net event。
+--
 -- 主循环：SetTimeout 链增量推进，空闲时完全不排下一拍；不新开无限循环、也不空转等待。
 
 local function push(payload)
@@ -453,6 +456,117 @@ local function OnNpcState(data)
 end
 
 -- ==============================================================
+-- 班次出租车生成（#526）：服务端单播 taxi:client:state 请求，客户端在车行附近的
+-- 路边节点生成；netId 就绪后回报 taxi:server:shiftSpawnResult。
+-- 模型加载 / netId 等待都用 SetTimeout 链，不新开 Wait 忙等。
+-- ==============================================================
+
+local SHIFT_MODEL_TIMEOUT_MS = 5000
+local SHIFT_NETID_TIMEOUT_MS = 4000
+local SHIFT_POLL_MS = 50
+local ShiftSpawnPending = nil   -- 正在处理的 request_id（同一个请求只处理一次）
+
+local function ReportShiftSpawn(requestId, ok, netId, reason)
+    if type(requestId) ~= 'string' or requestId == '' then return end
+    TriggerServerEvent('taxi:server:shiftSpawnResult', requestId, ok == true, netId or 0,
+        ok and nil or tostring(reason or 'client_failed'))
+end
+
+--- 等模型加载（SetTimeout 链；RequestModel 是异步的，不能在这里 Wait）。
+local function WaitForShiftModel(model, deadline, cb)
+    if NativeBool(HasModelLoaded(model)) then cb(true) return end
+    if GetGameTimer() >= deadline then cb(false) return end
+    SetTimeout(SHIFT_POLL_MS, function() WaitForShiftModel(model, deadline, cb) end)
+end
+
+--- 等实体拿到 netId（CreateVehicle 后网络注册有几帧延迟）。
+local function WaitForShiftNetId(vehicle, deadline, cb)
+    local ok, netId = pcall(NetworkGetNetworkIdFromEntity, vehicle)
+    if ok and type(netId) == 'number' and netId ~= 0 then cb(netId) return end
+    if not NativeBool(DoesEntityExist(vehicle)) or GetGameTimer() >= deadline then cb(0) return end
+    SetTimeout(SHIFT_POLL_MS, function() WaitForShiftNetId(vehicle, deadline, cb) end)
+end
+
+--- 车行附近的路边生成点：优先第 nth 个最近道路节点，取第一个没被车占住的；
+--- 原生不可用时退回 GetClosestVehicleNode。坐标会写进日志，真机可直接核对。
+local function FindShiftRoadSpot(depot)
+    for nth = 1, 5 do
+        local ok, found, pos, heading = pcall(GetNthClosestVehicleNode,
+            depot.x, depot.y, depot.z, nth, 0, 0, 0)
+        local coords = ok and ToVec3(pos) or nil
+        if NativeBool(found) and coords then
+            local okClosest, vehicle = pcall(GetClosestVehicle,
+                coords.x, coords.y, coords.z, 3.5, 0, 70)
+            if not (okClosest and type(vehicle) == 'number' and vehicle ~= 0) then
+                return {
+                    x = coords.x, y = coords.y, z = coords.z,
+                    heading = tonumber(heading) or 0.0, node = nth,
+                }
+            end
+        end
+    end
+    local ok, found, pos = pcall(GetClosestVehicleNode, depot.x, depot.y, depot.z, 0, 100.0, 0)
+    local coords = ok and ToVec3(pos) or nil
+    if NativeBool(found) and coords then
+        return { x = coords.x, y = coords.y, z = coords.z, heading = 0.0, node = 0 }
+    end
+    return nil
+end
+
+local function SpawnShiftTaxi(data)
+    if type(data) ~= 'table' then return end
+    local requestId = tostring(data.request_id or '')
+    local plate = tostring(data.plate or '')
+    local modelName = tostring(data.model or 'taxi')
+    local depot = ToVec3(data.depot)
+    if requestId == '' or not depot then return end
+    if ShiftSpawnPending == requestId then return end
+    ShiftSpawnPending = requestId
+
+    local model = joaat(modelName)
+    RequestModel(model)
+    WaitForShiftModel(model, GetGameTimer() + SHIFT_MODEL_TIMEOUT_MS, function(loaded)
+        if not loaded then
+            SetModelAsNoLongerNeeded(model)
+            ReportShiftSpawn(requestId, false, 0, 'model_load_failed')
+            return
+        end
+
+        local spot = FindShiftRoadSpot(depot)
+        if not spot then
+            SetModelAsNoLongerNeeded(model)
+            ReportShiftSpawn(requestId, false, 0, 'no_spawn_point')
+            return
+        end
+
+        local vehicle = CreateVehicle(model, spot.x, spot.y, spot.z, spot.heading, true, false)
+        SetModelAsNoLongerNeeded(model)
+        if not vehicle or vehicle == 0 then
+            ReportShiftSpawn(requestId, false, 0, 'create_failed')
+            return
+        end
+
+        pcall(SetVehicleOnGroundProperly, vehicle)
+        pcall(SetEntityAsMissionEntity, vehicle, true, true)
+        pcall(SetVehicleNumberPlateText, vehicle, plate)
+        pcall(SetVehicleHasBeenOwnedByPlayer, vehicle, true)
+        pcall(SetVehicleNeedsToBeHotwired, vehicle, false)
+
+        print(('[quest-taxi] 🚕 班次车已生成 车牌=%s 车行=(%.1f,%.1f,%.1f) 车辆=(%.1f,%.1f,%.1f) 节点=%d'):format(
+            plate, depot.x, depot.y, depot.z, spot.x, spot.y, spot.z, spot.node or 0))
+
+        WaitForShiftNetId(vehicle, GetGameTimer() + SHIFT_NETID_TIMEOUT_MS, function(netId)
+            if not netId or netId == 0 then
+                pcall(DeleteEntity, vehicle)
+                ReportShiftSpawn(requestId, false, 0, 'netid_not_ready')
+                return
+            end
+            ReportShiftSpawn(requestId, true, netId, nil)
+        end)
+    end)
+end
+
+-- ==============================================================
 -- HUD + 下行事件（仍是原来的两条，不新增 net event）
 -- ==============================================================
 
@@ -468,6 +582,10 @@ RegisterNetEvent('taxi:client:state', function(data)
         trip_id = type(data.trip_id) == 'string' and data.trip_id or nil,
         mode = type(data.mode) == 'string' and data.mode or nil,
     })
+    if data.mode == 'shift' and data.phase == 'spawn_taxi' then
+        SpawnShiftTaxi(data)
+        return
+    end
     if data.mode == 'npc' then
         OnNpcState(data)
     end

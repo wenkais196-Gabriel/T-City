@@ -39,6 +39,25 @@ local customQuest = {
 
 exports = lib.exports_stub({ ['qb-core'] = qbCore, ['custom-quest'] = customQuest })
 
+-- #526：地址池解析器桩。上车点只有 A/B 落在 100–300 m，目的地只有 A/B/C 落在
+-- 1.5–6 km；另外各放一个太近/太远点，验证「全超范围取最近 / 最远」的兜底。
+local ADDRESS_POOL = {
+    { coords = { x = 1052.8, y = -163.3, z = 74.0 }, label = '测试上车点A' },
+    { coords = { x = 902.8, y = 86.7, z = 74.0 }, label = '测试上车点B' },
+    { coords = { x = 1402.8, y = -163.3, z = 74.0 }, label = '太远上车点' },
+    { coords = { x = 852.8, y = -163.3, z = 74.0 }, label = '太近上车点' },
+    { coords = { x = 3000.0, y = 2000.0, z = 74.0 }, label = '测试目的地A' },
+    { coords = { x = 0.0, y = 3000.0, z = 74.0 }, label = '测试目的地B' },
+    { coords = { x = 2000.0, y = -4000.0, z = 74.0 }, label = '测试目的地C' },
+    { coords = { x = 12000.0, y = 0.0, z = 74.0 }, label = '超远目的地' },
+}
+QuestAddressResolver = {
+    GetAddresses = function(poolNames)
+        assert(type(poolNames) == 'table' and #poolNames > 0, '出租车必须传地址池名')
+        return ADDRESS_POOL
+    end,
+}
+
 local function dist(a, b)
     local dx = (a.x or 0) - (b.x or 0)
     local dy = (a.y or 0) - (b.y or 0)
@@ -93,7 +112,9 @@ lib.check(results, 'NPC_CONFIG_DEFAULTS',
     cfg.baseFare == 20.0 and cfg.baseDistanceM == 500.0 and cfg.perKm == 3.0
         and cfg.tipMin == 70.0 and cfg.tipMax == 110.0 and cfg.waitPerSec == 0.3
         and cfg.pickupRadiusM == 8.0 and cfg.arriveRadiusM == 15.0
-        and cfg.pickupTimeoutSec == 180 and cfg.nextOrderDelayMs == 3000,
+        and cfg.pickupTimeoutSec == 180 and cfg.nextOrderDelayMs == 3000
+        and type(cfg.addressPools) == 'table' and #cfg.addressPools == 5
+        and cfg.pickupSamples == 5 and cfg.destSamples == 3,
     ('base=%s perKm=%s tip=%s-%s wait=%s pickup=%s arrive=%s timeout=%s next=%s'):format(
         tostring(cfg.baseFare), tostring(cfg.perKm), tostring(cfg.tipMin), tostring(cfg.tipMax),
         tostring(cfg.waitPerSec), tostring(cfg.pickupRadiusM), tostring(cfg.arriveRadiusM),
@@ -147,9 +168,9 @@ math.randomseed(20261205)
 local started = os.date('%Y-%m-%d %H:%M:%S')
 state.players[2] = makePlayer(2, 'cid-test50064', { name = 'taxi', onduty = true }, 0)
 state.peds[2] = 102
-state.coords[102] = vec3(200.0, -1000.0, 29.0)
+state.coords[102] = vec3(902.8, -163.3, 74.0)
 state.vehicles[102] = 500
-state.coords[500] = vec3(200.0, -1000.0, 29.0)
+state.coords[500] = vec3(902.8, -163.3, 74.0)
 state.speeds[500] = 0.0
 state.activeQuests['cid-test50064'] = {
     { quest_id = 'taxi_shift', current_step = 'step_serve_trips', started_at = started },
@@ -172,6 +193,24 @@ if order then
     lib.check(results, 'NPC_DEST_1500_6000M',
         destDistance >= 1500.0 and destDistance <= 6000.0,
         ('dest=%.1fm'):format(destDistance))
+    lib.check(results, 'NPC_PICKUP_ADDRESS_LABEL',
+        order.pickupLabel == '测试上车点A' or order.pickupLabel == '测试上车点B',
+        ('label=%s'):format(tostring(order.pickupLabel)))
+    lib.check(results, 'NPC_DEST_ADDRESS_LABEL',
+        type(order.destinationLabel) == 'string'
+            and order.destinationLabel:sub(1, #'测试目的地') == '测试目的地',
+        ('label=%s'):format(tostring(order.destinationLabel)))
+
+    local assignedHud = nil
+    for _, event in ipairs(state.clientEvents) do
+        if event.name == 'taxi:client:state' and type(event.payload) == 'table'
+            and event.payload.phase == 'assigned' then
+            assignedHud = event.payload
+        end
+    end
+    lib.check(results, 'NPC_HUD_PICKUP_LABEL',
+        assignedHud ~= nil and tostring(assignedHud.detail):find(order.pickupLabel, 1, true) ~= nil,
+        ('detail=%s'):format(tostring(assignedHud and assignedHud.detail)))
 
     local okSecond, codeSecond = TaxiTrip.GenerateNpcOrder('cid-test50064')
     lib.check(results, 'NPC_SINGLE_ACTIVE_ORDER',
@@ -185,7 +224,7 @@ if order then
     lib.check(results, 'NPC_PICKUP_7M_STOPPED_STARTS_TRIP',
         order.state == 'on_trip', ('state=%s'):format(tostring(order.state)))
 
-    -- 沿直线每段 ≤ 40 m 开到目的地（不触发 50 m 瞬移丢弃）。
+    -- 沿直线每段 ≤ 40 m 开到目的地（40 m/s 的隐含速度低于 80 m/s 瞬移阈值）。
     local function driveTo(dest, speed)
         local from = state.coords[500]
         local dx, dy, dz = dest.x - from.x, dest.y - from.y, dest.z - from.z
@@ -259,8 +298,11 @@ if order then
         dispatchLog ~= nil and pickupLog ~= nil and arriveLog ~= nil and settleLog ~= nil
             and dispatchLog:find('mode=npc', 1, true) ~= nil
             and dispatchLog:find('cid=**0064', 1, true) ~= nil
-            and dispatchLog:find('上车点=(', 1, true) ~= nil
-            and dispatchLog:find('目的=(', 1, true) ~= nil
+            and dispatchLog:find('上车点=', 1, true) ~= nil
+            and dispatchLog:find('目的=', 1, true) ~= nil
+            and (dispatchLog:find('上车点=测试上车点A', 1, true) ~= nil
+                or dispatchLog:find('上车点=测试上车点B', 1, true) ~= nil)
+            and dispatchLog:find('目的=测试目的地', 1, true) ~= nil
             and dispatchLog:find('距离=', 1, true) ~= nil
             and pickupLog:find('上车点距=', 1, true) ~= nil
             and pickupLog:find('速度=', 1, true) ~= nil

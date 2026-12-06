@@ -529,6 +529,15 @@
       "expires": "2027-03-31"
     },
     {
+      "name": "taxi:server:shiftSpawnResult",
+      "file": "[custom]/custom-quest/server/taxi_trip.lua",
+      "category": "self_scoped",
+      "reason": "客户端生成班次出租车后回报 netId（#526）。handler 只按 `source` 解析 caller；CompleteShiftSpawn 只接受该 caller 自己 pending 的 requestId，并复验实体存在 / 载具类型 / taxi 模型 / 离车行与司机 ≤150 m，防登记他人车辆。",
+      "evidence": "taxi_trip.lua taxi:server:shiftSpawnResult — local src = source / getPlayer(src) / TaxiTrip.CompleteShiftSpawn(citizenid, requestId, ...) / requestId == record.requestId",
+      "owner": "custom-quest",
+      "expires": "2027-03-31"
+    },
+    {
       "name": "quest:server:cargoDamageResult",
       "file": "[custom]/custom-quest/server/quest_logistics_validators.lua",
       "category": "self_scoped",

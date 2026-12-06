@@ -1,15 +1,17 @@
-"""出租车玩家乘客 + 里程计价（S4 / #480）。
+"""出租车玩家乘客 + 里程计价（S4 / #480 / #526）。
 
-判据（issue #480）：
-1. 里程采样：正常 3 段累加；瞬移 200 m 不计；speed 0 段不计；
-2. 计费：500 m 内只收起步价；5 km ≈ $12 + 4.5 × 1.8 = $20.1；等待 90 s 加 $9；
-3. 状态机：accepted → completed（跳过 arrived/on_trip）被拒；cancelled → completed 被拒；
-4. 幂等：complete 两次 → 司机 AddMoney 只 1 次 / 乘客扣款只 1 次 / 市政只入账 1 次；
-5. 分账：司机 85% + 市政 15% = 车费（按分取整不丢钱，差额进市政）。
+判据：
+1. 里程采样：75 m / 5 s（15 m/s）计入；500 m / 5 s（100 m/s）判瞬移丢弃；
+   0 m + 速度 0 计等待。反向控制：把判据改回 `distance > 50` 必须红；
+2. 地址池：100–300 m 命中、全超范围取最近、目的地 1.5–6 km、label 透传；
+3. 计费：500 m 内只收起步价；5 km ≈ $12 + 4.5 × 1.8 = $20.1；等待 90 s 加 $9；
+4. 状态机：accepted → completed（跳过 arrived/on_trip）被拒；cancelled → completed 被拒；
+5. 幂等：complete 两次 → 司机 AddMoney 只 1 次 / 乘客扣款只 1 次 / 市政只入账 1 次；
+6. 分账：司机 85% + 市政 15% = 车费（按分取整不丢钱，差额进市政）。
 
 探针 `fixtures/taxi_trip_probe.lua` **真加载** server/taxi_trip.lua，只桩 FiveM 原生与钱接口。
-反向控制：删掉 > 50 m 的瞬移丢弃分支、把司机分账改成向上取整、拆掉重复 complete 的终端
-判断，探针都必须变红。
+反向控制：把隐含速度判据改回固定 50 m、把司机分账改成向上取整、拆掉重复 complete 的
+终端判断，探针都必须变红。
 """
 
 from __future__ import annotations
@@ -70,20 +72,33 @@ def test_taxi_trip_invariants_hold():
     assert data["CONFIG_WAIT_PER_SEC"] == "0.3"
     assert data["CONFIG_COMMISSION_RATE"] == "0.15"
     assert data["CONFIG_SAMPLE_INTERVAL_MS"] == "5000"
-    assert data["CONFIG_TELEPORT_DISTANCE_M"] == "50.0"
+    assert data["CONFIG_MAX_PLAUSIBLE_MPS"] == "80.0"
+
+    names = set(re.findall(r"^(\w+) (?:OK|FAIL)", proc.stdout, re.M))
+    assert {
+        "MILEAGE_75M_5S_COUNTED",
+        "MILEAGE_500M_5S_TELEPORT",
+        "MILEAGE_ZERO_SPEED_SEGMENT_IGNORED",
+        "ADDRESS_PICKUP_IN_RANGE",
+        "ADDRESS_PICKUP_NEAREST_FALLBACK",
+        "ADDRESS_DEST_IN_RANGE_LABEL",
+        "ADDRESS_DEST_FARTHEST_FALLBACK",
+    } <= names, f"探针缺少新增判据；实际有：{sorted(names)}"
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
-def test_taxi_trip_rejects_teleport_segment_counts(tmp_path: Path):
-    """反向控制：删掉 > 50 m 的丢弃分支，瞬移 200 m 会被算进里程，探针必须红。"""
+def test_taxi_trip_rejects_fixed_distance_teleport_rule(tmp_path: Path):
+    """反向控制（#526）：把隐含速度判据改回 `distance > 50`，75 m/5 s 的正常
+    行驶会被误判成瞬移，MILEAGE_75M_5S_COUNTED 必须红。"""
     resource = write_mutant(
         tmp_path,
-        "if distance > cfg.teleportDistanceM then return 'teleport' end",
-        "if false then return 'teleport' end",
+        "    local implied = (delta > 0) and (distance / delta) or distance\n"
+        "    if implied > cfg.maxPlausibleMps then return 'teleport' end",
+        "    if distance > 50 then return 'teleport' end",
     )
     proc = run_probe(resource)
-    assert proc.returncode != 0, "删掉瞬移丢弃分支后探针仍然通过 —— 这条闸没有在验证任何东西"
-    assert re.search(r"MILEAGE_TELEPORT_IGNORED\s+FAIL", proc.stdout), proc.stdout
+    assert proc.returncode != 0, "改回固定 50 m 后探针仍然通过 —— 隐含速度判据没有被验证"
+    assert re.search(r"MILEAGE_75M_5S_COUNTED\s+FAIL", proc.stdout), proc.stdout
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
@@ -144,7 +159,8 @@ def test_taxi_config_is_wired_and_old_shell_is_hidden_from_catalog():
 def test_taxi_net_events_are_literal_and_have_no_polling_loop():
     """三个事件必须字面量注册（闸门才看得见）；行程推进用一次性 SetTimeout，不开 while true。"""
     source = SOURCE.read_text(encoding="utf-8")
-    for event in ("taxi:server:request", "taxi:server:accept", "taxi:server:cancel"):
+    for event in ("taxi:server:request", "taxi:server:accept", "taxi:server:cancel",
+                  "taxi:server:shiftSpawnResult"):
         assert f"RegisterNetEvent('{event}'" in source
     # 只看代码，不把注释里的「不新开 while true」算成违规。
     code_lines = [line.split("--", 1)[0] for line in source.splitlines()]

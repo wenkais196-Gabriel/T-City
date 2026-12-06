@@ -1,11 +1,11 @@
--- taxi_shift_probe.lua — 真加载 server/taxi_trip.lua，覆盖 #522 的三个缺口。
+-- taxi_shift_probe.lua — 真加载 server/taxi_trip.lua，覆盖 #522/#526 的班次发车。
 --
 -- 判据：
---   1. 报到推进 → 1 辆车 + 临时钥匙 + entity-registry 登记 1 次；再推进不生成第二辆；
---   2. IsDriverOnShift 不再看 job.name / onduty（miner 回归）；任务不在 / 没车 → false；
---   3. StartNpcShift 重试耗尽 → `[taxi] 班次未启动 …` + QBCore:Notify；
---   4. 发车实体迟迟不落地 → `[taxi] 发车失败 原因=entity_not_ready`（非阻塞续做）；
---   5. 任务结束 → entity-registry 回收。
+--   1. 报到推进 → 服务端单播 taxi:client:state 生成请求；客户端回报 netId 后
+--      登记 1 次 + 临时钥匙 + `[taxi] 发车`；重复报到不请求第二辆；
+--   2. 客户端回报失败 / 10 s 无回报 → `[taxi] 发车失败 原因=…` + 玩家通知；
+--   3. IsDriverOnShift 不再看 job.name / onduty（miner 回归）；任务不在 / 没车 → false；
+--   4. 任务结束 → entity-registry 回收。
 --
 -- 骨架（state / native 桩 / 事件 / 定时器 / 输出）统一走 probe_lib.lua（#515）。
 -- 用法：lua5.4 taxi_shift_probe.lua <custom-quest 资源目录>
@@ -31,35 +31,78 @@ QuestRegistry = {
     end,
 }
 
-local captured = lib.stub(lib.taxi_stubs(state, {
-    CreateVehicleServerSetter = function(model, _, x, y, z)
-        state.createdModels[#state.createdModels + 1] = model
-        return newVehicleEntity(x, y, z)
-    end,
-}))
+local captured = lib.stub(lib.taxi_stubs(state))
 
 assert(load(source, 'taxi_trip.lua'))()
 
 local function check(name, ok, detail) lib.check(results, name, ok, detail) end
 
--- ── 1. 报到发车 + 幂等 ───────────────────────────────────────────────
+--- 最近一次服务端 → 客户端的班次生成请求（复用 taxi:client:state）。
+local function lastSpawnRequest()
+    for index = #state.clientEvents, 1, -1 do
+        local event = state.clientEvents[index]
+        if event.name == 'taxi:client:state' and type(event.payload) == 'table'
+            and event.payload.phase == 'spawn_taxi' then
+            return event
+        end
+    end
+    return nil
+end
+
+local function countSpawnRequests()
+    local count = 0
+    for _, event in ipairs(state.clientEvents) do
+        if event.name == 'taxi:client:state' and type(event.payload) == 'table'
+            and event.payload.phase == 'spawn_taxi' then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+--- 模拟客户端成功生成：造实体 → 回报 netId。
+local function simulateClientSpawn(citizenid, request)
+    assert(type(request) == 'table', '缺少 spawn 请求')
+    local payload = request.payload
+    local entity = newVehicleEntity(payload.depot.x, payload.depot.y, payload.depot.z)
+    local netId = lib.taxi_netid(state, entity)
+    local ok = TaxiTrip.CompleteShiftSpawn(citizenid, payload.request_id, true, netId, nil)
+    return ok, entity, netId
+end
+
+-- ── 1. 报到 → 客户端生成请求 → 回报成功 ─────────────────────────────
 local cidA = 'cid-miner0001'
 lib.taxi_player(state, 3, cidA, 'miner')
 lib.taxi_quest(state, cidA, 'step_serve_trips')
 local logStart = #captured.output
 lib.fire(state, 'quest:server:onStepCompleted:taxi_shift:step_report_in', cidA)
-lib.drain_timers(state, 12)
 
-check('SHIFT_REPORT_SPAWNS_ONE_TAXI', state.created == 1,
-    ('created=%d'):format(state.created))
-check('SHIFT_SPAWN_MODEL_IS_TAXI', state.createdModels[1] == 'taxi',
-    ('model=%s'):format(tostring(state.createdModels[1])))
+local request = lastSpawnRequest()
+check('SHIFT_REPORT_REQUESTS_CLIENT_SPAWN',
+    request ~= nil and request.source == 3 and type(request.payload.request_id) == 'string'
+        and request.payload.request_id ~= '' and request.payload.model == 'taxi'
+        and request.payload.plate == 'TX00001',
+    ('requests=%d source=%s plate=%s'):format(countSpawnRequests(),
+        tostring(request and request.source), tostring(request and request.payload.plate)))
+check('SHIFT_SPAWN_REQUEST_USES_DEPOT',
+    request ~= nil and type(request.payload.depot) == 'table'
+        and math.abs(request.payload.depot.x - 902.8) < 0.01
+        and math.abs(request.payload.depot.y + 163.3) < 0.01
+        and math.abs(request.payload.depot.z - 74.0) < 0.01,
+    ('depot=%s'):format(request and request.payload.depot
+        and ('%.1f,%.1f,%.1f'):format(request.payload.depot.x, request.payload.depot.y,
+            request.payload.depot.z) or 'nil'))
+
+local spawnOk, spawnedEntity, spawnedNetId = simulateClientSpawn(cidA, request)
+check('SHIFT_CLIENT_SPAWN_COMPLETES', spawnOk == true and spawnedNetId ~= nil,
+    ('ok=%s entity=%s netId=%s'):format(tostring(spawnOk), tostring(spawnedEntity),
+        tostring(spawnedNetId)))
 
 local registered = state.registerCalls[1]
 check('SHIFT_SPAWN_ENTITY_REGISTERED_ONCE',
     #state.registerCalls == 1 and registered ~= nil
         and registered.citizenid == cidA and registered.questId == 'taxi_shift'
-        and registered.entityType == 'shift_taxi',
+        and registered.entityType == 'shift_taxi' and registered.netId == spawnedNetId,
     ('registered=%d type=%s'):format(#state.registerCalls,
         tostring(registered and registered.entityType)))
 check('SHIFT_SPAWN_REGISTRY_POLICY_ON_QUEST_END',
@@ -76,22 +119,24 @@ check('SHIFT_SPAWN_LOG_LINE',
     #spawnLogs == 1
         and spawnLogs[1]:find('cid=**0001', 1, true) ~= nil
         and spawnLogs[1]:find('车牌=TX00001', 1, true) ~= nil
-        and spawnLogs[1]:find('车行=(200,-1000,29)', 1, true) ~= nil,
+        and spawnLogs[1]:find('车行=(903,-163,74)', 1, true) ~= nil,
     ('lines=%d: %s'):format(#spawnLogs, table.concat(spawnLogs, ' | ')))
 
-local spawnCoords = state.coords[state.lastEntity]
-local spawnDistance = #(spawnCoords - lib.vector3(200.0, -1000.0, 29.0))
-check('SHIFT_SPAWN_RING_8_TO_20M', spawnDistance >= 8.0 and spawnDistance <= 20.0,
-    ('distance=%.1fm'):format(spawnDistance))
-
+-- 重复报到：不再请求第二辆；同一个 request 重复回报也不重复登记。
+local requestsBefore = countSpawnRequests()
 lib.fire(state, 'quest:server:onStepCompleted:taxi_shift:step_report_in', cidA)
-lib.drain_timers(state, 12)
 check('SHIFT_REPORT_IDEMPOTENT_NO_SECOND_TAXI',
-    state.created == 1 and #state.registerCalls == 1 and #state.keys == 1,
-    ('created=%d registered=%d keys=%d'):format(state.created, #state.registerCalls, #state.keys))
+    state.created == 1 and #state.registerCalls == 1 and #state.keys == 1
+        and countSpawnRequests() == requestsBefore,
+    ('created=%d registered=%d keys=%d requests=%d'):format(
+        state.created, #state.registerCalls, #state.keys, countSpawnRequests()))
 check('SHIFT_REPORT_RETURNS_ALREADY_SPAWNED',
     TaxiTrip.SpawnShiftTaxi(cidA) == true and state.created == 1,
     ('created=%d'):format(state.created))
+check('SHIFT_DUPLICATE_CLIENT_REPORT_IGNORED',
+    TaxiTrip.CompleteShiftSpawn(cidA, request.payload.request_id, true, spawnedNetId, nil) == false
+        and #state.registerCalls == 1,
+    ('registered=%d'):format(#state.registerCalls))
 
 -- ── 2. IsDriverOnShift：职业锁已放开 ─────────────────────────────────
 check('SHIFT_MINER_JOB_STILL_ON_SHIFT', TaxiTrip.IsDriverOnShift(3) == true,
@@ -162,10 +207,11 @@ local cidG = 'cid-release0007'
 lib.taxi_player(state, 8, cidG, 'miner')
 lib.taxi_quest(state, cidG, 'step_serve_trips')
 local spawnedOk = TaxiTrip.SpawnShiftTaxi(cidG)
-local entityG = state.lastEntity
+local gRequest = lastSpawnRequest()
+local gSpawnOk, entityG = simulateClientSpawn(cidG, gRequest)
 lib.fire(state, 'quest:server:onQuestCompleted', cidG, 'taxi_shift')
 check('SHIFT_RELEASE_RECYCLES_REGISTERED_ENTITY',
-    spawnedOk == true and #state.recycleCalls == 1
+    spawnedOk == true and gSpawnOk == true and #state.recycleCalls == 1
         and state.recycleCalls[1].citizenid == cidG
         and state.recycleCalls[1].questId == 'taxi_shift'
         and state.exists[entityG] == false,
@@ -173,24 +219,43 @@ check('SHIFT_RELEASE_RECYCLES_REGISTERED_ENTITY',
 check('SHIFT_RELEASE_IS_IDEMPOTENT', TaxiTrip.ReleaseShiftTaxi(cidG, 'again') == false,
     '第二次收车应返回 not_spawned')
 
--- ── 5. 实体迟迟不落地 → 非阻塞续做后报发车失败 ───────────────────────
+-- ── 5. 客户端回报失败 → 发车失败日志 + 通知 ──────────────────────────
 local cidH = 'cid-broken0008'
 lib.taxi_player(state, 9, cidH, 'miner')
 lib.taxi_quest(state, cidH, 'step_serve_trips')
-state.brokenSpawns = true
-state.timers = {}
 local hStart = #captured.output
-local hOk = TaxiTrip.SpawnShiftTaxi(cidH)
+local hRequested = TaxiTrip.SpawnShiftTaxi(cidH)
+local hRequest = lastSpawnRequest()
+local hOk, hCode = TaxiTrip.CompleteShiftSpawn(
+    cidH, hRequest.payload.request_id, false, 0, 'model_load_failed')
 lib.drain_timers(state, 12)
 local hLogs = lib.logs(captured, '[taxi] 发车失败', hStart)
 check('SHIFT_SPAWN_FAILURE_LOG',
-    hOk == true and #hLogs == 1
-        and hLogs[1]:find('cid=**0008', 1, true) ~= nil
-        and hLogs[1]:find('原因=entity_not_ready', 1, true) ~= nil,
-    ('ok=%s lines=%d: %s'):format(tostring(hOk), #hLogs, table.concat(hLogs, ' | ')))
+    hRequested == true and hOk == false and hCode == 'model_load_failed'
+        and #hLogs == 1 and hLogs[1]:find('cid=**0008', 1, true) ~= nil
+        and hLogs[1]:find('原因=model_load_failed', 1, true) ~= nil,
+    ('ok=%s code=%s lines=%d: %s'):format(tostring(hOk), tostring(hCode),
+        #hLogs, table.concat(hLogs, ' | ')))
 check('SHIFT_SPAWN_FAILURE_NOTIFY',
     lib.notify_count(state, 9, '班次车辆没准备好') == 1,
     ('notify=%d'):format(lib.notify_count(state, 9, '班次车辆没准备好')))
-state.brokenSpawns = false
+
+-- ── 6. 10 s 无回报 → 超时失败 ───────────────────────────────────────
+local cidI = 'cid-timeout0009'
+lib.taxi_player(state, 10, cidI, 'miner')
+lib.taxi_quest(state, cidI, 'step_serve_trips')
+state.timers = {}
+local iStart = #captured.output
+local iRequested = TaxiTrip.SpawnShiftTaxi(cidI)
+lib.drain_timers(state, 12)
+local iLogs = lib.logs(captured, '[taxi] 发车失败', iStart)
+check('SHIFT_CLIENT_TIMEOUT_LOG',
+    iRequested == true and #iLogs == 1
+        and iLogs[1]:find('cid=**0009', 1, true) ~= nil
+        and iLogs[1]:find('原因=client_timeout', 1, true) ~= nil,
+    ('lines=%d: %s'):format(#iLogs, table.concat(iLogs, ' | ')))
+check('SHIFT_CLIENT_TIMEOUT_NOTIFY',
+    lib.notify_count(state, 10, '班次车辆没准备好') == 1,
+    ('notify=%d'):format(lib.notify_count(state, 10, '班次车辆没准备好')))
 
 lib.emit(results)

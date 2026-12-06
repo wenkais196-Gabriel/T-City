@@ -1,5 +1,6 @@
 -- taxi_trip_probe.lua — 真加载 server/taxi_trip.lua（#480：玩家乘客 + 里程计价）。
--- 断言：里程采样 / 计费 / 状态机 / 幂等 / 分账 / 玩家日志 / 60 s 无人接取消。
+-- 断言：里程采样（隐含速度判瞬移）/ 地址池选择 / 计费 / 状态机 / 幂等 / 分账 /
+-- 玩家日志 / 60 s 无人接取消。
 -- 骨架（state / native 桩 / 输出）走 probe_lib.lua；用法：
 --   lua5.4 taxi_trip_probe.lua <custom-quest 资源目录>
 
@@ -16,19 +17,17 @@ local function check(name, ok, detail) lib.check(results, name, ok, detail) end
 
 assert(loadfile(RES .. '/server/taxi_trip.lua'))()
 
--- ── 1. 里程采样（≤ 50 m 才累加；speed 0 只累计等待） ──────────────────
+-- ── 1. 里程采样（隐含速度 ≤ 80 m/s 才累加；speed 0 只累计等待） ──────
 local mileage = { distanceM = 0, waitSec = 0 }
-local r1 = TaxiTrip.Accumulate(mileage, { distanceM = 30, speedMps = 10, deltaSec = 5 })
-local r2 = TaxiTrip.Accumulate(mileage, { distanceM = 40, speedMps = 10, deltaSec = 5 })
-local r3 = TaxiTrip.Accumulate(mileage, { distanceM = 20, speedMps = 10, deltaSec = 5 })
-check('MILEAGE_NORMAL_3_SEGMENTS',
-    r1 == 'counted' and r2 == 'counted' and r3 == 'counted' and mileage.distanceM == 90,
-    ('distance=%s'):format(mileage.distanceM))
-local teleport = TaxiTrip.Accumulate(mileage, { distanceM = 200, speedMps = 10, deltaSec = 5 })
-check('MILEAGE_TELEPORT_IGNORED', teleport == 'teleport' and mileage.distanceM == 90,
+local r1 = TaxiTrip.Accumulate(mileage, { distanceM = 75, speedMps = 15, deltaSec = 5 })
+check('MILEAGE_75M_5S_COUNTED',
+    r1 == 'counted' and mileage.distanceM == 75,
+    ('reason=%s distance=%s'):format(r1, mileage.distanceM))
+local teleport = TaxiTrip.Accumulate(mileage, { distanceM = 500, speedMps = 100, deltaSec = 5 })
+check('MILEAGE_500M_5S_TELEPORT', teleport == 'teleport' and mileage.distanceM == 75,
     ('reason=%s distance=%s'):format(teleport, mileage.distanceM))
 local idleTrip = { distanceM = 0, waitSec = 0 }
-local idle = TaxiTrip.Accumulate(idleTrip, { distanceM = 40, speedMps = 0, deltaSec = 5 })
+local idle = TaxiTrip.Accumulate(idleTrip, { distanceM = 0, speedMps = 0, deltaSec = 5 })
 check('MILEAGE_ZERO_SPEED_SEGMENT_IGNORED', idle == 'idle' and idleTrip.distanceM == 0,
     ('reason=%s distance=%s'):format(idle, idleTrip.distanceM))
 check('MILEAGE_IDLE_TIME_ACCUMULATED', idleTrip.waitSec == 5, ('wait=%s'):format(idleTrip.waitSec))
@@ -36,6 +35,46 @@ local idleAgain = TaxiTrip.Accumulate(idleTrip, { distanceM = 0, speedMps = 0, d
 check('MILEAGE_IDLE_SECOND_SEGMENT',
     idleAgain == 'idle' and idleTrip.waitSec == 10 and idleTrip.distanceM == 0,
     ('wait=%s'):format(idleTrip.waitSec))
+
+-- ── 1b. 地址池选择（100–300 m 上车点 / 1.5–6 km 目的地 / 兜底 / label） ─
+local ADDRESSES = {
+    { coords = { x = 150.0, y = 0.0, z = 30.0 }, label = '近点A' },
+    { coords = { x = 250.0, y = 0.0, z = 30.0 }, label = '近点B' },
+    { coords = { x = 500.0, y = 0.0, z = 30.0 }, label = '远点' },
+    { coords = { x = 50.0, y = 0.0, z = 30.0 }, label = '太近点' },
+    { coords = { x = 3000.0, y = 2000.0, z = 30.0 }, label = '目的地A' },
+    { coords = { x = 0.0, y = 3000.0, z = 30.0 }, label = '目的地B' },
+    { coords = { x = 2000.0, y = -4000.0, z = 30.0 }, label = '目的地C' },
+    { coords = { x = 12000.0, y = 0.0, z = 30.0 }, label = '超远点' },
+}
+local pickup = TaxiTrip.SelectPickupAddress(ADDRESSES, { x = 0.0, y = 0.0, z = 30.0 })
+check('ADDRESS_PICKUP_IN_RANGE',
+    pickup ~= nil and (pickup.label == '近点A' or pickup.label == '近点B')
+        and pickup.distance >= 100.0 and pickup.distance <= 300.0,
+    ('label=%s distance=%s'):format(tostring(pickup and pickup.label),
+        tostring(pickup and pickup.distance)))
+local fallback = TaxiTrip.SelectPickupAddress({
+    { coords = { x = 80.0, y = 0.0, z = 30.0 }, label = '次近' },
+    { coords = { x = 50.0, y = 0.0, z = 30.0 }, label = '最近' },
+}, { x = 0.0, y = 0.0, z = 30.0 })
+check('ADDRESS_PICKUP_NEAREST_FALLBACK',
+    fallback ~= nil and fallback.label == '最近' and math.abs(fallback.distance - 50.0) < 0.01,
+    ('label=%s distance=%s'):format(tostring(fallback and fallback.label),
+        tostring(fallback and fallback.distance)))
+local destination = TaxiTrip.SelectDestinationAddress(ADDRESSES, pickup.coords)
+check('ADDRESS_DEST_IN_RANGE_LABEL',
+    destination ~= nil and destination.label:sub(1, #'目的地') == '目的地'
+        and destination.distance >= 1500.0 and destination.distance <= 6000.0,
+    ('label=%s distance=%s'):format(tostring(destination and destination.label),
+        tostring(destination and destination.distance)))
+local farDest = TaxiTrip.SelectDestinationAddress({
+    { coords = { x = 1000.0, y = 0.0, z = 30.0 }, label = '一公里' },
+    { coords = { x = 12000.0, y = 0.0, z = 30.0 }, label = '最远' },
+}, { x = 0.0, y = 0.0, z = 30.0 })
+check('ADDRESS_DEST_FARTHEST_FALLBACK',
+    farDest ~= nil and farDest.label == '最远',
+    ('label=%s distance=%s'):format(tostring(farDest and farDest.label),
+        tostring(farDest and farDest.distance)))
 
 -- ── 2. 计费 ─────────────────────────────────────────────────────────
 local under500, exactly500 = TaxiTrip.ComputeFare(0, 0), TaxiTrip.ComputeFare(500, 0)
@@ -96,7 +135,7 @@ TaxiTrip.Tick(tripId)
 check('ON_TRIP_AFTER_BOARDING', TaxiTrip.Get(tripId).state == 'on_trip',
     tostring(TaxiTrip.Get(tripId).state))
 
--- 每段 40 m（≤ 50 m 瞬移阈值），0→300 共 300 m。
+-- 每段 40 m（40/1 = 40 m/s，隐含速度判据会计入），0→300 共 300 m。
 for x = 40, 280, 40 do
     state.coords[500], state.speeds[500] = vec3(x, 0, 30), 10
     TaxiTrip.Tick(tripId)
@@ -192,5 +231,5 @@ lib.emit_legacy(results, {
     { 'CONFIG_WAIT_PER_SEC', TaxiTrip.Config.waitPerSec },
     { 'CONFIG_COMMISSION_RATE', TaxiTrip.Config.commissionRate },
     { 'CONFIG_SAMPLE_INTERVAL_MS', TaxiTrip.Config.sampleIntervalMs },
-    { 'CONFIG_TELEPORT_DISTANCE_M', TaxiTrip.Config.teleportDistanceM },
+    { 'CONFIG_MAX_PLAUSIBLE_MPS', TaxiTrip.Config.maxPlausibleMps },
 })

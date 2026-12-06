@@ -16,7 +16,9 @@
 -- 前者给手机列表显示「职业：taxi」，后者在 TriggerQuest 里直接查 PlayerData.job。
 -- 报到后的在班判定（#522）只看活跃班次 + 已发车（或人在车里），不再要求 on-duty。
 
-local TAXI_DEPOT = { x = 200.0, y = -1000.0, z = 29.0 }   -- 出租车行 / 报到点（旧 taxi_fare 接客点）
+-- Downtown Cab Co.（0897 Mirror Park Blvd, East Vinewood）。旧坐标 (200,-1000) 是
+-- taxi_fare 的桩点，不是出租车公司；报到 / 发车 / 收班三个步骤都从这里取坐标。
+local TAXI_DEPOT = { x = 902.8, y = -163.3, z = 74.0 }
 
 return {
     {

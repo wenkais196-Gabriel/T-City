@@ -62,6 +62,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Fixed
+- **出租车四连：#526 —— 不发车 / 接客点在水里 / 里程费恒 0 / 车行位置**：
+  ① 报到 / 发车 / 收班交互点搬到 Downtown Cab Co.（902.8, -163.3, 74.0）；
+  ② 发车改为客户端生成 —— 下行复用既有 `taxi:client:state`（不新增下行 net event），
+  客户端在车行附近用道路节点找路边空位、`CreateVehicle` 后回报 netId；上行新增
+  `taxi:server:shiftSpawnResult`（已登记 allowlist；handler 只按 `source` 自作用域，
+  服务端只接受该玩家自己 pending 的 requestId，并复验实体存在 / 载具类型 / taxi 模型 /
+  离车行与司机 ≤150 m）。客户端回报失败或 10 s 无回报 → `[taxi] 发车失败 原因=…` +
+  玩家通知；重复报到不请求第二辆（pending 也算已发车）。
+  ③ 接客点 / 目的地改用 config/quests/address_pools.lua 的地面地址池
+  （新增 `QuestAddressResolver.GetAddresses` 只做池加载，排序/取样留在业务侧）：
+  上车点取距司机 100–300 m 的最近 5 个随机，全超范围取最近；目的地取距上车点
+  1.5–6 km 的最近 3 个随机，全超范围取最远；地址 `label` 进 HUD 与日志。
+  删除随机角度采样（不再有落水/海滩点）。
+  ④ 里程瞬移判据改为**隐含速度**（distance / delta > 80 m/s = 288 km/h），
+  不再用固定 50 m —— 5 s 采样下市区正常行驶就是 75–150 m；同时要求全程同一辆车
+  （`GetEntitySpeed` 取车辆速度，换车后的两段坐标不拼成里程）。
+  新增/更新出租车探针：75 m/5 s 计入、500 m/5 s 丢弃、0 m + 速度 0 计等待；
+  地址池 100–300 m 命中 / 全超范围取最近 / label 透传；客户端回报成功只登记 1 次、
+  回报失败与超时各有 `[taxi] 发车失败` 行。反向控制：把判据改回 `distance > 50`、
+  删掉发车失败日志、拆掉幂等判断、加回职业锁，探针都必须红。中文字符集已重跑字体子集。
 - **出租车班次接了没反应（#522）**：报到推进时服务端生成班次出租车（车行 8–20 m 环采样空位、
   临时钥匙、`QuestEntityRegistry` 以 `on_quest_end` 登记），同一玩家重复推进不生成第二辆；
   `IsDriverOnShift` 不再看 job.name / onduty，改为「活跃 taxi_shift + 已发车或人在车里」
