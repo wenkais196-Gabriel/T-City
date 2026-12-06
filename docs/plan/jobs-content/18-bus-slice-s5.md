@@ -19,7 +19,7 @@ review_by: 2027-03-31
 
 | 项 | 现状 |
 |---|---|
-| 模板 | `config/quests/quest_bus.lua`（127 行）：3 条固定路线，`buildSteps(stops)` 生成「报到 → N 站 validator → 交回」 |
+| 模板 | `T-CityLite.base/resources/[custom]/custom-quest/config/quests/quest_bus.lua`（127 行）：3 条固定路线，`buildSteps(stops)` 生成「报到 → N 站 validator → 交回」 |
 | 站点 | 10 个**手写大致坐标**（注释自己写着"真机待复核"），不贴路网 |
 | 发车 | **没有** —— 玩家得自己找一辆 bus 开过来 |
 | 到站判定 | `validate_route_stop`（已有的到点校验），没有停靠时长、没有时间窗 |
@@ -64,8 +64,8 @@ bus_v1_full       12 站 12458 m  14.4 min  $810  → 3385 $/h
 |---|---|
 | 车辆生成（固定车位 + 空位检测 + 网络同步） | `exports['custom-vehicles']:SpawnAtSpots`（S4 抽出的模块） |
 | 押金 / 交班时限 / 四结局处置 / 回收 | taxi 的四结局口径（`shift_complete` / `shift_abandoned` / `shift_timeout_forfeit` / 掉线全退），建议抽公共段落时**不要**复制第二份 |
-| 站点贴路网 | `server/quest_address_resolver.lua` + `config/quests/address_pools.lua`（92 个贴路网地址） |
-| 账单渲染 | `server/quest_settle.lua`（6 行账单） |
+| 站点贴路网 | `T-CityLite.base/resources/[custom]/custom-quest/server/quest_address_resolver.lua` + `T-CityLite.base/resources/[custom]/custom-quest/config/quests/address_pools.lua`（92 个贴路网地址） |
+| 账单渲染 | `T-CityLite.base/resources/[custom]/custom-quest/server/quest_settle.lua`（6 行账单） |
 
 ## 5. 切片
 
