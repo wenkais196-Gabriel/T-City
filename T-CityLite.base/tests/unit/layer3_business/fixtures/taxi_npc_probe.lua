@@ -22,7 +22,7 @@ local results = {}
 local state = {
     players = {}, peds = {}, coords = {}, speeds = {}, vehicles = {}, exists = {},
     timers = {}, clientEvents = {}, city = {}, settled = {}, activeQuests = {},
-    customEvents = {},
+    customEvents = {}, seats = {}, plates = {},
 }
 
 local vec3 = lib.vector3
@@ -73,6 +73,13 @@ local captured = lib.stub({
     GetEntityCoords = function(entity) return state.coords[entity] or vec3(0, 0, 0) end,
     GetEntitySpeed = function(entity) return state.speeds[entity] or 0 end,
     DoesEntityExist = function(entity) return state.exists[entity] ~= false end,
+    -- #531：服务端计费门闩读乘客座；state.seats[vehicle][seat] = ped handle。
+    GetVehicleMaxNumberOfPassengers = function(vehicle) return state.maxSeats or 3 end,
+    GetPedInVehicleSeat = function(vehicle, seat)
+        local seats = state.seats[vehicle]
+        return seats and seats[seat] or 0
+    end,
+    GetVehicleNumberPlateText = function(vehicle) return state.plates[vehicle] or 'TX00000' end,
     TriggerClientEvent = function(name, src, payload)
         state.clientEvents[#state.clientEvents + 1] = { name = name, source = src, payload = payload }
     end,
@@ -217,9 +224,10 @@ if order then
         okSecond == false and codeSecond == 'order_active',
         ('second=%s code=%s'):format(tostring(okSecond), tostring(codeSecond)))
 
-    -- 7 m / 停稳 → on_trip。
+    -- 7 m / 停稳 + 车里坐着 NPC 乘客 → on_trip（#531 计费门闩）。
     state.coords[500] = vec3(order.pickup.x + 7.0, order.pickup.y, order.pickup.z)
     state.speeds[500] = 0.0
+    state.seats[500] = { [1] = 9001 }
     TaxiTrip.TickNpcOrder(order.id)
     lib.check(results, 'NPC_PICKUP_7M_STOPPED_STARTS_TRIP',
         order.state == 'on_trip', ('state=%s'):format(tostring(order.state)))
@@ -329,61 +337,107 @@ if order then
         ('next=%s'):format(tostring(nextOrder and nextOrder.id)))
 
     if nextOrder then
-        -- 超时：3 分钟未到接客点 → cancelled，不扣钱，rep −5，不出账单。
-        nextOrder.createdAt = os.time() - (TaxiTrip.Config.npc.pickupTimeoutSec + 1)
-        state.coords[500] = vec3(0.0, 0.0, 0.0)
+        -- #531 反例①：车停稳但离上车点 12 m（> 8 m）→ 不开始计费，日志有原因。
+        state.coords[500] = vec3(nextOrder.pickup.x + 12.0, nextOrder.pickup.y, nextOrder.pickup.z)
         state.speeds[500] = 0.0
-        local cashAtTimeout = state.players[2].money.cash
-        local repAtTimeout = state.players[2].rep.taxi or 0
-        local settledAtTimeout = #state.settled
-        local logsBeforeTimeout = #taxiLogs()
+        state.seats[500] = { [1] = 9001 }   -- 就算有乘客，距离不够也不能开始
+        local logsBeforeFar = #taxiLogs()
         TaxiTrip.TickNpcOrder(nextOrder.id)
-        local logsAfterTimeout = taxiLogs()
-        local newTimeoutLogs = {}
-        for index = logsBeforeTimeout + 1, #logsAfterTimeout do
-            newTimeoutLogs[#newTimeoutLogs + 1] = logsAfterTimeout[index]
-        end
-        lib.check(results, 'NPC_LOG_TIMEOUT_ONE_LINE', #newTimeoutLogs == 1,
-            ('new=%d: %s'):format(#newTimeoutLogs, table.concat(newTimeoutLogs, ' | ')))
-        lib.check(results, 'NPC_LOG_TIMEOUT_REASON',
-            #newTimeoutLogs == 1
-                and newTimeoutLogs[1]:find('取消', 1, true) ~= nil
-                and newTimeoutLogs[1]:find('原因=timeout', 1, true) ~= nil,
-            newTimeoutLogs[1] or 'missing')
-        lib.check(results, 'NPC_TIMEOUT_CANCELLED',
-            nextOrder.state == 'cancelled', ('state=%s'):format(tostring(nextOrder.state)))
-        lib.check(results, 'NPC_TIMEOUT_NO_MONEY',
-            state.players[2].money.cash == cashAtTimeout,
-            ('cash=%.2f before=%.2f'):format(state.players[2].money.cash, cashAtTimeout))
-        lib.check(results, 'NPC_TIMEOUT_REP_MINUS_5',
-            (state.players[2].rep.taxi or 0) == repAtTimeout - 5,
-            ('rep=%s before=%s'):format(tostring(state.players[2].rep.taxi), tostring(repAtTimeout)))
-        lib.check(results, 'NPC_TIMEOUT_NO_RECEIPT',
-            #state.settled == settledAtTimeout, ('settled=%d'):format(#state.settled))
-        lib.check(results, 'NPC_TIMEOUT_RELEASES_DRIVER',
-            TaxiTrip.GetNpcOrderForDriver('cid-test50064') == nil, '超时后必须释放司机')
+        local farLogs = {}
+        local afterFar = taxiLogs()
+        for index = logsBeforeFar + 1, #afterFar do farLogs[#farLogs + 1] = afterFar[index] end
+        lib.check(results, 'NPC_PICKUP_TOO_FAR_NOT_BILLED',
+            nextOrder.state == 'assigned', ('state=%s'):format(tostring(nextOrder.state)))
+        lib.check(results, 'NPC_PICKUP_TOO_FAR_LOG',
+            #farLogs == 1 and farLogs[1]:find('原因=too_far', 1, true) ~= nil,
+            ('lines=%d: %s'):format(#farLogs, table.concat(farLogs, ' | ')))
 
-        local okAfterTimeout, thirdOrder = TaxiTrip.GenerateNpcOrder('cid-test50064')
-        lib.check(results, 'NPC_NEXT_ORDER_AFTER_TIMEOUT',
-            okAfterTimeout == true and thirdOrder ~= nil,
-            ('third=%s'):format(tostring(thirdOrder and thirdOrder.id)))
+        -- #531 反例②：停稳在 8 m 内，但车里没有非玩家乘客 → 仍不计费。
+        state.coords[500] = vec3(nextOrder.pickup.x + 7.0, nextOrder.pickup.y, nextOrder.pickup.z)
+        state.speeds[500] = 0.0
+        state.seats[500] = nil
+        local logsBeforeGate = #taxiLogs()
+        TaxiTrip.TickNpcOrder(nextOrder.id)
+        local gateLogs = {}
+        local afterGate = taxiLogs()
+        for index = logsBeforeGate + 1, #afterGate do gateLogs[#gateLogs + 1] = afterGate[index] end
+        lib.check(results, 'NPC_PICKUP_NO_PASSENGER_NOT_BILLED',
+            nextOrder.state == 'assigned', ('state=%s'):format(tostring(nextOrder.state)))
+        lib.check(results, 'NPC_PICKUP_NO_PASSENGER_LOG',
+            #gateLogs == 1 and gateLogs[1]:find('原因=no_npc_passenger', 1, true) ~= nil,
+            ('lines=%d: %s'):format(#gateLogs, table.concat(gateLogs, ' | ')))
 
-        if thirdOrder then
-            -- 放弃任务（服务端只看到 active quest 消失）：在途 NPC 单必须取消、不付钱。
-            -- 否则「放弃任务 → 空车开到目的地」可以拿系统付的钱。
-            state.coords[500] = vec3(thirdOrder.pickup.x, thirdOrder.pickup.y, thirdOrder.pickup.z)
+        -- 反向：车里坐上 NPC 乘客 → 同一次校验开始计费。
+        state.seats[500] = { [1] = 9001 }
+        TaxiTrip.TickNpcOrder(nextOrder.id)
+        lib.check(results, 'NPC_PICKUP_WITH_PASSENGER_STARTS',
+            nextOrder.state == 'on_trip', ('state=%s'):format(tostring(nextOrder.state)))
+
+        -- 收掉这单（司机取消，不收费），再派一单做超时/放弃测试。
+        TaxiTrip.Cancel(2, nextOrder.id)
+        local okTimeoutOrder, timeoutOrder = TaxiTrip.GenerateNpcOrder('cid-test50064')
+        lib.check(results, 'NPC_GATE_ORDER_CANCELLED_NO_PAY',
+            nextOrder.state == 'cancelled' and okTimeoutOrder == true and timeoutOrder ~= nil,
+            ('state=%s next=%s'):format(tostring(nextOrder.state),
+                tostring(okTimeoutOrder and timeoutOrder and timeoutOrder.id)))
+
+        if timeoutOrder then
+            -- 超时：3 分钟未到接客点 → cancelled，不扣钱，rep −5，不出账单。
+            timeoutOrder.createdAt = os.time() - (TaxiTrip.Config.npc.pickupTimeoutSec + 1)
+            state.coords[500] = vec3(0.0, 0.0, 0.0)
             state.speeds[500] = 0.0
-            TaxiTrip.TickNpcOrder(thirdOrder.id)
-            state.activeQuests['cid-test50064'] = {}
-            local cashAtAbandon = state.players[2].money.cash
-            state.coords[500] = vec3(thirdOrder.destination.x, thirdOrder.destination.y,
-                thirdOrder.destination.z)
-            state.speeds[500] = 0.0
-            TaxiTrip.TickNpcOrder(thirdOrder.id)
-            lib.check(results, 'NPC_ABANDON_CANCELS_NO_PAY',
-                thirdOrder.state == 'cancelled' and state.players[2].money.cash == cashAtAbandon,
-                ('state=%s cash=%.2f before=%.2f'):format(tostring(thirdOrder.state),
-                    state.players[2].money.cash, cashAtAbandon))
+            local cashAtTimeout = state.players[2].money.cash
+            local repAtTimeout = state.players[2].rep.taxi or 0
+            local settledAtTimeout = #state.settled
+            local logsBeforeTimeout = #taxiLogs()
+            TaxiTrip.TickNpcOrder(timeoutOrder.id)
+            local logsAfterTimeout = taxiLogs()
+            local newTimeoutLogs = {}
+            for index = logsBeforeTimeout + 1, #logsAfterTimeout do
+                newTimeoutLogs[#newTimeoutLogs + 1] = logsAfterTimeout[index]
+            end
+            lib.check(results, 'NPC_LOG_TIMEOUT_ONE_LINE', #newTimeoutLogs == 1,
+                ('new=%d: %s'):format(#newTimeoutLogs, table.concat(newTimeoutLogs, ' | ')))
+            lib.check(results, 'NPC_LOG_TIMEOUT_REASON',
+                #newTimeoutLogs == 1
+                    and newTimeoutLogs[1]:find('取消', 1, true) ~= nil
+                    and newTimeoutLogs[1]:find('原因=timeout', 1, true) ~= nil,
+                newTimeoutLogs[1] or 'missing')
+            lib.check(results, 'NPC_TIMEOUT_CANCELLED',
+                timeoutOrder.state == 'cancelled', ('state=%s'):format(tostring(timeoutOrder.state)))
+            lib.check(results, 'NPC_TIMEOUT_NO_MONEY',
+                state.players[2].money.cash == cashAtTimeout,
+                ('cash=%.2f before=%.2f'):format(state.players[2].money.cash, cashAtTimeout))
+            lib.check(results, 'NPC_TIMEOUT_REP_MINUS_5',
+                (state.players[2].rep.taxi or 0) == repAtTimeout - 5,
+                ('rep=%s before=%s'):format(tostring(state.players[2].rep.taxi), tostring(repAtTimeout)))
+            lib.check(results, 'NPC_TIMEOUT_NO_RECEIPT',
+                #state.settled == settledAtTimeout, ('settled=%d'):format(#state.settled))
+            lib.check(results, 'NPC_TIMEOUT_RELEASES_DRIVER',
+                TaxiTrip.GetNpcOrderForDriver('cid-test50064') == nil, '超时后必须释放司机')
+
+            local okAfterTimeout, thirdOrder = TaxiTrip.GenerateNpcOrder('cid-test50064')
+            lib.check(results, 'NPC_NEXT_ORDER_AFTER_TIMEOUT',
+                okAfterTimeout == true and thirdOrder ~= nil,
+                ('third=%s'):format(tostring(thirdOrder and thirdOrder.id)))
+
+            if thirdOrder then
+                -- 放弃任务（服务端只看到 active quest 消失）：在途 NPC 单必须取消、不付钱。
+                -- 否则「放弃任务 → 空车开到目的地」可以拿系统付的钱。
+                state.coords[500] = vec3(thirdOrder.pickup.x, thirdOrder.pickup.y, thirdOrder.pickup.z)
+                state.speeds[500] = 0.0
+                TaxiTrip.TickNpcOrder(thirdOrder.id)
+                state.activeQuests['cid-test50064'] = {}
+                local cashAtAbandon = state.players[2].money.cash
+                state.coords[500] = vec3(thirdOrder.destination.x, thirdOrder.destination.y,
+                    thirdOrder.destination.z)
+                state.speeds[500] = 0.0
+                TaxiTrip.TickNpcOrder(thirdOrder.id)
+                lib.check(results, 'NPC_ABANDON_CANCELS_NO_PAY',
+                    thirdOrder.state == 'cancelled' and state.players[2].money.cash == cashAtAbandon,
+                    ('state=%s cash=%.2f before=%.2f'):format(tostring(thirdOrder.state),
+                        state.players[2].money.cash, cashAtAbandon))
+            end
         end
     end
 end

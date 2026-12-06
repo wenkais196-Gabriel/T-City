@@ -25,6 +25,16 @@ local MODULE_DIR = arg[2] or (RES .. '/../custom-vehicles')
 local CONFIG_RES = arg[3] or RES
 local taxiSource = lib.load_source(RES .. '/server/taxi_trip.lua')
 local moduleSource = lib.load_source(MODULE_DIR .. '/server/spawn_at_spots.lua')
+-- #531/#532：客户端纯函数块（状态机 + HUD 数字格式），不执行客户端文件、不碰 native。
+local clientSource = lib.load_source(RES .. '/client/quest_taxi_client.lua')
+local npcFsm = lib.load_block(clientSource, 'quest-taxi-npc-fsm', {
+    'NewNpcFsm', 'NpcFsmStep', 'NewNpcAlight', 'NpcAlightStep',
+    'NPC_FSM_WALK_TIMEOUT_MS', 'NPC_FSM_BOARD_TIMEOUT_MS',
+    'NPC_ALIGHT_TIMEOUT_MS', 'NPC_ALIGHT_WANDER_MS',
+})
+local taxiReadout = lib.load_block(clientSource, 'quest-taxi-readout', {
+    'FormatFare', 'FormatTripTime', 'FormatDistance',
+})
 
 --- 真配置：生成请求里的车位表必须与 config/quests/taxi_shift.lua 一致，不在探针里抄一份。
 --- 反向注入 taxi_trip.lua 时 RES 是临时目录，所以配置文件目录单独传（默认与 RES 相同）。
@@ -486,5 +496,89 @@ check('SHIFT_SPAWN_PLATE_FALLBACK',
         and state.exists[pEntity] == true,
     ('requested=%s handled=%s registered=%d'):format(tostring(pRequested),
         tostring(pHandled), #state.registerCalls - pRegisteredBefore))
+
+-- ── 9. NPC 上下车状态机（#531）：真跑客户端纯函数块 ──────────────────
+local t0 = 100000
+do
+    local machine = npcFsm.NewNpcFsm(t0)
+    local walk = npcFsm.NpcFsmStep(machine, t0, { driverArrived = true })
+    local board = npcFsm.NpcFsmStep(machine, t0 + 100, { atDoor = true })
+    local seated = npcFsm.NpcFsmStep(machine, t0 + 200, { seated = true })
+    check('NPC_FSM_SPAWN_WALK_BOARD_SEATED',
+        walk == 'walk_to_car' and board == 'board' and seated == 'seated'
+            and machine.state == 'seated' and machine.retryUsed == false,
+        ('actions=%s,%s,%s state=%s'):format(walk, board, seated, tostring(machine.state)))
+
+    local retryFsm = npcFsm.NewNpcFsm(t0)
+    npcFsm.NpcFsmStep(retryFsm, t0, { driverArrived = true })
+    local retry = npcFsm.NpcFsmStep(retryFsm, t0 + npcFsm.NPC_FSM_WALK_TIMEOUT_MS + 1, {})
+    check('NPC_FSM_WALK_TIMEOUT_RETRY_ONCE',
+        retry == 'retry' and retryFsm.state == 'walking_to_car'
+            and retryFsm.retryUsed == true,
+        ('action=%s state=%s'):format(retry, tostring(retryFsm.state)))
+    local cancel = npcFsm.NpcFsmStep(
+        retryFsm, t0 + npcFsm.NPC_FSM_WALK_TIMEOUT_MS * 2 + 2, {})
+    check('NPC_FSM_RETRY_THEN_CANCEL',
+        cancel == 'cancel' and retryFsm.state == 'cancelled',
+        ('action=%s state=%s'):format(cancel, tostring(retryFsm.state)))
+
+    local boardFsm = npcFsm.NewNpcFsm(t0)
+    npcFsm.NpcFsmStep(boardFsm, t0, { driverArrived = true })
+    npcFsm.NpcFsmStep(boardFsm, t0 + 100, { atDoor = true })
+    local boardRetry = npcFsm.NpcFsmStep(
+        boardFsm, t0 + 100 + npcFsm.NPC_FSM_BOARD_TIMEOUT_MS + 1, {})
+    check('NPC_FSM_BOARD_TIMEOUT_RETRY_ONCE',
+        boardRetry == 'retry' and boardFsm.state == 'walking_to_car',
+        ('action=%s state=%s'):format(boardRetry, tostring(boardFsm.state)))
+
+    local goneFsm = npcFsm.NewNpcFsm(t0)
+    npcFsm.NpcFsmStep(goneFsm, t0, { driverArrived = true })
+    local gone = npcFsm.NpcFsmStep(goneFsm, t0 + 100, { vehicleGone = true })
+    check('NPC_FSM_VEHICLE_GONE_BACK_TO_WAIT',
+        gone == 'wait' and goneFsm.state == 'ped_spawned',
+        ('action=%s state=%s'):format(gone, tostring(goneFsm.state)))
+
+    local alight = npcFsm.NewNpcAlight(t0)
+    local leave = npcFsm.NpcAlightStep(alight, t0, { inVehicle = true })
+    local walkedOut = npcFsm.NpcAlightStep(alight, t0 + 100, { inVehicle = false })
+    local wander = npcFsm.NpcAlightStep(alight, t0 + 200, { atExit = true })
+    local deleted = npcFsm.NpcAlightStep(alight, t0 + 200 + 1001, { atExit = true })
+    check('NPC_ALIGHT_OK_WITHIN_2S',
+        leave == 'wait_leave' and walkedOut == 'walk_away' and wander == 'wander'
+            and deleted == 'delete' and alight.state == 'done',
+        ('actions=%s,%s,%s,%s'):format(leave, walkedOut, wander, deleted))
+
+    local timeoutAlight = npcFsm.NewNpcAlight(t0)
+    local stillIn = npcFsm.NpcAlightStep(timeoutAlight, t0, { inVehicle = true })
+    local timedOut = npcFsm.NpcAlightStep(
+        timeoutAlight, t0 + npcFsm.NPC_ALIGHT_TIMEOUT_MS + 1, { inVehicle = true })
+    check('NPC_ALIGHT_TIMEOUT_DELETES',
+        stillIn == 'wait_leave' and timedOut == 'timeout_delete'
+            and timeoutAlight.state == 'done',
+        ('actions=%s,%s'):format(stillIn, timedOut))
+end
+
+-- ── 10. HUD 数字格式（#532）：与热狗同套路，Lua 侧只此一份 ───────────
+check('TAXI_FORMAT_FARE',
+    taxiReadout.FormatFare(128.5) == '$128.50'
+        and taxiReadout.FormatFare(0) == '$0.00'
+        and taxiReadout.FormatFare(nil) == '$0.00',
+    ('fare=%s zero=%s nil=%s'):format(
+        taxiReadout.FormatFare(128.5), taxiReadout.FormatFare(0), taxiReadout.FormatFare(nil)))
+check('TAXI_FORMAT_TRIP_TIME',
+    taxiReadout.FormatTripTime(0) == '00:00'
+        and taxiReadout.FormatTripTime(65) == '01:05'
+        and taxiReadout.FormatTripTime(3661) == '1:01:01'
+        and taxiReadout.FormatTripTime(nil) == '--:--',
+    ('0=%s 65=%s 3661=%s nil=%s'):format(
+        taxiReadout.FormatTripTime(0), taxiReadout.FormatTripTime(65),
+        taxiReadout.FormatTripTime(3661), taxiReadout.FormatTripTime(nil)))
+check('TAXI_FORMAT_DISTANCE',
+    taxiReadout.FormatDistance(999.6) == '1000 m'
+        and taxiReadout.FormatDistance(1500) == '1.5 km'
+        and taxiReadout.FormatDistance(nil) == '0 m',
+    ('999.6=%s 1500=%s nil=%s'):format(
+        taxiReadout.FormatDistance(999.6), taxiReadout.FormatDistance(1500),
+        taxiReadout.FormatDistance(nil)))
 
 lib.emit(results)

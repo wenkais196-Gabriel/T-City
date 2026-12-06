@@ -96,13 +96,33 @@ def failed_names(data: dict) -> set[str]:
 
 
 def write_mutant(tmp_path: Path, old: str, new: str) -> Path:
-    """把 taxi_trip.lua 的某个形状替换掉，放进临时资源目录重跑探针。"""
+    """把 taxi_trip.lua 的某个形状替换掉，放进临时资源目录重跑探针。
+
+    探针同时读 client/quest_taxi_client.lua 的纯函数块（#531/#532），
+    所以临时资源目录必须原样带上客户端文件。
+    """
     source = SOURCE.read_text(encoding="utf-8")
     assert old in source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
     resource = tmp_path / "mutant-resource"
     (resource / "server").mkdir(parents=True)
     (resource / "server" / "taxi_trip.lua").write_text(
         source.replace(old, new, 1), encoding="utf-8"
+    )
+    (resource / "client").mkdir(parents=True)
+    shutil.copyfile(CLIENT, resource / "client" / "quest_taxi_client.lua")
+    return resource
+
+
+def write_client_mutant(tmp_path: Path, old: str, new: str) -> Path:
+    """把 quest_taxi_client.lua 的某个形状替换掉，服务端文件保持原样。"""
+    client_source = CLIENT.read_text(encoding="utf-8")
+    assert old in client_source, f"反向注入的目标不存在（代码形状变了）：{old!r}"
+    resource = tmp_path / "mutant-resource"
+    (resource / "server").mkdir(parents=True)
+    shutil.copyfile(SOURCE, resource / "server" / "taxi_trip.lua")
+    (resource / "client").mkdir(parents=True)
+    (resource / "client" / "quest_taxi_client.lua").write_text(
+        client_source.replace(old, new, 1), encoding="utf-8"
     )
     return resource
 
@@ -161,7 +181,44 @@ def test_taxi_shift_probe_invariants_hold():
         "SHIFT_SPAWN_FAILURE_NOTIFY",
         "SHIFT_CLIENT_TIMEOUT_LOG",
         "SHIFT_CLIENT_TIMEOUT_NOTIFY",
+        # #531：NPC 四段状态机 + 下车（真跑客户端纯函数块）
+        "NPC_FSM_SPAWN_WALK_BOARD_SEATED",
+        "NPC_FSM_WALK_TIMEOUT_RETRY_ONCE",
+        "NPC_FSM_RETRY_THEN_CANCEL",
+        "NPC_FSM_BOARD_TIMEOUT_RETRY_ONCE",
+        "NPC_FSM_VEHICLE_GONE_BACK_TO_WAIT",
+        "NPC_ALIGHT_OK_WITHIN_2S",
+        "NPC_ALIGHT_TIMEOUT_DELETES",
+        # #532：HUD 数字格式（与热狗 FormatRentRemaining 同一套 Lua 格式化）
+        "TAXI_FORMAT_FARE",
+        "TAXI_FORMAT_TRIP_TIME",
+        "TAXI_FORMAT_DISTANCE",
     } <= names
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_removing_timeout_retry_makes_probe_red(tmp_path: Path):
+    """反向控制（#531）：关掉「超时退回上一段重试一次」后，重试用例必须红。"""
+    resource = write_client_mutant(
+        tmp_path,
+        "    if fsm.retryUsed == true then\n"
+        "        fsm.state = 'cancelled'\n"
+        "        fsm.walkDeadline = nil\n"
+        "        fsm.boardDeadline = nil\n"
+        "        return 'cancel'\n"
+        "    end",
+        "    if true then\n"
+        "        fsm.state = 'cancelled'\n"
+        "        fsm.walkDeadline = nil\n"
+        "        fsm.boardDeadline = nil\n"
+        "        return 'cancel'\n"
+        "    end",
+    )
+    proc = run_probe(resource)
+    assert proc.returncode != 0, "关掉超时重试后探针仍然通过 —— 重试一次没有被验证"
+    failed = failed_names(parse_probe(proc))
+    assert "NPC_FSM_WALK_TIMEOUT_RETRY_ONCE" in failed, failed
+    assert "NPC_FSM_BOARD_TIMEOUT_RETRY_ONCE" in failed, failed
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")

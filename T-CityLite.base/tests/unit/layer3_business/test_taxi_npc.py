@@ -100,6 +100,12 @@ def test_taxi_npc_probe_invariants_hold():
         "NPC_PICKUP_7M_STOPPED_ACCEPTED",
         "NPC_PICKUP_9M_STOPPED_REJECTED",
         "NPC_PICKUP_7M_MOVING_3MPS_REJECTED",
+        "NPC_PICKUP_TOO_FAR_NOT_BILLED",
+        "NPC_PICKUP_TOO_FAR_LOG",
+        "NPC_PICKUP_NO_PASSENGER_NOT_BILLED",
+        "NPC_PICKUP_NO_PASSENGER_LOG",
+        "NPC_PICKUP_WITH_PASSENGER_STARTS",
+        "NPC_GATE_ORDER_CANCELLED_NO_PAY",
         "NPC_FARE_SIX_ROWS",
         "NPC_SINGLE_ACTIVE_ORDER",
         "NPC_TIMEOUT_CANCELLED",
@@ -156,6 +162,21 @@ def test_reverse_removing_tip_row_breaks_the_bill(tmp_path: Path):
     failed = {row["name"] for row in data["results"] if not row["ok"]}
     assert "NPC_FARE_SIX_ROWS" in failed, failed
     assert "NPC_FARE_ROWS_SUM_TO_NET" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_allowing_billing_without_npc_passenger_makes_probe_red(tmp_path: Path):
+    """反向控制（#531）：拆掉「车内有非玩家乘客才计费」后，反例必须红。"""
+    resource = write_mutant(
+        tmp_path,
+        "local hasPassenger = passengers > 0 or TaxiTrip.Config.npc.requireNpcPassenger ~= true",
+        "local hasPassenger = true",
+    )
+    proc = run_probe(resource)
+    assert proc.returncode != 0, "拆掉乘客门闩后探针仍然通过 —— 「NPC 没上车也照算」没有被验证"
+    failed = {row["name"] for row in parse_probe(proc)["results"] if not row["ok"]}
+    assert "NPC_PICKUP_NO_PASSENGER_NOT_BILLED" in failed, failed
+    assert "NPC_PICKUP_NO_PASSENGER_LOG" in failed, failed
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
