@@ -115,6 +115,9 @@ def test_taxi_npc_probe_invariants_hold():
         "NPC_LOG_FIELDS",
         "NPC_LOG_TIMEOUT_ONE_LINE",
         "NPC_LOG_TIMEOUT_REASON",
+        # #534 第 4 条：等待来源要在日志里可区分（接客前 boarding / 接客后 traffic）
+        "NPC_WAIT_SOURCE_TRAFFIC_LOG",
+        "NPC_WAIT_SOURCE_BOARDING_LOG",
     } <= names
 
 
@@ -151,11 +154,14 @@ def test_reverse_pickup_radius_80m_makes_the_probe_red(tmp_path: Path):
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
 def test_reverse_removing_tip_row_breaks_the_bill(tmp_path: Path):
     """反向控制：删掉小费行后 6 行账单对不上，探针必须红。"""
-    tip_line = (
-        "        rows[#rows + 1] = "
-        "{ id = 'tip', label = '小费', amount = fare.tip, kind = 'in' }\n"
+    tip_row = (
+        "        rows[#rows + 1] = {\n"
+        "            id = 'tip',\n"
+        "            label = fare.tipBonus and '小费（准时奖励 ×1.25）' or '小费',\n"
+        "            amount = fare.tip, kind = 'in',\n"
+        "        }\n"
     )
-    resource = write_mutant(tmp_path, tip_line, "")
+    resource = write_mutant(tmp_path, tip_row, "        -- tip row removed by reverse control\n")
     proc = run_probe(resource)
     assert proc.returncode != 0, "删掉小费行后探针仍然通过 —— 账单自洽没有被验证"
     data = parse_probe(proc)
@@ -185,7 +191,7 @@ def test_reverse_removing_settlement_log_makes_the_probe_red(tmp_path: Path):
     settlement_log = (
         "    logSettlement(kind, logCid, orderId, fare.base, fare.distance, fare.wait,\n"
         "        isNpc and fare.tip or 0, fare.commission, receipt.net,\n"
-        "        paid and fare.commission or 0)\n"
+        "        paid and fare.commission or 0, table.concat(logExtras, ' '))\n"
     )
     resource = write_mutant(
         tmp_path, settlement_log, "    -- settlement log removed by reverse control\n"

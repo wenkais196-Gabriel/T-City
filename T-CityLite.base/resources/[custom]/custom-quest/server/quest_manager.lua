@@ -467,7 +467,8 @@ local REASON_ZH = {
     validation_exhausted = '校验多次失败',
     vehicle_destroyed = '载具被毁',
     rental_timeout = '租借超时，押金已没收',
-    shift_timeout = '班次已到点，回出租车行重新接班',
+    shift_timeout = '班次超时未收班，押金已没收',
+    deposit_missing = '押金不足，班次未发车',
     unknown = '未知原因',
 }
 local function reasonZh(reason)

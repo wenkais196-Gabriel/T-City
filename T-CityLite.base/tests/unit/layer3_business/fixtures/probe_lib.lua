@@ -172,12 +172,15 @@ function M.vector3(x, y, z)
 end
 
 --- 测试用玩家：PlayerData + money（bank/cash）+ Functions.*。
+--- 真 qb-core 的余额在 PlayerData.money（EconomyService 也读这里）；这里两份指向同一张表，
+--- 让「生产代码按 PlayerData.money 读」与「探针按 player.money 断言」都能成立。
 function M.make_player(source, citizenid, job, bank, cash)
     local player = {
         PlayerData = { source = source, citizenid = citizenid, job = job },
         money = { bank = bank or 0, cash = cash or 0 },
         ledger = {}, rep = {},
     }
+    player.PlayerData.money = player.money
     player.Functions = {
         RemoveMoney = function(account, amount)
             if (player.money[account] or 0) < amount then return false end
