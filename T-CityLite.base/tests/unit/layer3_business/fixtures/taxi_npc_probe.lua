@@ -326,6 +326,12 @@ if order then
             and settleLog:find('净=$', 1, true) ~= nil
             and settleLog:find('市政=$', 1, true) ~= nil,
         table.concat(completeLogs, ' | '))
+    -- #534 第 4 条：接客后（traffic）的等待才计费；结算行同时要能看出绕路系数。
+    lib.check(results, 'NPC_WAIT_SOURCE_TRAFFIC_LOG',
+        pickupLog ~= nil and pickupLog:find('等待来源=traffic', 1, true) ~= nil
+            and settleLog ~= nil and settleLog:find('等待来源=traffic', 1, true) ~= nil
+            and settleLog:find('绕路系数=', 1, true) ~= nil,
+        ('pickup=%s settle=%s'):format(tostring(pickupLog), tostring(settleLog)))
     lib.check(results, 'NPC_LOG_NO_FULL_CID',
         not table.concat(completeLogs, ' '):find('cid-test50064', 1, true),
         '日志里出现了完整测试 cid')
@@ -402,6 +408,11 @@ if order then
                 #newTimeoutLogs == 1
                     and newTimeoutLogs[1]:find('取消', 1, true) ~= nil
                     and newTimeoutLogs[1]:find('原因=timeout', 1, true) ~= nil,
+                newTimeoutLogs[1] or 'missing')
+            -- #534 第 4 条：接客前的等待（boarding）不计费，日志要能区分。
+            lib.check(results, 'NPC_WAIT_SOURCE_BOARDING_LOG',
+                #newTimeoutLogs == 1
+                    and newTimeoutLogs[1]:find('等待来源=boarding', 1, true) ~= nil,
                 newTimeoutLogs[1] or 'missing')
             lib.check(results, 'NPC_TIMEOUT_CANCELLED',
                 timeoutOrder.state == 'cancelled', ('state=%s'):format(tostring(timeoutOrder.state)))
