@@ -20,6 +20,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **出租车班次 MVP（epic #473 / S4）**：NPC 乘客四段状态机（走位/上车/座位校验/下车各带超时重试）、
+  「车内有非玩家乘客才计费」门闩、押金 $200 与 20 分钟交班时限、四种结局的押金处置
+  （收班全退 / 放弃退半 / 超时没收 / 掉线全退）、双侧回收 + 重启孤儿清扫、
+  里程计费口径（期望时长封顶、绕路 >1.6 超出不计费、提前送达小费 ×1.25 上限 $150）。
+  订单面板移到左上角与热狗 HUD 同位置（`left:26px; top:26px; width:340px`）。真机证据见
+  `docs/plan/jobs-content/17-taxi-live-evidence.md`。
+- **可复用载具生成模块** `custom-vehicles`：`exports['custom-vehicles']:SpawnAtSpots(model, spots, opts, cb)`
+  —— 服务端逐点选空位（被占试下一个、全占返回 `all_spots_busy`）、客户端按
+  `QBCore.Functions.SpawnVehicle` 序列生成（关键是 `SetNetworkIdCanMigrate`）、
+  服务端按 netId ∪ 车牌 ∪ `DoesEntityExist` 三者并集复验、成功发临时钥匙并登记回收。
+  失败结构化（`all_spots_busy` / `create_failed` / `net_sync_timeout`）。出租车班次已改用它，
+  未来警车/急救/剧情/玩家载具同一入口。
 - **身份/公职/资质 L4 设计稿 + 选型报告 + 施工路线**：新增 `docs/server-design/14-identity-authority.md`
   （身份只提供事实、权限由动词决定；`branch/agency/rank/jurisdiction` 四维公职；`skill/permit` 两轴资质；
   五套存储收敛为单一权威）、`docs/research/2026-12-identity-refactor-vs-projection.md`
@@ -95,6 +107,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   少收 6% 的初版档位。
 
 ### Fixed
+- **钥匙发放不推客户端缓存**：`GiveKeys` / `GiveTempKeys` 只写服务端 `KeyManager`，客户端 `keyCache`
+  仍是 false，上车被 `SetVehicleDoorsLocked(veh, 2)` 反锁（症状：日志 `钥匙=ok` 但车门打不开）。
+  两个 export 成功后都推 `custom-vehicles:client:keysUpdated`；载具生成模块改走 export 而非直调 KeyManager。
+- **`economy-dashboard` 金额格式化 `%d` 遇小数抛错**：押金/里程费进账后小时快照
+  `bad argument #2 to 'format' (number has no integer representation)`，四处金额改 `%.0f`，
+  债务基线同步删 4 条（59 → 55）。
 - **出租车班次车随机出现在附近：改为固定车位表 + 空位检测（#526 跟进）**：
   taxi_shift 模板新增 cabSpawns（Downtown Cab Co. 三个带朝向的车位，沿用上游 qb-taxijob）；
   生成请求经既有 `taxi:client:state` 把车位表单播给客户端，客户端按顺序挑第一个空的
