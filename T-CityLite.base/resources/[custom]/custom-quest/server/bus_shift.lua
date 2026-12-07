@@ -6,6 +6,9 @@
 -- 到站判定（服务端权威，不新增 net event）：
 --   每 500 ms 用 SetTimeout 步进采样一次当前驾驶的班次车：
 --     距离 ≤ 10 m、车速 < 2 m/s、连续满足 ≥ 3 s（掉出任一条件清零重计）。
+--   「玩家在不在班次车里」是多信号判定（#564）：座位反查 / GetVehiclePedIsIn 车牌 /
+--   GetPlayersLastVehicle / 网络归属 + 贴车距离，任一成立即算 —— 服务端原生集合与
+--   句柄稳定性都不能当唯一事实源；车速同样有 GetEntityVelocity 与位移两档降级。
 --   满足后由服务端自己调 QuestManager.AdvanceStep 推进该站，并把
 --   arrivedAt / dwellSec / onTime / passengers 写进任务进度（progress_data）。
 --   客户端既有的 validator 节点只保留视觉指引；`validate_bus_stop` 是防抢跑的闸：
@@ -72,6 +75,13 @@ BusShift.Config = {
     arrivalRadiusM = 10.0,
     maxSpeedMps = 2.0,
     dwellSec = 3.0,
+    -- 2026-12-07 真机取证（#564）：到站采样限频日志。默认开，真机确认后
+    -- `setr bus_arrival_log 0` 只保留失败判据行（失败行不受开关影响）。
+    arrivalDiagMs = 2000,
+    -- 「玩家在班次车里」的兜底半径：12 m 的 bus 司机座离车心 ≤ 6 m。
+    playerInVehicleRadiusM = 6.0,
+    -- 位移求速度只接受这个间隔内的相邻两拍（采样链重启/长空档不算）。
+    arrivalSpeedStaleMs = 3000,
     -- 单次采样里程上限：超过就是传送/换车，不计入「实际里程」。
     odometerMaxStepM = 100.0,
     -- 准点目标 = 上一站到达 + 直线站距 × roadFactor / scheduleSpeedMps。
@@ -664,28 +674,271 @@ end
 -- S5b 到站监视器（服务端权威；SetTimeout 步进，不新增 Wait/while）
 -- ==============================================================
 
---- 班次车实体：优先 record.entity，失效时按 netId 反查。
----@param record table
----@return number entity 0 = 解析不到
-local function busShiftShiftVehicle(record)
-    local entity = tonumber(record and record.entity) or 0
-    if entity ~= 0 and DoesEntityExist(entity) == true then return entity end
-    local netId = tonumber(record and record.netId) or 0
-    if netId ~= 0 and type(NetworkGetEntityFromNetworkId) == 'function' then
-        local ok, mapped = pcall(NetworkGetEntityFromNetworkId, netId)
-        if ok and tonumber(mapped) and tonumber(mapped) ~= 0
-            and DoesEntityExist(tonumber(mapped)) == true then
-            return tonumber(mapped)
+--- 车牌归一化：与 custom-vehicles 的生成模块同口径（去前后空格 + 大写）。
+---@param text string|nil
+---@return string|nil
+local function busShiftPlateKey(text)
+    if type(text) ~= 'string' then return nil end
+    local trimmed = text:match('^%s*(.-)%s*$')
+    if not trimmed or trimmed == '' then return nil end
+    return trimmed:upper()
+end
+
+--- DoesEntityExist 在部分构建返回 1/0 而不是 boolean；两种都认。
+--- 2026-12-07（#564）：strict `== true` 会把「车还在」判成解析不到。
+---@param entity number|nil
+---@return boolean
+local function busShiftEntityUsable(entity)
+    entity = tonumber(entity)
+    if not entity or entity == 0 or type(DoesEntityExist) ~= 'function' then return false end
+    local ok, exists = pcall(DoesEntityExist, entity)
+    if not ok then return false end
+    return exists == true or exists == 1
+end
+
+--- 车牌 → 实体（record.entity / record.netId 都失效时的最后兜底）。
+---@param plate string|nil
+---@return number entity 0 = 找不到
+local function busShiftVehicleByPlate(plate)
+    local wanted = busShiftPlateKey(plate)
+    if not wanted or type(GetAllVehicles) ~= 'function' then return 0 end
+    local okList, vehicles = pcall(GetAllVehicles)
+    if not okList or type(vehicles) ~= 'table' then return 0 end
+    for _, vehicle in pairs(vehicles) do
+        local okPlate, text = pcall(GetVehicleNumberPlateText, vehicle)
+        if okPlate and busShiftPlateKey(text) == wanted and busShiftEntityUsable(vehicle) then
+            return tonumber(vehicle) or 0
         end
     end
     return 0
 end
 
+--- 两个句柄是不是同一辆班次车：句柄相等，或车牌（去空格、大写）相同。
+--- 服务端句柄会因重新解析/流式加载变化，车牌才是稳定身份。
+---@param a number
+---@param b number
+---@return boolean
+local function busShiftSameVehicleByPlate(a, b)
+    if a == b then return true end
+    if a <= 0 or b <= 0 then return false end
+    local okA, plateA = pcall(GetVehicleNumberPlateText, a)
+    local okB, plateB = pcall(GetVehicleNumberPlateText, b)
+    if not okA or not okB then return false end
+    local keyA = busShiftPlateKey(plateA)
+    local keyB = busShiftPlateKey(plateB)
+    return keyA ~= nil and keyA == keyB
+end
+
+--- 读实体坐标（pcall；实体未流入时 GetEntityCoords 可能抛错/返回 nil）。
+---@param entity number|nil
+---@return table|nil { x, y, z }
+local function busShiftReadCoords(entity)
+    entity = tonumber(entity)
+    if not entity or entity == 0 or type(GetEntityCoords) ~= 'function' then return nil end
+    local ok, coords = pcall(GetEntityCoords, entity)
+    if not ok or coords == nil then return nil end
+    local x, y = tonumber(coords.x), tonumber(coords.y)
+    if not x or not y then return nil end
+    return { x = x, y = y, z = tonumber(coords.z) or 0.0 }
+end
+
+--- 班次车实体：优先 record.entity，失效时按 netId 反查，再失效时按车牌扫一遍，
+--- 命中后回写 record.entity（下一拍就不用再扫）。
+---@param record table
+---@return number entity 0 = 解析不到
+local function busShiftShiftVehicle(record)
+    if type(record) ~= 'table' then return 0 end
+    local entity = tonumber(record.entity) or 0
+    if entity ~= 0 and busShiftEntityUsable(entity) then return entity end
+    local netId = tonumber(record.netId) or 0
+    if netId ~= 0 and type(NetworkGetEntityFromNetworkId) == 'function' then
+        local ok, mapped = pcall(NetworkGetEntityFromNetworkId, netId)
+        local resolved = ok and tonumber(mapped) or 0
+        if resolved and resolved ~= 0 and busShiftEntityUsable(resolved) then
+            record.entity = resolved
+            return resolved
+        end
+    end
+    -- 全量扫车牌不便宜：连续解析不到时最多每 2 s 试一次。
+    local nowMs = busShiftNowMs()
+    local lastLookup = tonumber(record.plateLookupAtMs)
+    if not lastLookup or nowMs < lastLookup or nowMs - lastLookup >= 2000 then
+        record.plateLookupAtMs = nowMs
+        local byPlate = busShiftVehicleByPlate(record.plate)
+        if byPlate ~= 0 then
+            record.entity = byPlate
+            return byPlate
+        end
+    end
+    return 0
+end
+
+--- 玩家现在是不是坐在班次车里（多信号，任何一条成立即算）：
+---   ① 班次车座位反查（GetPedInVehicleSeat）—— 最直接，不依赖 GetVehiclePedIsIn；
+---   ② GetVehiclePedIsIn 拿到的车按句柄/车牌与班次车比对；
+---   ③ GetPlayersLastVehicle（部分构建只有它能拿到）；
+---   ④ 班次车网络归属是这名玩家且 ped 就在车旁（前三条都不可用时的兜底）。
+--- 2026-12-07 真机（#564）：不能只认 ② —— 它返回 0 时整条到站链每拍都会清空连续计时。
+---@param source number
+---@param ped number
+---@param shiftVehicle number
+---@return boolean same
+---@return number vehicle 观测到的玩家车（0 = 不确定）
+---@return string via
+local function busShiftPlayerInShiftVehicle(source, ped, shiftVehicle)
+    local cfg = BusShift.Config
+    if shiftVehicle > 0 and type(GetPedInVehicleSeat) == 'function' then
+        for seat = -1, 3 do
+            local ok, occupant = pcall(GetPedInVehicleSeat, shiftVehicle, seat)
+            local occupantId = ok and tonumber(occupant) or 0
+            if occupantId and occupantId ~= 0 and occupantId == ped then
+                return true, shiftVehicle, 'seat'
+            end
+        end
+    end
+
+    local observed, observedKnown = 0, false
+    if type(GetVehiclePedIsIn) == 'function' then
+        local ok, vehicle = pcall(GetVehiclePedIsIn, ped, false)
+        local candidate = ok and tonumber(vehicle) or 0
+        if candidate and candidate > 0 and busShiftEntityUsable(candidate) then
+            observed, observedKnown = candidate, true
+            if busShiftSameVehicleByPlate(candidate, shiftVehicle) then
+                return true, candidate, 'ped_in'
+            end
+        end
+    end
+
+    if type(GetPlayersLastVehicle) == 'function' then
+        local ok, vehicle = pcall(GetPlayersLastVehicle, source)
+        local candidate = ok and tonumber(vehicle) or 0
+        if candidate and candidate > 0 and busShiftEntityUsable(candidate) then
+            if not observedKnown then
+                observed, observedKnown = candidate, true
+                -- 只在「GetVehiclePedIsIn 什么都没给」时才采信 last vehicle：
+                -- 否则玩家已经换到别的车，陈旧值会把班次车误判成当前车。
+                if busShiftSameVehicleByPlate(candidate, shiftVehicle) then
+                    return true, candidate, 'last_vehicle'
+                end
+            end
+        end
+    end
+
+    if shiftVehicle > 0 and not observedKnown then
+        local ownerMatch = false
+        if type(NetworkGetEntityOwner) == 'function' then
+            local ok, owner = pcall(NetworkGetEntityOwner, shiftVehicle)
+            ownerMatch = ok and tonumber(owner) == source
+        end
+        local pedCoords = busShiftReadCoords(ped)
+        local vehicleCoords = busShiftReadCoords(shiftVehicle)
+        if pedCoords and vehicleCoords then
+            local near = busShiftDistance(pedCoords, vehicleCoords) <= cfg.playerInVehicleRadiusM
+            if near and ownerMatch then return true, shiftVehicle, 'owner_near' end
+            if near then return true, shiftVehicle, 'near' end
+        end
+    end
+
+    return false, observed, observedKnown and 'other_vehicle' or 'unknown'
+end
+
+--- 车速（m/s）：GetEntitySpeed → GetEntityVelocity 模长 → 同车相邻两拍位移/时间。
+--- 三种来源都取不到才返回 nil（这一拍不判停稳，等下一拍）。
+---@param record table
+---@param vehicle number
+---@param coords table
+---@param nowMs number
+---@return number|nil speed
+---@return string via
+local function busShiftReadSpeed(record, vehicle, coords, nowMs)
+    if type(GetEntitySpeed) == 'function' then
+        local ok, value = pcall(GetEntitySpeed, vehicle)
+        local speed = ok and tonumber(value) or nil
+        if speed and speed == speed and speed >= 0 then return speed, 'native' end
+    end
+    if type(GetEntityVelocity) == 'function' then
+        local ok, velocity = pcall(GetEntityVelocity, vehicle)
+        if ok and velocity then
+            local vx, vy = tonumber(velocity.x), tonumber(velocity.y)
+            local vz = tonumber(velocity.z) or 0.0
+            if vx and vy then
+                return math.sqrt(vx * vx + vy * vy + vz * vz), 'velocity'
+            end
+        end
+    end
+    local lastAt = tonumber(record and record.speedAtMs)
+    if record and record.speedVehicle == vehicle and type(record.speedCoords) == 'table'
+        and lastAt and nowMs > lastAt
+        and (nowMs - lastAt) <= BusShift.Config.arrivalSpeedStaleMs then
+        local moved = busShiftDistance(coords, record.speedCoords)
+        if moved <= BusShift.Config.odometerMaxStepM then
+            return moved / ((nowMs - lastAt) / 1000), 'delta'
+        end
+    end
+    return nil, 'none'
+end
+
+--- 采样诊断开关：默认开（#564 真机取证）；确认修复后 `setr bus_arrival_log 0`
+--- 只保留失败判据行（失败行不受开关影响）。
+---@return boolean
+local function busShiftDiagVerbose()
+    if type(GetConvar) ~= 'function' then return true end
+    local ok, raw = pcall(GetConvar, 'bus_arrival_log', '1')
+    if not ok or raw == nil then return true end
+    raw = tostring(raw)
+    return not (raw == '0' or raw == 'false' or raw == 'off')
+end
+
+--- 限频采样日志：同一班次每 arrivalDiagMs 最多一行。
+--- 失败判据行（车不符 / 坐标不可用 / 速度不可用 / 未进站 / 车速过快 / 监视失效）
+--- 始终打；停靠计时 / 仅里程 只在 `bus_arrival_log` 开时打。
+---@param record table
+---@param watch table|nil
+---@param stage string
+---@param fields table { vehicle, shiftVehicle, distance, speed, nowMs, token, failed }
+local function busShiftArrivalDiag(record, watch, stage, fields)
+    if type(record) ~= 'table' then return end
+    fields = type(fields) == 'table' and fields or {}
+    local nowMs = tonumber(fields.nowMs) or busShiftNowMs()
+    if not fields.failed and not busShiftDiagVerbose() then return end
+    local lastMs = tonumber(record.diagAtMs)
+    if lastMs and nowMs >= lastMs and nowMs - lastMs < BusShift.Config.arrivalDiagMs then
+        return
+    end
+    record.diagAtMs = nowMs
+    record.diagStage = stage
+    local elapsedSec = 0
+    if watch and tonumber(watch.enteredAtMs) then
+        elapsedSec = math.max(0, (nowMs - watch.enteredAtMs) / 1000)
+    end
+    local distance = tonumber(fields.distance)
+    local speed = tonumber(fields.speed)
+    busShiftLog('到站采样', record.citizenid, (
+        '站=%s 车=%s 班次车=%s 距离=%s 速度=%s 连续=%.1fs token=%s 判据=%s'):format(
+        watch and tonumber(watch.index) and tostring(watch.index) or '?',
+        tostring(tonumber(fields.vehicle) or 0),
+        tostring(tonumber(fields.shiftVehicle) or 0),
+        distance and ('%.1f'):format(distance) or '?',
+        speed and ('%.1f'):format(speed) or '?',
+        elapsedSec,
+        tostring(fields.token or record.watchToken or 0),
+        tostring(stage)))
+end
+
 --- 排下一次采样。token 变化（推进成功 / 收车 / 下一站）后旧链自然停。
+--- SetTimeout 回调里的异常不能让采样链静默断掉：记录后按同一 token 续拍。
 local function busShiftScheduleWatch(record, token)
     if type(SetTimeout) ~= 'function' then return end
     SetTimeout(BusShift.Config.arrivalPollMs, function()
-        BusShift.ArrivalTick(record, token)
+        local ok, err = pcall(BusShift.ArrivalTick, record, token)
+        if ok then return end
+        busShiftLog('到站采样异常',
+            type(record) == 'table' and record.citizenid or '?',
+            ('err=%s'):format(tostring(err)))
+        if type(record) == 'table' and Shifts[record.key] == record
+            and tonumber(record.watchToken) == tonumber(token) then
+            busShiftScheduleWatch(record, token)
+        end
     end)
 end
 
@@ -756,14 +1009,23 @@ end
 
 --- 单次采样。所有 native 都包 pcall：服务端取不到坐标/速度时只跳过这一拍，
 --- 绝不因为实体尚未流入而中断整条监视链。
+--- 每个提前 return 都走 busShiftArrivalDiag（限频 2 s），真机一眼能看出卡在哪条判据。
 ---@param record table
 ---@param token number
 function BusShift.ArrivalTick(record, token)
-    if type(record) ~= 'table' or Shifts[record.key] ~= record then return end
-    if tonumber(record.watchToken) ~= tonumber(token) or type(record.watch) ~= 'table' then
+    if type(record) ~= 'table' then return end
+    local nowMs = busShiftNowMs()
+    if Shifts[record.key] ~= record then
+        busShiftArrivalDiag(record, record.watch, '班次已结束',
+            { nowMs = nowMs, token = token, failed = true })
         return
     end
-    local watch = record.watch
+    local watch = type(record.watch) == 'table' and record.watch or nil
+    if tonumber(record.watchToken) ~= tonumber(token) or not watch then
+        busShiftArrivalDiag(record, watch, '监视已失效',
+            { nowMs = nowMs, token = token, failed = true })
+        return
+    end
     local cfg = BusShift.Config
 
     local function reschedule()
@@ -772,85 +1034,120 @@ function BusShift.ArrivalTick(record, token)
         end
     end
 
+    local function diag(stage, fields, failed)
+        fields = type(fields) == 'table' and fields or {}
+        fields.nowMs = nowMs
+        fields.token = token
+        fields.failed = failed == true
+        busShiftArrivalDiag(record, watch, stage, fields)
+    end
+
+    local function rescheduleWith(stage, fields, failed)
+        diag(stage, fields, failed)
+        reschedule()
+    end
+
     local Player = busShiftGetPlayer(nil, record.citizenid)
     local source = Player and Player.PlayerData and tonumber(Player.PlayerData.source)
-    if not source or source <= 0 then reschedule() return end
-    local okPed, ped = pcall(GetPlayerPed, source)
-    if not okPed or not ped or ped == 0 then reschedule() return end
-
-    local okVehicle, vehicle = pcall(GetVehiclePedIsIn, ped, false)
-    vehicle = okVehicle and tonumber(vehicle) or 0
-    local shiftVehicle = busShiftShiftVehicle(record)
-    -- 2026-12-07 真机：站在站台上车成功、但到站永远不认 —— 服务端 `GetVehiclePedIsIn`
-    -- 返回的句柄与 record.entity（或按 netId 反查出来的句柄）不一定是同一个整数，
-    -- 原来的 `vehicle ~= shiftVehicle` 每拍都成立 → 连续计时被清空 → 永不推进。
-    -- 改成「句柄相等 或 同车牌」即视为同一辆班次车。
-    local sameVehicle = vehicle > 0 and shiftVehicle > 0 and vehicle == shiftVehicle
-    if not sameVehicle and vehicle > 0 and shiftVehicle > 0 then
-        local okP1, plate1 = pcall(GetVehicleNumberPlateText, vehicle)
-        local okP2, plate2 = pcall(GetVehicleNumberPlateText, shiftVehicle)
-        if okP1 and okP2 and type(plate1) == 'string' and type(plate2) == 'string' then
-            local n1 = plate1:gsub('%s+$', ''):upper()
-            local n2 = plate2:gsub('%s+$', ''):upper()
-            sameVehicle = n1 ~= '' and n1 == n2
-        end
+    -- qb-core 查询失败时退回发车时记下的 source；换了新 source 的玩家仍以查询结果为准。
+    if not source or source <= 0 then source = tonumber(record.source) end
+    if not source or source <= 0 then
+        rescheduleWith('玩家不可用', {}, true)
+        return
     end
+    local okPed, ped = pcall(GetPlayerPed, source)
+    ped = okPed and tonumber(ped) or 0
+    if not ped or ped == 0 then
+        rescheduleWith('玩家不可用', {}, true)
+        return
+    end
+
+    -- 先解析班次车：所有「玩家在不在车里」的判据都要拿它做比对。
+    local shiftVehicle = busShiftShiftVehicle(record)
+    local sameVehicle, vehicle = busShiftPlayerInShiftVehicle(source, ped, shiftVehicle)
     if not sameVehicle then
         -- 下车 / 换车 / 班次车实体暂时不可见：清空连续计时，下一拍再看。
         watch.enteredAtMs = nil
         record.odoVehicle = nil
         record.odoCoords = nil
-        reschedule()
+        local pedCoords = busShiftReadCoords(ped)
+        local distance = (pedCoords and type(watch.coords) == 'table')
+            and busShiftDistance(pedCoords, watch.coords) or nil
+        rescheduleWith('车不符', {
+            vehicle = vehicle,
+            shiftVehicle = shiftVehicle,
+            distance = distance,
+        }, true)
         return
     end
 
-    local okCoords, coords = pcall(GetEntityCoords, vehicle)
-    if not okCoords or coords == nil or coords.x == nil or coords.y == nil then
-        reschedule()
+    local observed = vehicle > 0 and vehicle or shiftVehicle
+    local here = busShiftReadCoords(observed)
+    if not here then
+        rescheduleWith('坐标不可用', {
+            vehicle = observed,
+            shiftVehicle = shiftVehicle,
+        }, true)
         return
     end
-    local okSpeed, speedValue = pcall(GetEntitySpeed, vehicle)
-    local speed = okSpeed and tonumber(speedValue) or nil
+
+    local speed = busShiftReadSpeed(record, observed, here, nowMs)
+    -- 位移求速度的游标：就算这一拍取不到速度也要更新，下一拍才能算出 delta。
+    record.speedVehicle = observed
+    record.speedCoords = here
+    record.speedAtMs = nowMs
     if not speed then
-        -- 取不到车速就不判「停稳」：宁可晚一站，也不把移动中的车算成到站。
+        -- 三种来源都取不到车速就不判「停稳」：宁可晚一站，也不把移动中的车算成到站。
         watch.enteredAtMs = nil
-        reschedule()
+        rescheduleWith('速度不可用', {
+            vehicle = observed,
+            shiftVehicle = shiftVehicle,
+            distance = busShiftDistance(here, watch.coords),
+        }, true)
         return
     end
-
-    local nowMs = busShiftNowMs()
-    local here = { x = coords.x, y = coords.y, z = coords.z or 0.0 }
 
     -- 实际里程：只累计同一辆班次车的相邻采样；超过上限视为传送，不计。
-    if record.odoVehicle == vehicle and type(record.odoCoords) == 'table' then
+    if record.odoVehicle == observed and type(record.odoCoords) == 'table' then
         local stepM = busShiftDistance(here, record.odoCoords)
         if stepM <= cfg.odometerMaxStepM then
             record.odometerM = (tonumber(record.odometerM) or 0) + stepM
         end
     end
     record.odoCoords = here
-    record.odoVehicle = vehicle
+    record.odoVehicle = observed
 
     -- 最后一站后到交班前（回收总站）仍要累计实际里程，但不再判到站。
     if watch.odometerOnly == true then
-        reschedule()
+        rescheduleWith('仅里程', {
+            vehicle = observed,
+            shiftVehicle = shiftVehicle,
+        }, false)
         return
     end
 
     local distance = busShiftDistance(here, watch.coords)
     local inZone = distance <= cfg.arrivalRadiusM
     local slow = speed < cfg.maxSpeedMps
+    local sample = {
+        vehicle = observed,
+        shiftVehicle = shiftVehicle,
+        distance = distance,
+        speed = speed,
+    }
     if inZone and slow then
         if not watch.enteredAtMs then watch.enteredAtMs = nowMs end
         if nowMs - watch.enteredAtMs >= cfg.dwellSec * 1000 then
             busShiftCompleteArrival(record, watch, nowMs)
             return
         end
-    else
-        -- 掉出条件（离开 10 m 或速度回到 2 m/s 以上）→ 清零重计。
-        watch.enteredAtMs = nil
+        -- 正常情况下会先打出连续计时，再到 [bus] 到站；失败时这行停在这里/反复清零。
+        rescheduleWith('停靠计时', sample, false)
+        return
     end
-    reschedule()
+    -- 掉出条件（离开 10 m 或速度回到 2 m/s 以上）→ 清零重计。
+    watch.enteredAtMs = nil
+    rescheduleWith(inZone and '车速过快' or '未进站', sample, true)
 end
 
 --- 给某一站挂上到站监视。重复调用（事件重复/冷启动）只保留最新 token。
@@ -874,6 +1171,12 @@ function BusShift.ArmArrivalWatch(record, index)
         coords = stop.coords,
         enteredAtMs = nil,
     }
+    -- 新站重新计时/重新限频：上一站的诊断与位移游标不能带过来。
+    record.diagAtMs = nil
+    record.diagStage = nil
+    record.speedVehicle = nil
+    record.speedCoords = nil
+    record.speedAtMs = nil
     busShiftScheduleWatch(record, record.watchToken)
     return true
 end
@@ -886,6 +1189,11 @@ function BusShift.ArmOdometerOnly(record)
     if type(record.arrivals) ~= 'table' then return false end
     record.watchToken = (tonumber(record.watchToken) or 0) + 1
     record.watch = { odometerOnly = true }
+    record.diagAtMs = nil
+    record.diagStage = nil
+    record.speedVehicle = nil
+    record.speedCoords = nil
+    record.speedAtMs = nil
     busShiftScheduleWatch(record, record.watchToken)
     return true
 end
