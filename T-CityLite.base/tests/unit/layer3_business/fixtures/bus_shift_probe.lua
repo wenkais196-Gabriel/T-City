@@ -460,8 +460,9 @@ for _, spec in ipairs(LINE_SPECS) do
     local questId = spec.questId
     local template = templateById[questId]
     local bays = template.busSpawns
-    if type(bays) ~= 'table' or #bays ~= 4 then
-        bayProblems[#bayProblems + 1] = questId .. ': 车位不是 4 个'
+    -- 2026-12-07 真机重新选址后总站剩 3 个实测车位（旧的 8 号站台横排 4 位废弃）。
+    if type(bays) ~= 'table' or #bays ~= 3 then
+        bayProblems[#bayProblems + 1] = questId .. ': 车位不是 3 个'
     else
         for index, bay in ipairs(bays) do
             if type(bay.x) ~= 'number' or type(bay.y) ~= 'number'
@@ -508,7 +509,7 @@ check('BUS_REPORT_REQUESTS_CLIENT_SPAWN',
     request ~= nil and request.source == 3 and type(request.payload.request_id) == 'string'
         and request.payload.request_id ~= '' and request.payload.model == 'bus'
         and request.payload.plate == 'BUS00001' and type(request.payload.spot) == 'table'
-        and type(request.payload.bus_spawns) == 'table' and #request.payload.bus_spawns == 4,
+        and type(request.payload.bus_spawns) == 'table' and #request.payload.bus_spawns == 3,
     ('requests=%d source=%s plate=%s spot=%s'):format(#spawnRequests(),
         tostring(request and request.source), tostring(request and request.payload.plate),
         tostring(request and type(request.payload.spot))))

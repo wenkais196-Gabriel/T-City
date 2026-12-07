@@ -4,7 +4,7 @@
 1. 两条环线（南环 10 站 / 西线 21 站）：站表第 1 项是总站、末站回总站 ≤300 m，
    每站 h 在 0–360 且步骤保留 heading/side/line，对向站与本向站 12–15 m，
    任意两站相距 >3 m；
-2. 两条路线都有 4 个带朝向的总站车位（总站 60 m 内）、``deposit = 150``、
+2. 两条路线都有 3 个带朝向的总站车位（2026-12-07 真机重新选址，总站 60 m 内）、``deposit = 150``、
    ``conditions.max_minutes = 30``；每站走 ``validate_bus_stop``，带
    ``dwell_sec=3 / max_speed_mps=2 / radius=10 / require_vehicle``；
 3. 报到推进 → 复用既有 route stop 通道（``quest:client:nodeValidator`` / phase=spawn_bus）
