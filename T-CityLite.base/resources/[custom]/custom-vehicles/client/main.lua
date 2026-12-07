@@ -181,6 +181,25 @@ RegisterNetEvent(Config.Vehicles.Events.KEYS_UPDATED, function(data)
                     SetVehicleEngineOn(stolenVehicle, true, false, false)
                 end
             end
+            -- 2026-12-07 真机（公交班次）：车是脚本生成的，上一次尝试已经被锁成
+            -- SetVehicleDoorsLocked(veh, 2)，拿到钥匙时如果只更新缓存不解锁，玩家
+            -- 连车门都打不开、更进不去触发解锁。这里把 30 m 内同车牌的车直接解锁。
+            if data.hasKeys then
+                local ped = PlayerPedId()
+                local base = GetEntityCoords(ped)
+                local vehicles = type(GetGamePool) == 'function' and (GetGamePool('CVehicle') or {}) or {}
+                for _, veh in pairs(vehicles) do
+                    local ok, plateText = pcall(GetVehicleNumberPlateText, veh)
+                    if ok and type(plateText) == 'string'
+                        and plateText:gsub('^%s+', ''):gsub('%s+$', ''):upper() == normPlate then
+                        local okCoords, coords = pcall(GetEntityCoords, veh)
+                        if okCoords and coords and #(coords - base) <= 30.0 then
+                            SetVehicleDoorsLocked(veh, 0)
+                            SetVehicleEngineOn(veh, true, true, false)
+                        end
+                    end
+                end
+            end
         else
             keyCache = {}
             for _, k in ipairs(data) do

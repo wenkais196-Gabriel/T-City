@@ -598,6 +598,7 @@ function BusShift.SpawnShiftBus(citizenid, questId)
             plate = plate,
             -- 复用既有 route stop 下行通道（客户端 quest_bus_client.lua 消费）。
             requestEvent = 'quest:client:nodeValidator',
+            ignorePlatePrefix = BusShift.Config.platePrefix or 'BUS',
             phase = 'spawn_bus',
             requestExtra = {
                 role = 'driver',
@@ -649,6 +650,12 @@ function BusShift.HandleClientSpawnResult(source, data)
     if not ok then
         busShiftLog('发车回报异常', citizenid, ('err=%s'):format(tostring(handled)))
         return false, 'spawn_module_unavailable'
+    end
+    -- 2026-12-07 真机：回报被模块拒（no_pending / stale_request / duplicate_report）时
+    -- 以前完全静默，玩家侧只看到 20 s 后 client_timeout，日志里分不清「没收到」和「收到了但没对上」。
+    if handled ~= true then
+        busShiftLog('发车回报被拒', citizenid, ('code=%s request=%s netId=%s'):format(
+            tostring(code), tostring(requestId), tostring(data.net_id)))
     end
     return handled == true, code
 end
@@ -774,7 +781,21 @@ function BusShift.ArrivalTick(record, token)
     local okVehicle, vehicle = pcall(GetVehiclePedIsIn, ped, false)
     vehicle = okVehicle and tonumber(vehicle) or 0
     local shiftVehicle = busShiftShiftVehicle(record)
-    if vehicle <= 0 or shiftVehicle == 0 or vehicle ~= shiftVehicle then
+    -- 2026-12-07 真机：站在站台上车成功、但到站永远不认 —— 服务端 `GetVehiclePedIsIn`
+    -- 返回的句柄与 record.entity（或按 netId 反查出来的句柄）不一定是同一个整数，
+    -- 原来的 `vehicle ~= shiftVehicle` 每拍都成立 → 连续计时被清空 → 永不推进。
+    -- 改成「句柄相等 或 同车牌」即视为同一辆班次车。
+    local sameVehicle = vehicle > 0 and shiftVehicle > 0 and vehicle == shiftVehicle
+    if not sameVehicle and vehicle > 0 and shiftVehicle > 0 then
+        local okP1, plate1 = pcall(GetVehicleNumberPlateText, vehicle)
+        local okP2, plate2 = pcall(GetVehicleNumberPlateText, shiftVehicle)
+        if okP1 and okP2 and type(plate1) == 'string' and type(plate2) == 'string' then
+            local n1 = plate1:gsub('%s+$', ''):upper()
+            local n2 = plate2:gsub('%s+$', ''):upper()
+            sameVehicle = n1 ~= '' and n1 == n2
+        end
+    end
+    if not sameVehicle then
         -- 下车 / 换车 / 班次车实体暂时不可见：清空连续计时，下一拍再看。
         watch.enteredAtMs = nil
         record.odoVehicle = nil

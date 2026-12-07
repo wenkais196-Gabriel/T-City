@@ -95,13 +95,32 @@ end
 ---@param spot table { x, y, z }
 ---@param radius number|nil
 ---@return boolean
-local function isSpotBusy(spot, radius)
+--- 车位是否被占。
+--- 2026-12-07 真机：总站只有一个实测车位，上一班没被收走的班次车（车牌前缀 BUS/TX）
+--- 会把车位一直占着，发车永远 all_spots_busy。`ignorePrefix` 让调用方把这些
+--- 「自己人的遗留车」排除在占用判定之外（真正的清理由调用方做）。
+---@param spot table
+---@param radius number|nil
+---@param ignorePrefix string|nil
+---@return boolean
+local function isSpotBusy(spot, radius, ignorePrefix)
     local limit = tonumber(radius) or SPAWN_SPOT_RADIUS_M
     local vehicles = GetAllVehicles and GetAllVehicles() or {}
+    local prefix = type(ignorePrefix) == 'string' and ignorePrefix ~= '' and ignorePrefix or nil
     for _, vehicle in pairs(vehicles) do
-        local okCoords, coords = pcall(GetEntityCoords, vehicle)
-        if okCoords and coords and spawnPointDistance(coords, spot) < limit then
-            return true
+        local skip = false
+        if prefix then
+            local okPlate, plate = pcall(GetVehicleNumberPlateText, vehicle)
+            if okPlate and type(plate) == 'string'
+                and plate:gsub('%s+$', ''):sub(1, #prefix) == prefix then
+                skip = true
+            end
+        end
+        if not skip then
+            local okCoords, coords = pcall(GetEntityCoords, vehicle)
+            if okCoords and coords and spawnPointDistance(coords, spot) < limit then
+                return true
+            end
         end
     end
     return false
@@ -112,7 +131,7 @@ end
 ---@param radius number|nil
 ---@return number|nil index 有效车位列表里的序号（从 1 开始）
 ---@return table|string spotOrReason 选中车位 / 'no_cab_spawns' / 'all_spots_busy'
-local function pickFreeSpot(spots, radius)
+local function pickFreeSpot(spots, radius, ignorePrefix)
     local bays = {}
     for _, spot in ipairs(type(spots) == 'table' and spots or {}) do
         if type(spot) == 'table' then
@@ -124,7 +143,7 @@ local function pickFreeSpot(spots, radius)
     end
     if #bays == 0 then return nil, 'no_cab_spawns' end
     for index, bay in ipairs(bays) do
-        if not isSpotBusy(bay, radius) then return index, bay end
+        if not isSpotBusy(bay, radius, ignorePrefix) then return index, bay end
     end
     return nil, 'all_spots_busy'
 end
@@ -267,7 +286,32 @@ end
 --- 失败收尾：先清服务端能看到的车，再让客户端清它本地那辆，最后回调业务。
 ---@param request table
 ---@param reason string
+--- 前向声明：failPendingSpawn 在超时兜底时要用它（定义在本文件后面）。
+local finishPendingSpawn
+
 local function failPendingSpawn(request, reason)
+    -- 2026-12-07 真机：bus 的上行回报走的是 `quest:server:nodeComplete` 这条既有通道，
+    -- 有时整条回报根本到不了服务端（客户端日志显示已生成、服务端零痕迹）→ 20 s 后
+    -- client_timeout，玩家看到的就是「车出来了但没钥匙、车门打不开」。
+    -- 放弃之前先按车牌在服务端扫一遍：车其实已经在世界里，那就当成功收尾。
+    if type(request.plate) == 'string' and request.plate ~= '' then
+        local recovered = resolveByPlate(request.plate)
+        -- 只认「停在预期车位附近」的那辆：否则远端有同牌车（或测试桩）会被误判成功。
+        local nearEnough = false
+        if recovered ~= 0 and type(request.spot) == 'table' then
+            local okCoords, coords = pcall(GetEntityCoords, recovered)
+            local limit = tonumber(request.verifyRadius) or SPAWN_DEFAULTS.verifyRadius or 8.0
+            if okCoords and coords and spawnPointDistance(coords, request.spot) <= limit then
+                nearEnough = true
+            end
+        end
+        if nearEnough then
+            print(('[vehicles] 发车回报丢失，按车牌兜底恢复 车牌=%s 原因=%s'):format(
+                tostring(request.plate), tostring(reason)))
+            finishPendingSpawn(request, recovered, 'plate_fallback')
+            return
+        end
+    end
     local key = request.key
     if PendingSpawns[key] == request then PendingSpawns[key] = nil end
     request.done = true
@@ -288,7 +332,7 @@ end
 ---@param request table
 ---@param entity number
 ---@param via string
-local function finishPendingSpawn(request, entity, via)
+finishPendingSpawn = function(request, entity, via)
     local key = request.key
     if PendingSpawns[key] ~= request then return end
     PendingSpawns[key] = nil
@@ -301,6 +345,17 @@ local function finishPendingSpawn(request, entity, via)
 
     pcall(SetVehicleNumberPlateText, entity, request.plate)
     local keyOk = giveTempKeys(request.plate, request.citizenid)
+    -- 2026-12-07 真机：钥匙在服务端拿到了（日志 钥匙=ok），但玩家车门还是锁着 ——
+    -- export 的推送走 GetPlayers() 遍历，在这条路径上不一定命中该玩家。
+    -- 这里再对**本次请求的 source** 单播一次，保证客户端 keyCache 立刻变成 hasKeys=true。
+    if request.source and request.source > 0 then
+        TriggerClientEvent('custom-vehicles:client:keysUpdated', request.source, {
+            plate = request.plate,
+            hasKeys = true,
+            keyType = 'temp',
+            isOwner = false,
+        })
+    end
     LastPlate[key] = request.plate
     print(('[vehicles] 发车成功 车牌=%s 车位=%d netId=%s 来源=%s 钥匙=%s'):format(
         request.plate, request.spotIndex or 0, tostring(netId), tostring(via),
@@ -467,7 +522,7 @@ local function spawnAtSpots(model, spots, opts, cb)
     end
 
     local radius = tonumber(opts.radius) or SPAWN_DEFAULTS.radius
-    local spotIndex, spotOrReason = pickFreeSpot(spots, radius)
+    local spotIndex, spotOrReason = pickFreeSpot(spots, radius, opts.ignorePlatePrefix)
     if not spotIndex then
         if type(cb) == 'function' then pcall(cb, false, spotOrReason, 0, {}) end
         return false, spotOrReason
