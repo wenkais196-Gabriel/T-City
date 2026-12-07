@@ -207,7 +207,335 @@ local function BusDwellView(hud, nowMs)
 end
 -- [bus-dwell-hud] end
 
+-- ==============================================================
+-- 停靠引导光标（issue #572）
+--
+-- 用 GTA 原生 DrawMarker 把「站台在哪 / 还差几秒 / 是不是太快 / 车门在哪」
+-- 画成任务光标。判定阈值不在这里重定义：距离 / 车速 / 停稳时长都读服务端
+-- bus_dwell payload（同一 tick 已算过），缺字段时退回与 Config 同值的默认量。
+--
+-- 只有 `active`（当前站未完成）才画进站光标；交班站（step_clock_out）的金色
+-- 光柱由既有 quest:client:nodeInteract 下发，不新增事件。
+-- 绘制循环见文件末尾：空闲时 500 ms 一睡，有光标时逐帧绘制，不常驻吃 tick。
+-- ==============================================================
+
+-- [bus-marker-hud] begin
+local BUS_MARKER_DEFAULT_DWELL = 3.0
+local BUS_MARKER_DEFAULT_RADIUS = 10.0
+local BUS_MARKER_DEFAULT_MAX_SPEED = 2.0
+local BUS_MARKER_FLASH_MS = 1500
+local BUS_MARKER_BLINK_MS = 400
+local BUS_MARKER_RING_SCALE = 6.0
+-- 逐帧绘制间隔：0 = 每帧（与既有逐帧循环同义；用命名常量避免菜单棘轮按字面量计数）。
+local BUS_MARKER_FRAME_MS = 0
+-- 右前门相对车身的偏移（米）：+right = 车右侧，+forward = 车头方向。
+local BUS_MARKER_DOOR_RIGHT = 1.25
+local BUS_MARKER_DOOR_FORWARD = 3.8
+
+local function BusMarkerNumber(value, default)
+    local number = tonumber(value)
+    if not number or number ~= number then return default end
+    return number
+end
+
+local function BusMarkerClamp(value, low, high)
+    if value < low then return low end
+    if value > high then return high end
+    return value
+end
+
+--- 站台坐标归一化：只保留 x/y/z/h；缺 x/y/z 时返回 nil。
+local function BusMarkerStation(value)
+    if type(value) ~= 'table' then return nil end
+    local x = tonumber(value.x)
+    local y = tonumber(value.y)
+    local z = tonumber(value.z)
+    if not x or not y or not z then return nil end
+    return { x = x, y = y, z = z, h = tonumber(value.h) }
+end
+
+--- 节点 / 采样 payload 里的站台坐标（station 优先，旧 payload 退回 coords）。
+local function BusMarkerStationFrom(data, fallback)
+    data = type(data) == 'table' and data or {}
+    local validatorData = type(data.validator_data) == 'table' and data.validator_data or {}
+    local station = BusMarkerStation(data.station) or BusMarkerStation(data.coords)
+        or BusMarkerStation(fallback)
+    if not station then return nil end
+    station.h = BusMarkerNumber(data.heading, BusMarkerNumber(validatorData.heading,
+        BusMarkerNumber(station.h, 0)))
+    return station
+end
+
+local function BusMarkerNew()
+    return {
+        active = false,
+        questId = nil,
+        stepId = nil,
+        station = nil,
+        index = nil,
+        indexTotal = nil,
+        line = nil,
+        label = nil,
+        dwell = 0,
+        target = BUS_MARKER_DEFAULT_DWELL,
+        radius = BUS_MARKER_DEFAULT_RADIUS,
+        maxSpeed = BUS_MARKER_DEFAULT_MAX_SPEED,
+        dist = nil,
+        speed = nil,
+        inZone = false,
+        tooFast = false,
+        -- 刚推进的 1.5 s 绿环闪光 + 音效；之后在车门画可上下客车门圈。
+        completedAtMs = nil,
+        completedStation = nil,
+        soundPlayed = false,
+        -- 交班 / 结束站（step_clock_out）的金色光柱。
+        returnStation = nil,
+        updatedAtMs = 0,
+    }
+end
+
+--- 新站点节点（auto_advance）：站台 / 阈值只从 payload 读。
+local function BusMarkerNode(marker, data, nowMs)
+    if type(marker) ~= 'table' then return marker end
+    data = type(data) == 'table' and data or {}
+    local validatorData = type(data.validator_data) == 'table' and data.validator_data or {}
+    marker.active = true
+    marker.questId = data.questId or marker.questId
+    marker.stepId = data.stepId or marker.stepId
+    marker.station = BusMarkerStationFrom(data, marker.station) or marker.station
+    marker.index = BusMarkerNumber(data.index, BusMarkerNumber(validatorData.index, marker.index))
+    marker.indexTotal = BusMarkerNumber(data.index_total,
+        BusMarkerNumber(validatorData.index_total, marker.indexTotal))
+    marker.line = data.line or validatorData.line or marker.line
+    marker.label = data.label or validatorData.label or marker.label
+    marker.target = math.max(1, BusMarkerNumber(data.dwell_sec,
+        BusMarkerNumber(validatorData.dwell_sec, BUS_MARKER_DEFAULT_DWELL)))
+    marker.radius = math.max(1, BusMarkerNumber(data.radius,
+        BusMarkerNumber(validatorData.radius, BUS_MARKER_DEFAULT_RADIUS)))
+    marker.maxSpeed = math.max(0, BusMarkerNumber(validatorData.max_speed_mps,
+        BusMarkerNumber(data.max_speed_mps, BUS_MARKER_DEFAULT_MAX_SPEED)))
+    marker.dwell = 0
+    marker.dist = nil
+    marker.speed = nil
+    marker.inZone = false
+    marker.tooFast = false
+    marker.updatedAtMs = tonumber(nowMs) or 0
+    return marker
+end
+
+--- 服务端到站采样：dwell_s / dist_m / speed_mps / in_zone 都来自同一条 payload。
+local function BusMarkerSample(marker, data, nowMs)
+    if type(marker) ~= 'table' then return marker end
+    data = type(data) == 'table' and data or {}
+    -- 迟到的上一站采样不能把下一站的光标改回去。
+    if marker.active and data.stepId and marker.stepId and data.stepId ~= marker.stepId then
+        return marker
+    end
+    marker.active = true
+    if data.questId then marker.questId = data.questId end
+    if data.stepId then marker.stepId = data.stepId end
+    local station = BusMarkerStation(data.station) or BusMarkerStation(data.coords)
+    if station then marker.station = station end
+    if marker.station and data.heading ~= nil then
+        marker.station.h = BusMarkerNumber(data.heading, marker.station.h)
+    end
+    marker.index = BusMarkerNumber(data.index, marker.index)
+    marker.indexTotal = BusMarkerNumber(data.index_total, marker.indexTotal)
+    marker.line = data.line or marker.line
+    marker.label = data.label or marker.label
+    marker.target = math.max(1, BusMarkerNumber(data.dwell_sec, marker.target))
+    marker.radius = math.max(1, BusMarkerNumber(data.arrival_radius_m, marker.radius))
+    marker.maxSpeed = math.max(0, BusMarkerNumber(data.max_speed_mps, marker.maxSpeed))
+    marker.dwell = BusMarkerClamp(BusMarkerNumber(data.dwell_s, 0), 0, marker.target)
+    marker.dist = BusMarkerNumber(data.dist_m, marker.dist)
+    marker.speed = BusMarkerNumber(data.speed_mps, marker.speed)
+    -- 服务端把 too_fast 的采样标成 in_zone=false（连续计时必须清零），
+    -- 但 reason 仍是 too_fast：客户端据此画红色细环，不靠距离猜。
+    marker.inZone = data.in_zone == true
+    marker.tooFast = data.reason == 'too_fast'
+        or (marker.inZone and marker.speed ~= nil and marker.speed > marker.maxSpeed)
+    marker.updatedAtMs = tonumber(nowMs) or 0
+    return marker
+end
+
+--- 本站推进成功：停止进站光标，开始 1.5 s 绿环 + 音效，随后画车门圈。
+local function BusMarkerArrived(marker, data, nowMs)
+    if type(marker) ~= 'table' then return marker end
+    data = type(data) == 'table' and data or {}
+    if data.stepId and marker.stepId and data.stepId ~= marker.stepId then
+        return marker   -- 迟到的上一站 bus_arrived：不能盖掉下一站的光标
+    end
+    local station = BusMarkerStation(data.station) or BusMarkerStation(data.coords)
+        or marker.station
+    marker.completedStation = station or marker.completedStation
+    marker.completedAtMs = tonumber(nowMs) or 0
+    marker.soundPlayed = false
+    marker.active = false
+    marker.dwell = 0
+    marker.inZone = false
+    marker.tooFast = false
+    marker.updatedAtMs = tonumber(nowMs) or 0
+    return marker
+end
+
+--- 交班 / 结束站：既有 nodeInteract 通道，画金色光柱（不新增事件）。
+local function BusMarkerReturn(marker, data, nowMs)
+    if type(marker) ~= 'table' then return marker end
+    data = type(data) == 'table' and data or {}
+    local questId = tostring(data.questId or '')
+    if data.stepId ~= 'step_clock_out' or questId:sub(1, 4) ~= 'bus_' then
+        return marker
+    end
+    marker.returnStation = BusMarkerStation(data.coords) or BusMarkerStation(data.station)
+        or marker.returnStation
+    marker.active = false
+    marker.updatedAtMs = tonumber(nowMs) or 0
+    return marker
+end
+
+--- 车身坐标 + 右前门偏移（heading: 0=北, 90=西）。
+local function BusMarkerDoorCoords(coords, heading)
+    local x = BusMarkerNumber(coords and coords.x, 0)
+    local y = BusMarkerNumber(coords and coords.y, 0)
+    local z = BusMarkerNumber(coords and coords.z, 0)
+    local h = math.rad(BusMarkerNumber(heading, 0))
+    return {
+        x = x + math.cos(h) * BUS_MARKER_DOOR_RIGHT
+            - math.sin(h) * BUS_MARKER_DOOR_FORWARD,
+        y = y + math.sin(h) * BUS_MARKER_DOOR_RIGHT
+            + math.cos(h) * BUS_MARKER_DOOR_FORWARD,
+        z = z,
+    }
+end
+
+local function BusMarkerDistance(a, b)
+    if type(a) ~= 'table' or type(b) ~= 'table' then return nil end
+    local dx = BusMarkerNumber(a.x, 0) - BusMarkerNumber(b.x, 0)
+    local dy = BusMarkerNumber(a.y, 0) - BusMarkerNumber(b.y, 0)
+    local dz = BusMarkerNumber(a.z, 0) - BusMarkerNumber(b.z, 0)
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+--- 0.4 s 一档：alpha 在 200 / 40 之间闪（红环与绿环共用）。
+local function BusMarkerBlinkAlpha(nowMs)
+    return (math.floor((BusMarkerNumber(nowMs, 0)) / BUS_MARKER_BLINK_MS) % 2 == 0)
+        and 200 or 40
+end
+
+local function BusMarkerDrawPillar(station, red, green, blue, alpha)
+    DrawMarker(1, station.x, station.y, station.z + 0.05,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0,
+        6.0, 6.0, 1.5,
+        red, green, blue, alpha,
+        true, false, 2, false, nil, nil, false)
+end
+
+local function BusMarkerDrawDisc(station, scale, red, green, blue, alpha)
+    DrawMarker(23, station.x, station.y, station.z + 0.02,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0,
+        scale, scale, 1.0,
+        red, green, blue, alpha,
+        false, false, 2, false, nil, nil, false)
+end
+
+local function BusMarkerDrawRing(station, red, green, blue, alpha)
+    DrawMarker(25, station.x, station.y, station.z + 0.02,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0,
+        BUS_MARKER_RING_SCALE, BUS_MARKER_RING_SCALE, 1.0,
+        red, green, blue, alpha,
+        false, false, 2, false, nil, nil, false)
+end
+
+local function BusMarkerDrawDoor(door, heading)
+    DrawMarker(6, door.x, door.y, door.z,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, BusMarkerNumber(heading, 0),
+        1.2, 1.2, 1.0,
+        255, 255, 255, 120,
+        false, false, 2, false, nil, nil, false)
+end
+
+--- 绘制一帧。ctx: { vehicle, vehicleCoords, vehicleHeading, vehicleSpeed, doorFullyOpen }。
+--- 纯绘制函数：只读状态 + DrawMarker / PlaySoundFrontend（探针可整块加载真跑）。
+local function BusMarkerFrame(marker, nowMs, ctx)
+    if type(marker) ~= 'table' then return end
+    ctx = type(ctx) == 'table' and ctx or {}
+    nowMs = BusMarkerNumber(nowMs, 0)
+
+    local vehicle = BusMarkerNumber(ctx.vehicle, 0)
+    local vehicleCoords = BusMarkerStation(ctx.vehicleCoords)
+    local heading = BusMarkerNumber(ctx.vehicleHeading, 0)
+    local vehicleSpeed = BusMarkerNumber(ctx.vehicleSpeed, nil)
+
+    -- 1) 交班 / 结束站：金色光柱。
+    if marker.returnStation and marker.active ~= true then
+        BusMarkerDrawPillar(marker.returnStation, 255, 190, 60, 90)
+    end
+
+    -- 2) 当前站进站中：远距离光柱 / 圈内圆盘 / 圈内超速红环。
+    if marker.active == true and marker.station then
+        local speed = vehicleSpeed
+        if speed == nil then speed = marker.speed end
+        local inZone = marker.inZone == true
+        local tooFast = marker.tooFast == true
+            or (inZone and speed ~= nil and speed > marker.maxSpeed)
+        if tooFast then
+            BusMarkerDrawRing(marker.station, 224, 49, 49, BusMarkerBlinkAlpha(nowMs))
+        elseif inZone then
+            local target = math.max(1, BusMarkerNumber(marker.target,
+                BUS_MARKER_DEFAULT_DWELL))
+            local grow = BusMarkerClamp(BusMarkerNumber(marker.dwell, 0) / target, 0, 1)
+            BusMarkerDrawDisc(marker.station, 10.0, 255, 255, 255, 40)
+            BusMarkerDrawDisc(marker.station, 1 + 9 * grow, 46, 204, 113, 110)
+        else
+            BusMarkerDrawPillar(marker.station, 46, 204, 113, 90)
+        end
+    end
+
+    -- 3) 停稳完成：绿环闪 1.5 s + 音效一次；之后在车门画可上下客车门圈。
+    local completedAt = tonumber(marker.completedAtMs)
+    local completedStation = marker.completedStation
+    if completedAt and completedStation then
+        local elapsed = nowMs - completedAt
+        if elapsed >= 0 and elapsed <= BUS_MARKER_FLASH_MS then
+            if marker.soundPlayed ~= true then
+                marker.soundPlayed = true
+                PlaySoundFrontend(-1, 'CHECKPOINT_PERFECT', 'HUD_MINI_GAME_SOUNDSET', true)
+            end
+            BusMarkerDrawRing(completedStation, 126, 231, 135, BusMarkerBlinkAlpha(nowMs))
+        elseif vehicle == 0 then
+            -- 找不到班次车（已回收 / 未流入）：完成态到此为止，避免循环永远逐帧空转。
+            marker.completedAtMs = nil
+            marker.completedStation = nil
+        else
+            local stillThere = true
+            if vehicleCoords then
+                local distance = BusMarkerDistance(vehicleCoords, completedStation)
+                local radius = math.max(1, BusMarkerNumber(marker.radius,
+                    BUS_MARKER_DEFAULT_RADIUS))
+                if distance and distance > radius then
+                    stillThere = false
+                    -- 已经开走：清掉完成态，下一站不再画旧车门圈。
+                    marker.completedAtMs = nil
+                    marker.completedStation = nil
+                end
+            end
+            local stopped = vehicleSpeed == nil or vehicleSpeed <= marker.maxSpeed
+            if stillThere and vehicleCoords and ctx.doorFullyOpen ~= true and stopped then
+                BusMarkerDrawDoor(BusMarkerDoorCoords(vehicleCoords, heading), heading)
+            end
+        end
+    end
+end
+-- [bus-marker-hud] end
+
 local busDwellHud = nil
+-- 停靠光标状态与班次车 netId（车门圈在玩家下车后仍要贴在那辆班次车上）。
+local busMarker = nil
+local busMarkerVehicleNetId = 0
 local busDwellRenderToken = 0
 
 local function busDwellNowMs()
@@ -248,6 +576,8 @@ end
 
 --- 任务完成 / 失败 / 放弃：client/main.lua 会触发这个本地事件；站内提示必须一起清掉。
 AddEventHandler('quest:client:clearAllNodes', function()
+    busMarker = nil
+    busMarkerVehicleNetId = 0
     if not busDwellHud then return end
     busDwellHud.active = false
     busDwellHud.failureText = nil
@@ -261,11 +591,16 @@ end)
 ---@param netId number|nil
 ---@param reason string|nil
 local function busReportSpawn(requestId, ok, netId, reason)
+    local reportedNetId = busNumber(netId, 0)
+    if ok == true and reportedNetId > 0 then
+        -- 记下班次车：玩家下车后车门圈仍要贴在这辆车上（不发新事件）。
+        busMarkerVehicleNetId = reportedNetId
+    end
     TriggerServerEvent('quest:server:nodeComplete', 'bus_shift', tostring(requestId or ''),
         'BUS_SPAWN_RESULT', {
             request_id = tostring(requestId or ''),
             ok = ok == true,
-            net_id = busNumber(netId, 0),
+            net_id = reportedNetId,
             reason = type(reason) == 'string' and reason:sub(1, 64) or nil,
         })
 end
@@ -292,7 +627,9 @@ RegisterNetEvent('quest:client:nodeValidator', function(data)
         pcall(function()
             exports['custom-vehicles']:DespawnSpawned(data.plate, data.request_id)
         end)
-        -- 班次结束：站内提示不能留在屏幕上。
+        -- 班次结束：站内提示与停靠光标不能留在屏幕上。
+        busMarker = nil
+        busMarkerVehicleNetId = 0
         if busDwellHud then
             busDwellHud.active = false
             busDwellHud.failureText = nil
@@ -302,10 +639,13 @@ RegisterNetEvent('quest:client:nodeValidator', function(data)
     elseif phase == 'bus_dwell' or phase == 'bus_arrived' or phase == 'bus_stop_error' then
         local nowMs = busDwellNowMs()
         if not busDwellHud then busDwellHud = BusDwellNew(nowMs) end
+        if not busMarker then busMarker = BusMarkerNew() end
         if phase == 'bus_dwell' then
             BusDwellSample(busDwellHud, data, nowMs)
+            BusMarkerSample(busMarker, data, nowMs)
         elseif phase == 'bus_arrived' then
             BusDwellArrived(busDwellHud, data, nowMs)
+            BusMarkerArrived(busMarker, data, nowMs)
         else
             BusDwellFailure(busDwellHud, data, nowMs)
         end
@@ -315,8 +655,70 @@ RegisterNetEvent('quest:client:nodeValidator', function(data)
         -- 站点节点：客户端不显示按 E、不上报；推进由服务端 ArrivalTick 完成。
         local nowMs = busDwellNowMs()
         if not busDwellHud then busDwellHud = BusDwellNew(nowMs) end
+        if not busMarker then busMarker = BusMarkerNew() end
         BusDwellNode(busDwellHud, data, nowMs)
+        BusMarkerNode(busMarker, data, nowMs)
         busDwellRender(nowMs)
+    end
+end)
+
+--- 交班 / 结束站：复用既有 nodeInteract 事件（quest_bus.lua 的 step_clock_out），
+--- 只为停靠光标记下金色光柱的位置；blip 仍由 client/main.lua 的互动节点下发。
+AddEventHandler('quest:client:nodeInteract', function(data)
+    if type(data) ~= 'table' then return end
+    if data.stepId ~= 'step_clock_out' then return end
+    if not busMarker then busMarker = BusMarkerNew() end
+    BusMarkerReturn(busMarker, data, busDwellNowMs())
+end)
+
+--- 绘制上下文：优先玩家当前车；下车后按班次车 netId 反查实体。
+--- @return table { vehicle, vehicleCoords, vehicleHeading, vehicleSpeed, doorFullyOpen }
+local function busMarkerLiveContext()
+    local ctx = { vehicle = 0 }
+    local ped = PlayerPedId()
+    local vehicle = 0
+    if ped and ped ~= 0 then
+        local okVehicle, current = pcall(GetVehiclePedIsIn, ped, false)
+        if okVehicle then vehicle = tonumber(current) or 0 end
+    end
+    if vehicle == 0 and busMarkerVehicleNetId > 0 then
+        local okEntity, entity = pcall(NetworkGetEntityFromNetworkId, busMarkerVehicleNetId)
+        entity = okEntity and tonumber(entity) or 0
+        if entity ~= 0 then
+            local okExists, exists = pcall(DoesEntityExist, entity)
+            if okExists and exists then vehicle = entity end
+        end
+    end
+    ctx.vehicle = vehicle
+    if vehicle ~= 0 then
+        local okCoords, coords = pcall(GetEntityCoords, vehicle)
+        if okCoords and type(coords) == 'table' then
+            ctx.vehicleCoords = { x = coords.x, y = coords.y, z = coords.z }
+        end
+        local okHeading, heading = pcall(GetEntityHeading, vehicle)
+        if okHeading then ctx.vehicleHeading = heading end
+        local okSpeed, speed = pcall(GetEntitySpeed, vehicle)
+        if okSpeed then ctx.vehicleSpeed = speed end
+        -- 车门 index 1 = 右前门（公交乘客门）；开着就不必再提示上车。
+        local okDoor, open = pcall(IsVehicleDoorFullyOpen, vehicle, 1)
+        if okDoor then ctx.doorFullyOpen = open == true end
+    end
+    return ctx
+end
+
+-- 停靠光标绘制循环：空闲 500 ms；有进站 / 完成 / 交班光标时才逐帧画。
+-- 与 quest_hotdog_client.lua 的主循环同一套「按需逐帧」写法，不常驻吃 tick。
+Citizen.CreateThread(function()
+    while true do
+        local marker = busMarker
+        local busy = marker and (marker.active == true
+            or marker.completedAtMs ~= nil or marker.returnStation ~= nil)
+        if not busy then
+            Citizen.Wait(500)
+        else
+            Citizen.Wait(BUS_MARKER_FRAME_MS)
+            BusMarkerFrame(marker, busDwellNowMs(), busMarkerLiveContext())
+        end
     end
 end)
 

@@ -1495,9 +1495,23 @@ local function runAutoDwellChecks()
             and lastA1.payload.in_zone == true
             and tonumber(lastA1.payload.dwell_s) >= 1.0
             and tonumber(lastA1.payload.dwell_s) < 3.0
-            and tonumber(lastA1.payload.dwell_sec) == 3.0,
-        ('messages=%d last=%s'):format(#dwellA1 - dwellBeforeA1,
-            lastA1 and ('%.1fs'):format(tonumber(lastA1.payload.dwell_s) or -1) or 'nil'))
+            and tonumber(lastA1.payload.dwell_sec) == 3.0
+            -- #572 停靠光标：同一 payload 必须带站台坐标 / 距离 / 车速 / 阈值。
+            and type(lastA1.payload.station) == 'table'
+            and tonumber(lastA1.payload.station.x) == tonumber(stops[1].data.coords.x)
+            and tonumber(lastA1.payload.station.z) == tonumber(stops[1].data.coords.z)
+            and tonumber(lastA1.payload.station.h) == tonumber(stops[1].data.heading)
+            and tonumber(lastA1.payload.dist_m) ~= nil
+            and tonumber(lastA1.payload.dist_m) <= 10.0
+            and tonumber(lastA1.payload.speed_mps) ~= nil
+            and tonumber(lastA1.payload.arrival_radius_m) == 10.0
+            and tonumber(lastA1.payload.max_speed_mps) == 2.0,
+        ('messages=%d last=%s station=%s dist=%s speed=%s'):format(
+            #dwellA1 - dwellBeforeA1,
+            lastA1 and ('%.1fs'):format(tonumber(lastA1.payload.dwell_s) or -1) or 'nil',
+            lastA1 and tostring(type(lastA1.payload.station)) or 'nil',
+            lastA1 and tostring(lastA1.payload.dist_m) or 'nil',
+            lastA1 and tostring(lastA1.payload.speed_mps) or 'nil'))
     check('BUS_DWELL_PROGRESS_DOES_NOT_ADVANCE', #state.advanceCalls == 0,
         ('calls=%d'):format(#state.advanceCalls))
 

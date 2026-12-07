@@ -1054,15 +1054,34 @@ local function busShiftScheduleWatch(record, token)
     end)
 end
 
+--- 站台坐标：停靠光标要画在站台地面上（h = 该站行驶朝向）。
+---@param watch table
+---@return table|nil
+local function busShiftWatchStation(watch)
+    local coords = type(watch) == 'table' and watch.coords or nil
+    if type(coords) ~= 'table' or coords.x == nil or coords.y == nil or coords.z == nil then
+        return nil
+    end
+    return {
+        x = tonumber(coords.x),
+        y = tonumber(coords.y),
+        z = tonumber(coords.z),
+        h = tonumber(watch.heading) or tonumber(coords.h),
+    }
+end
+
 --- 到站进度下行（复用既有 quest:client:nodeValidator，0 新 net event）。
---- 客户端只负责画文案，不据此推进；dwell_s 是服务端连续停稳秒数。
+--- 客户端只负责画文案 / 停靠光标，不据此推进；dwell_s 是服务端连续停稳秒数。
+--- dist_m / speed_mps 是本拍已经算过的采样值（同一 payload，不新开事件）。
 ---@param source number|nil
 ---@param record table
 ---@param watch table
 ---@param dwellSec number
 ---@param inZone boolean
 ---@param reason string|nil
-local function busShiftSendDwell(source, record, watch, dwellSec, inZone, reason)
+---@param distM number|nil
+---@param speedMps number|nil
+local function busShiftSendDwell(source, record, watch, dwellSec, inZone, reason, distM, speedMps)
     local src = tonumber(source)
     if not src or src <= 0 or type(record) ~= 'table' or type(watch) ~= 'table' then
         return
@@ -1076,9 +1095,14 @@ local function busShiftSendDwell(source, record, watch, dwellSec, inZone, reason
         line = watch.line or record.lineName,
         label = watch.label,
         heading = watch.heading,
+        station = busShiftWatchStation(watch),
         dwell_s = math.max(0, tonumber(dwellSec) or 0),
         dwell_sec = BusShift.Config.dwellSec,
         in_zone = inZone == true,
+        dist_m = tonumber(distM),
+        speed_mps = tonumber(speedMps),
+        arrival_radius_m = BusShift.Config.arrivalRadiusM,
+        max_speed_mps = BusShift.Config.maxSpeedMps,
         reason = reason,
     })
 end
@@ -1102,7 +1126,10 @@ local function busShiftSendArrived(source, record, watch, dwellSec)
         line = watch.line or record.lineName,
         label = watch.label,
         heading = watch.heading,
+        station = busShiftWatchStation(watch),
         dwell_s = tonumber(dwellSec) or BusShift.Config.dwellSec,
+        arrival_radius_m = BusShift.Config.arrivalRadiusM,
+        max_speed_mps = BusShift.Config.maxSpeedMps,
     })
 end
 
@@ -1235,10 +1262,11 @@ function BusShift.ArrivalTick(record, token)
     end
 
     --- 连续计时被清零时，把客户端进度也归零（只在之前确实在计时时发一次）。
-    local function resetDwell(reason, inZone)
+    --- dist / speed 能取到就随同一条 payload 发下去，停靠光标据此判断红环/光柱。
+    local function resetDwell(reason, inZone, distM, speedMps)
         if not watch.enteredAtMs then return end
         watch.enteredAtMs = nil
-        busShiftSendDwell(source, record, watch, 0, inZone, reason)
+        busShiftSendDwell(source, record, watch, 0, inZone, reason, distM, speedMps)
     end
 
     -- 先解析班次车：所有「玩家在不在车里」的判据都要拿它做比对。
@@ -1246,12 +1274,12 @@ function BusShift.ArrivalTick(record, token)
     local sameVehicle, vehicle = busShiftPlayerInShiftVehicle(source, ped, shiftVehicle)
     if not sameVehicle then
         -- 下车 / 换车 / 班次车实体暂时不可见：清空连续计时，下一拍再看。
-        resetDwell('vehicle_lost', false)
-        record.odoVehicle = nil
-        record.odoCoords = nil
         local pedCoords = busShiftReadCoords(ped)
         local distance = (pedCoords and type(watch.coords) == 'table')
             and busShiftDistance(pedCoords, watch.coords) or nil
+        resetDwell('vehicle_lost', false, distance, nil)
+        record.odoVehicle = nil
+        record.odoCoords = nil
         rescheduleWith('车不符', {
             vehicle = vehicle,
             shiftVehicle = shiftVehicle,
@@ -1278,11 +1306,12 @@ function BusShift.ArrivalTick(record, token)
     record.speedAtMs = nowMs
     if not speed then
         -- 三种来源都取不到车速就不判「停稳」：宁可晚一站，也不把移动中的车算成到站。
-        resetDwell('speed_unavailable', false)
+        local distanceNoSpeed = busShiftDistance(here, watch.coords)
+        resetDwell('speed_unavailable', false, distanceNoSpeed, nil)
         rescheduleWith('速度不可用', {
             vehicle = observed,
             shiftVehicle = shiftVehicle,
-            distance = busShiftDistance(here, watch.coords),
+            distance = distanceNoSpeed,
         }, true)
         return
     end
@@ -1322,14 +1351,17 @@ function BusShift.ArrivalTick(record, token)
             busShiftCompleteArrival(record, watch, nowMs, source)
             return
         end
-        -- 500 ms 心跳带一次已连续停稳秒数；客户端只画文案，不据此推进。
-        busShiftSendDwell(source, record, watch, elapsedSec, true, 'dwelling')
+        -- 500 ms 心跳带一次已连续停稳秒数；客户端只画文案 / 停靠光标，不据此推进。
+        busShiftSendDwell(source, record, watch, elapsedSec, true, 'dwelling',
+            distance, speed)
         -- 正常情况下会先打出连续计时，再到 [bus] 到站；失败时这行停在这里/反复清零。
         rescheduleWith('停靠计时', sample, false)
         return
     end
     -- 掉出条件（离开 10 m 或速度回到 2 m/s 以上）→ 清零重计，客户端回到「停稳计时」。
-    resetDwell(inZone and 'too_fast' or 'left_zone', false)
+    -- too_fast 的 in_zone 故意为 false（计时必须清零），但 dist/speed 一起下发，
+    -- 客户端据此仍能在圈内画红色细环。
+    resetDwell(inZone and 'too_fast' or 'left_zone', false, distance, speed)
     rescheduleWith(inZone and '车速过快' or '未进站', sample, true)
 end
 

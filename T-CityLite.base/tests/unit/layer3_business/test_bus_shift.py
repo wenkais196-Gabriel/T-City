@@ -31,10 +31,12 @@
   custom-vehicles/server/spawn_at_spots.lua + 真配置，只桩 FiveM 原生与 entity-registry；
 * fixtures/bus_dwell_client_probe.lua **真加载** client/quest_logistics_client.lua 的
   nodeValidator 块与 client/quest_bus_client.lua 的停稳 HUD 块；
+* fixtures/bus_hud_probe.lua **真加载** client/quest_bus_client.lua 的 [bus-marker-hud]
+  块，用 DrawMarker / PlaySoundFrontend 桩验证 #572 的六个停靠光标状态；
 * 反向注入：关掉押金收取 / 超时改退全款 / 去掉停靠时长 / 关掉 auto_advance /
   失败文案回退成原始 code / 失败提示永不过期 / 准点率不影响 rep /
   把西线某站 h 改成 nil / 把南环末站挪到离总站 400 m+ /
-  把 bus 从 quest_econ 受闸清单删掉，探针或闸门必须变红。
+  把内盘 scale 改成常量 / 把 bus 从 quest_econ 受闸清单删掉，探针或闸门必须变红。
 """
 
 from __future__ import annotations
@@ -74,6 +76,7 @@ SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
 CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
 PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_shift_probe.lua"
 CLIENT_PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_dwell_client_probe.lua"
+HUD_PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_hud_probe.lua"
 LOGISTICS_CLIENT = QUEST / "client" / "quest_logistics_client.lua"
 
 EXPECTED_CHECKS = {
@@ -204,9 +207,22 @@ EXPECTED_CLIENT_CHECKS = {
     "HUD_LATE_ARRIVED_KEEPS_NEXT_STOP_HINT",
 }
 
+#: #572 停靠引导光标：真跑 [bus-marker-hud] 块 + DrawMarker / 音效桩。
+EXPECTED_HUD_CHECKS = {
+    "HUD_APPROACH_ONLY_PILLAR",
+    "HUD_DWELL_OUTER_AND_GROWING_INNER",
+    "HUD_DWELL_COMPLETE_FLASH_AND_SOUND_ONCE",
+    "HUD_TOO_FAST_RED_RING",
+    "HUD_DOOR_RING_AT_DOOR_OFFSET",
+    "HUD_DOOR_RING_HIDDEN_WHEN_OPEN",
+    "HUD_RETURN_STATION_GOLD_PILLAR",
+    "HUD_IDLE_DRAWS_NOTHING",
+}
+
 
 run_probe = partial(run_probe_process, PROBE)
 run_client_probe = partial(run_probe_process, CLIENT_PROBE)
+run_hud_probe = partial(run_probe_process, HUD_PROBE)
 
 
 def write_mutant(
@@ -248,6 +264,35 @@ def test_bus_dwell_client_probe_invariants_hold():
         f"断言集合变了：多 {sorted(names - EXPECTED_CLIENT_CHECKS)}，"
         f"少 {sorted(EXPECTED_CLIENT_CHECKS - names)}"
     )
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_bus_hud_probe_invariants_hold():
+    """#572 客户端真跑：远/近/停稳/超速/车门/交班六种光标状态。"""
+    data = assert_probe_ok(run_hud_probe(QUEST), "bus_hud_probe")
+    names = {row["name"] for row in data["results"]}
+    assert names == EXPECTED_HUD_CHECKS, (
+        f"断言集合变了：多 {sorted(names - EXPECTED_HUD_CHECKS)}，"
+        f"少 {sorted(EXPECTED_HUD_CHECKS - names)}"
+    )
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_dwell_inner_scale_constant_makes_hud_probe_red(tmp_path: Path):
+    """反向控制：把内盘 scale 公式改成常量 10 → 光标探针必须红。"""
+    resource = mutant_dir(tmp_path)
+    write_mutant_file(
+        CLIENT,
+        resource / "client" / "quest_bus_client.lua",
+        "            BusMarkerDrawDisc(marker.station, 1 + 9 * grow, 46, 204, 113, 110)",
+        "            BusMarkerDrawDisc(marker.station, 10.0, 46, 204, 113, 110)",
+    )
+    proc = run_hud_probe(resource)
+    assert proc.returncode != 0, (
+        "内盘 scale 改成常量后探针仍然通过 —— 圆盘随停稳进度长大没有被验证"
+    )
+    failed = failed_names(parse_probe(proc))
+    assert "HUD_DWELL_OUTER_AND_GROWING_INNER" in failed, failed
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
