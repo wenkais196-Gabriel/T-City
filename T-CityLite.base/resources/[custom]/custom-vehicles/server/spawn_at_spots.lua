@@ -588,6 +588,8 @@ local function spawnAtSpots(model, spots, opts, cb)
     -- 回报到达只是提前命中，不是唯一路径（taxi 一直走的就是这条快路）。
     -- 仅调用方显式要求时启用（bus 的上行回报不落地，必须自带复验；
     -- taxi 走自己的回报通道且探针已按「回报驱动」钉死，不开）。
+    print(('[vehicles] 发车请求已受理 车牌=%s eager=%s'):format(
+        tostring(plate), tostring(opts.eagerVerify)))
     if SetTimeout and opts.eagerVerify then
         request.verifyDeadline = GetGameTimer() + request.verifyTimeoutMs
         -- 先给客户端回报 1.5 s 的优先权：回报到了走原路（更快、带 netId），
