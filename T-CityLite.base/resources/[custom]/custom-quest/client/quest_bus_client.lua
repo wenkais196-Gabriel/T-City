@@ -62,10 +62,13 @@ end)
 -- 真机校准：/bus_bay_here
 --
 -- 站在要用的车位上执行，打印可以直接贴回 config/quests/quest_bus.lua 的
--- BUS_DEPOT_SPAWNS 行。默认关：只有 convar agent_devcmd_enabled=1 时资源启动才注册
--- （Agent 可用 `adc <src> bus_bay_here` 触发）。改 convar 后需要 restart custom-quest。
+-- BUS_DEPOT_SPAWNS 行。
+--
+-- 2026-12-07 真机：这条命令原本挂在 agent_devcmd_enabled 后面，默认关 —— 玩家在 F8 里
+-- 敲 /bus_bay_here 什么都不会发生（连"未知命令"都不提示），看起来像命令不存在。
+-- 它只读坐标、没有任何副作用，所以**不再吃 devcmd 开关**，永远可用。
 -- ---------------------------------------------------------------------------
-if GetConvar('agent_devcmd_enabled', '0') == '1' then
+do
     RegisterCommand('bus_bay_here', function()
         local ped = PlayerPedId()
         if not ped or ped == 0 then return end
