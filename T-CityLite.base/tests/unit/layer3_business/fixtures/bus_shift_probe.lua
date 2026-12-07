@@ -158,6 +158,9 @@ end
 local function startBusShift(source, citizenid, questId, cash)
     BusShift.Reset()
     rig.reset()
+    -- 2026-12-07：总站现在只有 1 个实测车位（原来是 4 个估的），上一个场景停在车位上的
+    -- 测试车会被判成「车位被占」→ all_spots_busy。场景之间本来就该清场。
+    state.vehicles = {}
     state.advanceCalls = {}
     state.clock = 0
     local player, ped = busPlayer(source, citizenid, cash or 500)

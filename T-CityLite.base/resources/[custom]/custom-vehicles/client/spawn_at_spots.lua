@@ -159,7 +159,18 @@ local function DespawnSpawned(plate, requestId)
         end
     end
     if wanted then
-        local vehicles = GetAllVehicles and GetAllVehicles() or {}
+        -- 2026-12-07 真机：客户端 `GetAllVehicles()` 返回的是**数量**（number），
+        -- 直接 pairs() 会抛 "bad argument #1 to 'for iterator' (table expected, got number)"，
+        -- 于是 cleanup 失败、本地那辆车留着。客户端拿实体表要用 GetGamePool('CVehicle')。
+        local vehicles = {}
+        if type(GetGamePool) == 'function' then
+            local okPool, pool = pcall(GetGamePool, 'CVehicle')
+            if okPool and type(pool) == 'table' then vehicles = pool end
+        end
+        if #vehicles == 0 and type(GetAllVehicles) == 'function' then
+            local okAll, all = pcall(GetAllVehicles)
+            if okAll and type(all) == 'table' then vehicles = all end
+        end
         for _, vehicle in pairs(vehicles) do
             local okText, text = pcall(GetVehicleNumberPlateText, vehicle)
             if okText and NormalizePlate(text) == wanted and NativeBool(DoesEntityExist(vehicle)) then
