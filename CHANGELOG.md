@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **公交班次 S5b（epic #473 / #555）**：服务端到站判定（车距 ≤10 m + 车速 <2 m/s 连续 ≥3 s，
+  500 ms `SetTimeout` 步进；2.5 s / 12 m / 3 m/s 都不推进）、准点率（目标 = 上一站 +
+  站距 × 1.4 / 15 m/s，±25%；提前 >40% 记 early 但仍算准点）、每站按权重 roll 1–4 乘客
+  与票价系数 `clamp(0.9, 1.1, 0.9 + 总载客/(站数×4)×0.2)`、6 行账单
+  （起步 $30 / 站数 $40×站数×系数 / 准点 $15×站 / 里程 $1/km / 抽成 10% / 税 0）、
+  rep 按准点率 ≥80% 全额否则减半。三条 `bus_v1_*` 登记进 `quest_econ` 中技能受闸清单；
+  0 新 net event / 0 新表，结算走 `Player.Functions.*`，`rewards.dynamic` 防止固定奖励重复发放。
+  测试：`tests/unit/layer3_business/test_bus_shift.py` + `bus_shift_probe.lua`
+  （到站/准点/乘客/账单/rep 共 25 条断言 + 6 条反向注入）。
 - **出租车班次 MVP（epic #473 / S4）**：NPC 乘客四段状态机（走位/上车/座位校验/下车各带超时重试）、
   「车内有非玩家乘客才计费」门闩、押金 $200 与 20 分钟交班时限、四种结局的押金处置
   （收班全退 / 放弃退半 / 超时没收 / 掉线全退）、双侧回收 + 重启孤儿清扫、

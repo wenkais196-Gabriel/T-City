@@ -1,10 +1,11 @@
-"""公交班次基础设施（S5a / #554）—— 站点贴路网、总站车位、押金/时限/四结局回收。
+"""公交班次（S5a / #554 基础设施 + S5b / #555 到站判定与结算）。
 
 判据：
 1. 站点全部来自 ``config/quests/address_pools.lua``：每站 label 非空、坐标/站名与该池条目
    逐字段一致；6 / 8 站路线必须是 10 站线的前缀（低阶取前 N 个）；
 2. 三条路线都有 4 个带朝向的总站车位（DEPOT 30 m 内）、``deposit = 150``、
-   ``conditions.max_minutes = 30``；
+   ``conditions.max_minutes = 30``；每站走 ``validate_bus_stop``，带
+   ``dwell_sec=3 / max_speed_mps=2 / radius=10 / require_vehicle``；
 3. 报到推进 → 复用既有 route stop 通道（``quest:client:nodeValidator`` / phase=spawn_bus）
    请求客户端生成；客户端回报后登记 1 次 + 临时钥匙 + ``[bus] 发车 车位=N 车牌=BUS… 钥匙=ok``；
    重复报到不请求第二辆、不重复收押金；
@@ -12,17 +13,24 @@
 5. 30 分钟交班时限；四结局都走 registry 回收 + 客户端 ``spawn_bus_cleanup``；
 6. 启动孤儿清扫只删 BUS 前缀，一次、不轮询；
 7. 发车失败（车位全满 / off_bay / net_sync_timeout / 押金不足）可见且退押金；
-8. 0 新 net event：服务端不注册 net event，客户端只监听既有 ``quest:client:nodeValidator``，
-   上行复用 ``quest:server:nodeComplete``（nodeType=BUS_SPAWN_RESULT）。
+8. **S5b 到站**：服务端每 500 ms 采样，车距 ≤ 10 m + 车速 < 2 m/s 连续 ≥ 3 s 才推进；
+   2.5 s / 12 m / 3 m/s 都不推进；到站写 arrivedAt / dwellSec / onTime / passengers 并打日志；
+9. **S5b 结算**：起步 $30 + 站数 $40×N×系数 + 准点 $15×站 + 里程 $1/km − 抽成 10% − 税 0，
+   6 行相加 == 净额；三条路线 $/h 在 3,100–3,400；准点率 ≥80% rep 全额，否则减半；
+   ``rewards.dynamic`` 防止 QuestRewards 再发一次固定金额；
+10. 0 新 net event：服务端不注册 net event，客户端只监听既有 ``quest:client:nodeValidator``，
+    上行复用 ``quest:server:nodeComplete``（nodeType=BUS_SPAWN_RESULT）。
 
 探针：
 * fixtures/bus_shift_probe.lua **真加载** server/bus_shift.lua +
   custom-vehicles/server/spawn_at_spots.lua + 真配置，只桩 FiveM 原生与 entity-registry；
-* 反向注入两条：关掉押金收取 / 超时改成退全款，探针必须变红。
+* 反向注入：关掉押金收取 / 超时改退全款 / 去掉停靠时长 / 准点率不影响 rep /
+  把 bus 从 quest_econ 受闸清单删掉，探针或闸门必须变红。
 """
 
 from __future__ import annotations
 
+import sys
 from functools import partial
 from pathlib import Path
 
@@ -40,11 +48,16 @@ from lua_probe import (
     write_mutant_file,
 )
 
+REPO = BASE.parent
+sys.path.insert(0, str(REPO / "tools" / "dev"))
+
 QUEST = BASE / "resources" / "[custom]" / "custom-quest"
 MODULE = BASE / "resources" / "[custom]" / "custom-vehicles"
 AGENT = BASE / "resources" / "[custom]" / "custom-agent-client"
 SERVER = QUEST / "server" / "bus_shift.lua"
 COMMON = QUEST / "server" / "quest_shift_common.lua"
+VALIDATORS = QUEST / "server" / "quest_validators.lua"
+STEP_GATE = QUEST / "server" / "quest_step_gate.lua"
 CLIENT = QUEST / "client" / "quest_bus_client.lua"
 SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
 CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
@@ -92,6 +105,32 @@ EXPECTED_CHECKS = {
     "BUS_ORPHAN_SWEEP_BY_PLATE_PREFIX",
     "BUS_ORPHAN_SWEEP_LOG",
     "BUS_ORPHAN_SWEEP_ONCE_ON_START",
+    # ── S5b：到站判定 / 准点 / 乘客 / 6 行账单 / rep ──
+    "BUS_STOP_ARRIVAL_CONFIG",
+    "BUS_STOP_PAYLOAD_HAS_DWELL",
+    "BUS_VALIDATOR_REJECTS_BEFORE_DWELL",
+    "BUS_ARRIVAL_DWELL_3S_ADVANCES",
+    "BUS_ARRIVAL_DWELL_3S_PROGRESS_DATA",
+    "BUS_ARRIVAL_LOG_LINE",
+    "BUS_VALIDATOR_ACCEPTS_ARRIVED_STOP",
+    "BUS_ARRIVAL_2_5S_DOES_NOT_ADVANCE",
+    "BUS_ARRIVAL_12M_DOES_NOT_ADVANCE",
+    "BUS_ARRIVAL_3MPS_DOES_NOT_ADVANCE",
+    "BUS_PUNCTUALITY_CLASSES",
+    "BUS_EARLY_COUNTS_AS_ON_TIME",
+    "BUS_FARE_COEFFICIENT_EXTREMES",
+    "BUS_PASSENGER_ROLL_RANGE",
+    "BUS_FARE_SIX_ROWS_SUM",
+    "BUS_FARE_ROW_IDS",
+    "BUS_REP_FULL_AT_7_OF_8",
+    "BUS_REP_HALF_AT_3_OF_8",
+    "BUS_REP_FULL_AT_EXACTLY_80_PERCENT",
+    "BUS_HOURLY_TARGET_3100_3400",
+    "BUS_SETTLEMENT_SIX_ROWS",
+    "BUS_SETTLEMENT_PAYS_NET_AND_REFUNDS_DEPOSIT",
+    "BUS_SETTLEMENT_FULL_REP",
+    "BUS_SETTLEMENT_LOG_RECOMPUTABLE",
+    "BUS_SETTLEMENT_HALF_REP_ON_LOW_PUNCTUALITY",
 }
 
 
@@ -106,11 +145,14 @@ def write_mutant(
 ) -> Path:
     """把某个服务端文件的形状替换掉，放进临时资源目录重跑探针。
 
-    探针会同时加载 quest_shift_common.lua；临时资源目录必须带上它（原样）。
+    探针会同时加载 quest_shift_common.lua / quest_validators.lua / quest_step_gate.lua；
+    临时资源目录必须带上它们（原样）。
     """
     resource = mutant_dir(tmp_path)
     stage_file(SERVER, resource, "server/bus_shift.lua")
     stage_file(COMMON, resource, "server/quest_shift_common.lua")
+    stage_file(VALIDATORS, resource, "server/quest_validators.lua")
+    stage_file(STEP_GATE, resource, "server/quest_step_gate.lua")
     write_mutant_file(source_path, resource / "server" / source_path.name, old, new)
     return resource
 
@@ -168,6 +210,101 @@ def test_reverse_timeout_refunds_deposit_makes_probe_red(tmp_path: Path):
     assert proc.returncode != 0, "超时改成退押金后探针仍然通过 —— 没收路径没有被验证"
     failed = failed_names(parse_probe(proc))
     assert "BUS_TIMEOUT_DEPOSIT_FORFEITED" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_dwell_removed_makes_probe_red(tmp_path: Path):
+    """反向控制：不等连续 3 s 就推进 → 2.5 s 停靠用例必须红。"""
+    resource = write_mutant(
+        tmp_path,
+        "        if nowMs - watch.enteredAtMs >= cfg.dwellSec * 1000 then",
+        "        if true then   -- 反向控制：不等停靠时长",
+    )
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, (
+        "去掉停靠时长判定后探针仍然通过 —— 到站三条件里的 3 s 没有被验证"
+    )
+    failed = failed_names(parse_probe(proc))
+    assert "BUS_ARRIVAL_2_5S_DOES_NOT_ADVANCE" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_rep_ignores_punctuality_makes_probe_red(tmp_path: Path):
+    """反向控制：准点率不影响 rep → 3/8 减半用例必须红。"""
+    resource = write_mutant(
+        tmp_path,
+        "    if onTime / total >= BusShift.Config.repFullAt then return full end\n"
+        "    return math.floor(full / 2)",
+        "    return full   -- 反向控制：准点率不影响 rep",
+    )
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, (
+        "准点率不影响 rep 后探针仍然通过 —— rep 口径没有被验证"
+    )
+    failed = failed_names(parse_probe(proc))
+    assert "BUS_REP_HALF_AT_3_OF_8" in failed, failed
+    assert "BUS_SETTLEMENT_HALF_REP_ON_LOW_PUNCTUALITY" in failed, failed
+
+
+def test_bus_routes_are_registered_in_the_quest_econ_gate(monkeypatch):
+    """S5b：三条 bus 路线必须在中技能受闸清单里，且估算值在带内。
+
+    反向自证：把 bus 从清单里删掉后，「受闸集合 == 期望集合」立即不成立 ——
+    这就是 issue #555 要求的「受闸清单删掉 bus → 红」。
+    """
+    import quest_econ  # noqa: PLC0415
+
+    bus_ids = {"bus_v1_city", "bus_v1_crosstown", "bus_v1_full"}
+    for quest_id in bus_ids:
+        assert quest_econ.GATED_TIERS.get(quest_id) == "mid", (
+            f"{quest_id}: 没有登记为中技能受闸（现在是 {quest_econ.GATED_TIERS.get(quest_id)}）"
+        )
+
+    rows = {row.name: row for row in quest_econ.all_quests()}
+    for quest_id in bus_ids:
+        assert quest_id in rows, f"quest_econ 看不见 {quest_id}（模板形状变了？）"
+        row = rows[quest_id]
+        assert quest_econ.is_gated(row), f"{quest_id} 没有受闸"
+        assert quest_econ.within_band(row), (
+            f"{quest_id}: {row.per_hour_mid:.0f} $/h 越出中技能带"
+        )
+
+    def gated_ids() -> set[str]:
+        return {row.name for row in quest_econ.all_quests() if quest_econ.is_gated(row)}
+
+    assert bus_ids <= gated_ids(), "三条 bus 没有全部进入受闸集合"
+    monkeypatch.delitem(quest_econ.GATED_TIERS, "bus_v1_city")
+    assert "bus_v1_city" not in gated_ids(), (
+        "从受闸清单删掉 bus_v1_city 后它仍然被算作受闸 —— 闸门没有真的读清单"
+    )
+
+
+def test_bus_s5b_settlement_is_dynamic_and_wired_to_the_bus_module():
+    """静态接线：config 声明 dynamic + bus 校验器；结算只走 Player.Functions / QuestSettle。"""
+    config = (QUEST / "config" / "quests" / "quest_bus.lua").read_text(encoding="utf-8")
+    server_src = SERVER.read_text(encoding="utf-8")
+    rewards_src = (QUEST / "server" / "quest_rewards.lua").read_text(encoding="utf-8")
+    manager_src = (QUEST / "server" / "quest_manager.lua").read_text(encoding="utf-8")
+
+    assert "validator_id = 'validate_bus_stop'" in config
+    assert "dwell_sec = 3.0" in config
+    assert "max_speed_mps = 2.0" in config
+    assert "dynamic = true" in config, "bus 模板必须声明 dynamic，否则 QuestRewards 会再发一次固定金额"
+    assert "rewards.dynamic == true then return true" in rewards_src
+    assert "template.rewards.dynamic == true then" in manager_src, (
+        "quest_manager 必须跳过 dynamic 模板的通用 0 元回执，否则一次完成会有两张账单"
+    )
+
+    assert "QuestValidators.Register('validate_bus_stop', BusShift.ValidateStop)" in server_src
+    assert "function BusShift.SettleShiftFare" in server_src
+    assert "QuestShiftCommon.CallPlayer(\n                Player, 'AddMoney', 'bank'" in server_src
+    assert "Player.Functions.AddRep" in server_src
+    assert "QuestSettle.Issue" in server_src
+    settle_body = server_src[server_src.index("function BusShift.SettleShiftFare"):]
+    settle_body = settle_body[: settle_body.index("\nend\n") + 5]
+    assert "AddMoney" in settle_body and "RemoveMoney" not in settle_body, (
+        "结算只该入账，不该在完工路径再扣一次钱"
+    )
 
 
 def test_bus_shift_uses_existing_channels_without_new_net_events():

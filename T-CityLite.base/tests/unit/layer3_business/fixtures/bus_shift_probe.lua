@@ -38,11 +38,57 @@ for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) d
 end
 local pools = assert(loadfile(CONFIG_RES .. '/config/quests/address_pools.lua'))()
 
+-- S5b：真加载校验器注册表与 payload 合成，让 bus_shift 的
+-- QuestValidators.Register('validate_bus_stop', ...) 真的执行。
+local validatorsSource = lib.load_source(RES .. '/server/quest_validators.lua')
+assert(load(validatorsSource, '@quest_validators.lua'))()
+local stepGateSource = lib.load_source(RES .. '/server/quest_step_gate.lua')
+assert(load(stepGateSource, '@quest_step_gate.lua'))()
+
 local results = {}
 
 local state = lib.shift_state()
+state.advanceCalls = {}
 local newVehicleEntity = lib.taxi_vehicle_factory(state)
 local rig = lib.shift_timer_rig(state)
+
+--- 找到模板里 stepId 的下一步 id（模拟 quest_manager 的 onStepCompleted 第 4 参）。
+local function nextStepIdOf(questId, stepId)
+    local template = templateById[questId]
+    for index, step in ipairs(template and template.steps or {}) do
+        if step.id == stepId then
+            local nextStep = template.steps[index + 1]
+            return nextStep and nextStep.id or nil
+        end
+    end
+    return nil
+end
+
+--- quest_manager 桩：到站监视器会调 AdvanceStep 推进，探针据此记录并广播
+--- quest:server:onStepCompleted（真实实现同样在推进后广播）。
+local questManagerStub = {
+    FailQuest = function(source, questId, reason)
+        state.failCalls[#state.failCalls + 1] = {
+            source = source, questId = questId, reason = reason,
+        }
+        return true
+    end,
+    AbandonQuest = function(source, questId)
+        state.abandonCalls[#state.abandonCalls + 1] = {
+            source = source, questId = questId,
+        }
+        return true
+    end,
+    AdvanceStep = function(citizenid, questId, stepId, data)
+        local nextStepId = nextStepIdOf(questId, stepId)
+        state.advanceCalls[#state.advanceCalls + 1] = {
+            citizenid = citizenid, questId = questId, stepId = stepId,
+            data = data, nextStepId = nextStepId,
+        }
+        lib.fire(state, 'quest:server:onStepCompleted', citizenid, questId, stepId, nextStepId)
+        return true
+    end,
+}
 
 local captured = lib.shift_environment(state, {
     common_source = commonSource,
@@ -53,6 +99,7 @@ local captured = lib.shift_environment(state, {
     model = 'bus',
     model_hash = 1938957379,   -- 服务端复验会比对 modelHash('bus') 与实体模型
     schedule = rig.schedule,
+    extra_stubs = { QuestManager = questManagerStub },
 })
 
 local function check(name, ok, detail) lib.check(results, name, ok, detail) end
@@ -105,6 +152,48 @@ local function validatorSteps(template)
         if step.type == 'validator' then steps[#steps + 1] = step end
     end
     return steps
+end
+
+--- 构造一次「报到 → 发车成功」的班次；返回 player / ped / record / 车辆实体。
+local function startBusShift(source, citizenid, questId, cash)
+    BusShift.Reset()
+    rig.reset()
+    state.advanceCalls = {}
+    state.clock = 0
+    local player, ped = busPlayer(source, citizenid, cash or 500)
+    lib.fire(state, 'quest:server:onStepCompleted', citizenid, questId, 'step_clock_in')
+    local request = lastSpawnRequest()
+    local spawned, entity = simulateClientSpawn(source, request)
+    local record = BusShift.GetShiftBus(citizenid, questId)
+    assert(spawned == true and record ~= nil, '班次发车失败（S5b 用例的前提）')
+    return player, ped, record, entity
+end
+
+--- 把玩家放进班次车并停在某一站（可偏移/给速度）。
+local function parkBusAt(ped, record, stopStep, dx, dy, speed)
+    local coords = stopStep.data.coords
+    local entity = record.entity
+    state.vehicles[ped] = entity
+    state.coords[entity] = lib.vector3(
+        coords.x + (dx or 0), coords.y + (dy or 0), coords.z)
+    state.speeds[entity] = speed or 0
+    return entity
+end
+
+--- 直线站距之和 × roadFactor（与 quest_econ 同口径），用于估算实际里程。
+local function routeDistanceM(template)
+    local points = { template.steps[1].data.coords }
+    for _, step in ipairs(validatorSteps(template)) do
+        points[#points + 1] = step.data.coords
+    end
+    points[#points + 1] = template.steps[1].data.coords
+    local total = 0
+    for index = 1, #points - 1 do
+        local a, b = points[index], points[index + 1]
+        total = total + math.sqrt(
+            (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2)
+    end
+    return total * BusShift.Config.roadFactor
 end
 
 -- ==============================================================
@@ -165,6 +254,38 @@ for questId, expectedCount in pairs(EXPECTED_STOPS) do
     check('BUS_STOPS_FROM_ADDRESS_POOLS_' .. questId, #problems == 0,
         table.concat(problems, '; '))
 end
+
+-- S5b 到站配置：每站必须走 bus 专用校验器，且服务端三条件（10 m / 2 m/s / 3 s）
+-- 真的写进 validator_data（ValidatorPayload 只透传 validator_data + 白名单）。
+local arrivalProblems = {}
+for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) do
+    for index, step in ipairs(validatorSteps(templateById[questId])) do
+        local data = step.data or {}
+        local vdata = data.validator_data or {}
+        if data.validator_id ~= 'validate_bus_stop' then
+            arrivalProblems[#arrivalProblems + 1] = ('%s 第 %d 站 validator_id=%s'):format(
+                questId, index, tostring(data.validator_id))
+        end
+        if tonumber(vdata.dwell_sec) ~= 3.0 then
+            arrivalProblems[#arrivalProblems + 1] = ('%s 第 %d 站 dwell_sec 不是 3'):format(
+                questId, index)
+        end
+        if tonumber(vdata.max_speed_mps) ~= 2.0 then
+            arrivalProblems[#arrivalProblems + 1] = ('%s 第 %d 站 max_speed_mps 不是 2'):format(
+                questId, index)
+        end
+        if tonumber(vdata.radius) ~= 10.0 or tonumber(data.radius) ~= 10.0 then
+            arrivalProblems[#arrivalProblems + 1] = ('%s 第 %d 站半径不是 10'):format(
+                questId, index)
+        end
+        if vdata.require_vehicle ~= true or data.in_vehicle ~= true then
+            arrivalProblems[#arrivalProblems + 1] = ('%s 第 %d 站没有要求坐班次车'):format(
+                questId, index)
+        end
+    end
+end
+check('BUS_STOP_ARRIVAL_CONFIG', #arrivalProblems == 0,
+    table.concat(arrivalProblems, '; '))
 
 -- 低阶取前 N 个：6 / 8 站路线必须是 10 站线的前缀。
 local function prefixMatches(shortQuestId, count)
@@ -652,5 +773,313 @@ check('BUS_ORPHAN_SWEEP_ONCE_ON_START',
         and state.exists[orphanOnStart] == false,
     ('scheduled=%d remaining=%d lines=%d exists=%s'):format(scheduled, #state.timers,
         #startupLogs, tostring(state.exists[orphanOnStart])))
+
+-- ==============================================================
+-- 10. S5b：到站判定（10 m / 2 m/s / 连续 3 s）
+-- ==============================================================
+
+-- 主 chunk 的局部变量已接近 Lua 的 200 上限；S5b 用例全部收进独立函数，
+-- 既避免解析失败，也让断言分组更清楚。
+local function runS5bChecks()
+-- 10.0 payload → validator 链路：配置里的三条件必须真的到得了 validate_bus_stop。
+local cidP = 'cid-bus0101'
+local playerP, pedP, recordP = startBusShift(21, cidP, 'bus_v1_city')
+local stopsP = validatorSteps(templateById.bus_v1_city)
+local payloadP = QuestStepGate.ValidatorPayload(stopsP[1])
+check('BUS_STOP_PAYLOAD_HAS_DWELL',
+    type(payloadP.coords) == 'table' and payloadP.coords.x ~= nil
+        and tonumber(payloadP.index) == 1
+        and tonumber(payloadP.dwell_sec) == 3.0
+        and tonumber(payloadP.max_speed_mps) == 2.0
+        and tonumber(payloadP.radius) == 10.0
+        and payloadP.require_vehicle == true,
+    ('coords=%s index=%s dwell=%s speed=%s radius=%s'):format(
+        tostring(type(payloadP.coords)), tostring(payloadP.index),
+        tostring(payloadP.dwell_sec), tostring(payloadP.max_speed_mps),
+        tostring(payloadP.radius)))
+
+local validatorOkP, validatorCodeP = BusShift.ValidateStop(21, payloadP,
+    { questId = 'bus_v1_city', citizenid = cidP })
+check('BUS_VALIDATOR_REJECTS_BEFORE_DWELL',
+    validatorOkP == false and validatorCodeP == 'dwell_not_met',
+    ('ok=%s code=%s'):format(tostring(validatorOkP), tostring(validatorCodeP)))
+
+-- 10.1 停稳 3 s：推进，且 progress_data 带 arrivedAt / dwellSec / onTime。
+parkBusAt(pedP, recordP, stopsP[1])
+local arrivalLogStart = #captured.output
+rig.step(10)
+local arrivalCall = state.advanceCalls[1]
+local arrivalData = arrivalCall and arrivalCall.data or {}
+check('BUS_ARRIVAL_DWELL_3S_ADVANCES',
+    #state.advanceCalls == 1 and arrivalCall ~= nil
+        and arrivalCall.stepId == 'step_stop_01'
+        and arrivalCall.nextStepId == 'step_stop_02',
+    ('calls=%d step=%s next=%s'):format(#state.advanceCalls,
+        tostring(arrivalCall and arrivalCall.stepId),
+        tostring(arrivalCall and arrivalCall.nextStepId)))
+check('BUS_ARRIVAL_DWELL_3S_PROGRESS_DATA',
+    tonumber(arrivalData.dwellSec) and arrivalData.dwellSec >= 3.0
+        and type(arrivalData.arrivedAt) == 'number'
+        and arrivalData.onTime == true
+        and tonumber(arrivalData.passengers)
+        and arrivalData.passengers >= 1 and arrivalData.passengers <= 4,
+    ('dwell=%s arrivedAt=%s onTime=%s passengers=%s'):format(
+        tostring(arrivalData.dwellSec), tostring(arrivalData.arrivedAt),
+        tostring(arrivalData.onTime), tostring(arrivalData.passengers)))
+local arrivalLogs = lib.logs(captured, '[bus] 到站', arrivalLogStart)
+check('BUS_ARRIVAL_LOG_LINE',
+    #arrivalLogs == 1
+        and arrivalLogs[1]:find('站=1/6', 1, true) ~= nil
+        and arrivalLogs[1]:find('站名=' .. stopsP[1].data.label, 1, true) ~= nil
+        and arrivalLogs[1]:find('停靠=3.0s', 1, true) ~= nil
+        and arrivalLogs[1]:find('准点=true', 1, true) ~= nil
+        and arrivalLogs[1]:find('乘客=', 1, true) ~= nil,
+    ('lines=%d: %s'):format(#arrivalLogs, table.concat(arrivalLogs, ' | ')))
+
+-- 到站记录之后，validator 才允许客户端上报（防抢跑闸的放行侧）。
+local arrivedOkP, arrivedCodeP = BusShift.ValidateStop(21, payloadP,
+    { questId = 'bus_v1_city', citizenid = cidP })
+check('BUS_VALIDATOR_ACCEPTS_ARRIVED_STOP',
+    arrivedOkP == true and arrivedCodeP == 'ok',
+    ('ok=%s code=%s'):format(tostring(arrivedOkP), tostring(arrivedCodeP)))
+
+-- 10.2 只停 2.5 s：不推进（掉出条件后清零）。
+local cidQ = 'cid-bus0102'
+local playerQ, pedQ, recordQ = startBusShift(22, cidQ, 'bus_v1_city')
+local stopsQ = validatorSteps(templateById.bus_v1_city)
+parkBusAt(pedQ, recordQ, stopsQ[1])
+rig.step(5)   -- 500 ms × 5 = 2.5 s（含首拍计时的 2.0 s 连续满足）
+local away = stopsQ[2].data.coords
+state.coords[recordQ.entity] = lib.vector3(away.x, away.y, away.z)
+rig.step(10)
+check('BUS_ARRIVAL_2_5S_DOES_NOT_ADVANCE', #state.advanceCalls == 0,
+    ('calls=%d'):format(#state.advanceCalls))
+
+-- 10.3 距站 12 m：不推进。
+local cidR = 'cid-bus0103'
+local playerR, pedR, recordR = startBusShift(23, cidR, 'bus_v1_city')
+local stopsR = validatorSteps(templateById.bus_v1_city)
+parkBusAt(pedR, recordR, stopsR[1], 12.0, 0.0, 0)
+rig.step(10)
+check('BUS_ARRIVAL_12M_DOES_NOT_ADVANCE', #state.advanceCalls == 0,
+    ('calls=%d'):format(#state.advanceCalls))
+
+-- 10.4 车速 3 m/s：不推进。
+local cidS = 'cid-bus0104'
+local playerS, pedS, recordS = startBusShift(24, cidS, 'bus_v1_city')
+local stopsS = validatorSteps(templateById.bus_v1_city)
+parkBusAt(pedS, recordS, stopsS[1], 0.0, 0.0, 3.0)
+rig.step(10)
+check('BUS_ARRIVAL_3MPS_DOES_NOT_ADVANCE', #state.advanceCalls == 0,
+    ('calls=%d'):format(#state.advanceCalls))
+
+-- ==============================================================
+-- 11. S5b：准点分档 / 乘客系数 / 6 行账单 / rep
+-- ==============================================================
+
+local onTimeClass, onTimeFlag = BusShift.ClassifyTiming(100000, 100000)
+local lateClass, lateFlag = BusShift.ClassifyTiming(126000, 100000)
+local earlyClass, earlyFlag = BusShift.ClassifyTiming(59000, 100000)
+local edgeClass, edgeFlag = BusShift.ClassifyTiming(125000, 100000)
+check('BUS_PUNCTUALITY_CLASSES',
+    onTimeClass == 'on_time' and onTimeFlag == true
+        and lateClass == 'late' and lateFlag == false
+        and earlyClass == 'early' and earlyFlag == true
+        and edgeClass == 'on_time' and edgeFlag == true,
+    ('on=%s late=%s early=%s edge=%s'):format(
+        onTimeClass, lateClass, earlyClass, edgeClass))
+check('BUS_EARLY_COUNTS_AS_ON_TIME', earlyFlag == true,
+    ('early onTime=%s'):format(tostring(earlyFlag)))
+
+check('BUS_FARE_COEFFICIENT_EXTREMES',
+    BusShift.FareCoefficient(0, 8) == 0.9
+        and math.abs(BusShift.FareCoefficient(32, 8) - 1.1) < 1e-9
+        and math.abs(BusShift.FareCoefficient(16, 8) - 1.0) < 1e-9,
+    ('empty=%.3f full=%.3f half=%.3f'):format(
+        BusShift.FareCoefficient(0, 8), BusShift.FareCoefficient(32, 8),
+        BusShift.FareCoefficient(16, 8)))
+
+local rollOk = true
+for _ = 1, 100 do
+    local rolled = BusShift.RollPassengers()
+    if rolled < 1 or rolled > 4 or rolled ~= math.floor(rolled) then rollOk = false end
+end
+check('BUS_PASSENGER_ROLL_RANGE', rollOk, 'RollPassengers 必须稳定返回 1..4')
+
+-- 计划里的样例：8 站 / 7 站准点 / 16 人 / 6.9 km → 6 行 30+320+105+7-36+0 = 426。
+local sampleFare = BusShift.ComputeFare({
+    stops = 8, onTimeStops = 7, passengers = 16, distanceM = 6900,
+})
+local sampleSum = 0
+for _, row in ipairs(sampleFare.rows) do sampleSum = sampleSum + row.amount end
+check('BUS_FARE_SIX_ROWS_SUM',
+    #sampleFare.rows == 6 and sampleSum == sampleFare.net and sampleFare.net == 426
+        and sampleFare.rows[1].amount == 30
+        and sampleFare.rows[2].amount == 320
+        and sampleFare.rows[3].amount == 105
+        and sampleFare.rows[4].amount == 7
+        and sampleFare.rows[5].amount == -36
+        and sampleFare.rows[6].amount == 0,
+    ('rows=%d sum=%s net=%s amounts=%s'):format(#sampleFare.rows,
+        tostring(sampleSum), tostring(sampleFare.net),
+        table.concat((function()
+            local amounts = {}
+            for _, row in ipairs(sampleFare.rows) do amounts[#amounts + 1] = tostring(row.amount) end
+            return amounts
+        end)(), ',')))
+check('BUS_FARE_ROW_IDS',
+    sampleFare.rows[1].id == 'base' and sampleFare.rows[2].id == 'stops'
+        and sampleFare.rows[3].id == 'punctuality'
+        and sampleFare.rows[4].id == 'distance'
+        and sampleFare.rows[5].id == 'commission'
+        and sampleFare.rows[6].id == 'tax',
+    table.concat((function()
+        local ids = {}
+        for _, row in ipairs(sampleFare.rows) do ids[#ids + 1] = row.id end
+        return ids
+    end)(), ','))
+
+check('BUS_REP_FULL_AT_7_OF_8', BusShift.ComputeRep(7, 8, 25) == 25,
+    tostring(BusShift.ComputeRep(7, 8, 25)))
+check('BUS_REP_HALF_AT_3_OF_8', BusShift.ComputeRep(3, 8, 25) == 12,
+    tostring(BusShift.ComputeRep(3, 8, 25)))
+check('BUS_REP_FULL_AT_EXACTLY_80_PERCENT', BusShift.ComputeRep(4, 5, 25) == 25,
+    tostring(BusShift.ComputeRep(4, 5, 25)))
+
+-- 三条路线 $/h：用真实站距 + 中技能目标车速（城区 13 m/s、横贯 17、全城 18），
+-- 加上每站 3 s 停靠与 31 s 固定开销（与 quest_econ 同口径）。
+local representativeSpeeds = {
+    bus_v1_city = 13.0,
+    bus_v1_crosstown = 17.0,
+    bus_v1_full = 18.0,
+}
+local hourlyProblems = {}
+for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) do
+    local template = templateById[questId]
+    local stopCount = #validatorSteps(template)
+    local distanceM = routeDistanceM(template)
+    local fare = BusShift.ComputeFare({
+        stops = stopCount,
+        onTimeStops = stopCount,
+        passengers = 2.5 * stopCount,
+        distanceM = distanceM,
+    })
+    local seconds = distanceM / representativeSpeeds[questId]
+        + stopCount * BusShift.Config.dwellSec + 31
+    local perHour = fare.net / seconds * 3600
+    hourlyProblems[#hourlyProblems + 1] = ('%s=$%d %.0f$/h'):format(
+        questId, fare.net, perHour)
+    if perHour < 3100 or perHour > 3400 then
+        hourlyProblems[#hourlyProblems + 1] = ('%s 越带 %.0f'):format(questId, perHour)
+    end
+end
+check('BUS_HOURLY_TARGET_3100_3400',
+    #hourlyProblems == 3, table.concat(hourlyProblems, ' '))
+
+-- ==============================================================
+-- 12. S5b：完整线路结算（6 行 + rep + 日志可复算）
+-- ==============================================================
+
+local cidT = 'cid-bus0105'
+local playerT, pedT, recordT = startBusShift(25, cidT, 'bus_v1_city')
+local templateT = templateById.bus_v1_city
+local stopsT = validatorSteps(templateT)
+local settleLogStart = #captured.output
+for index = 1, #stopsT do
+    local current = BusShift.GetShiftBus(cidT, 'bus_v1_city')
+    parkBusAt(pedT, current, stopsT[index])
+    rig.step(10)
+end
+local recordAfterT = BusShift.GetShiftBus(cidT, 'bus_v1_city')
+recordAfterT.odometerM = routeDistanceM(templateT)
+
+local onTimeT, passengersT = 0, 0
+for index = 1, #stopsT do
+    local arrival = recordAfterT.arrivals and recordAfterT.arrivals[index]
+    if arrival and arrival.onTime then onTimeT = onTimeT + 1 end
+    if arrival then passengersT = passengersT + (tonumber(arrival.passengers) or 0) end
+end
+local expectedT = BusShift.ComputeFare({
+    stops = #stopsT, onTimeStops = onTimeT,
+    passengers = passengersT, distanceM = recordAfterT.odometerM,
+})
+local bankBeforeT = playerT.money.bank
+lib.fire(state, 'quest:server:onQuestCompleted', cidT, 'bus_v1_city')
+local settledT = state.settled[#state.settled]
+local settledSumT = 0
+if settledT then
+    for _, row in ipairs(settledT.receipt.rows) do settledSumT = settledSumT + row.amount end
+end
+check('BUS_SETTLEMENT_SIX_ROWS',
+    settledT ~= nil and #settledT.receipt.rows == 6
+        and settledSumT == settledT.receipt.net
+        and settledT.receipt.net == expectedT.net,
+    ('receipt=%s rows=%s sum=%s net=%s expected=%s'):format(
+        tostring(settledT ~= nil), tostring(settledT and #settledT.receipt.rows),
+        tostring(settledSumT), tostring(settledT and settledT.receipt.net),
+        tostring(expectedT.net)))
+check('BUS_SETTLEMENT_PAYS_NET_AND_REFUNDS_DEPOSIT',
+    playerT.money.bank == bankBeforeT + expectedT.net
+        and playerT.money.cash == 500,
+    ('bank=%s expected=%s cash=%s'):format(
+        tostring(playerT.money.bank), tostring(bankBeforeT + expectedT.net),
+        tostring(playerT.money.cash)))
+check('BUS_SETTLEMENT_FULL_REP',
+    onTimeT == #stopsT and playerT.rep.bus == 25,
+    ('onTime=%d/%d rep=%s'):format(onTimeT, #stopsT, tostring(playerT.rep.bus)))
+local settleLogsT = lib.logs(captured, '[bus] 结算', settleLogStart)
+local logBase, logStops, logBonus, logDistance, logCommission, logTax, logNet =
+    (settleLogsT[1] or ''):match(
+        '起步=%$(%d+) 站数=%$(%d+) 准点=%$(%d+) 里程=%$(%d+) '
+        .. '抽成=%$(%d+) 税=%$(%d+) 净=%$(%d+)')
+local logSum = tonumber(logBase or 0) + tonumber(logStops or 0)
+    + tonumber(logBonus or 0) + tonumber(logDistance or 0)
+    - tonumber(logCommission or 0) - tonumber(logTax or 0)
+check('BUS_SETTLEMENT_LOG_RECOMPUTABLE',
+    #settleLogsT == 1 and tonumber(logNet) == expectedT.net and logSum == tonumber(logNet)
+        and settleLogsT[1]:find(('准点率=%d/%d'):format(onTimeT, #stopsT), 1, true) ~= nil
+        and settleLogsT[1]:find(('乘客=%d'):format(passengersT), 1, true) ~= nil
+        and settleLogsT[1]:find('里程=', 1, true) ~= nil,
+    ('lines=%d net=%s logNet=%s sum=%s: %s'):format(#settleLogsT,
+        tostring(expectedT.net), tostring(logNet), tostring(logSum),
+        table.concat(settleLogsT, ' | ')))
+
+-- 12b. 准点率 < 80% → rep 减半（8 站里 5 站 late，3 站准时 → 12）。
+local cidU = 'cid-bus0106'
+local playerU, pedU, recordU = startBusShift(26, cidU, 'bus_v1_crosstown')
+local templateU = templateById.bus_v1_crosstown
+local stopsU = validatorSteps(templateU)
+for index = 1, #stopsU do
+    local current = BusShift.GetShiftBus(cidU, 'bus_v1_crosstown')
+    parkBusAt(pedU, current, stopsU[index])
+    if index > 3 then
+        -- 准点目标以上一站到达为基准：只加固定延迟会被「基准也一起后移」稀释
+        -- （prev 越大，ratio 越接近 1）。这里按 10 倍递增跳时钟，保证每一站都 late。
+        state.clock = state.clock + 1000000 * (10 ^ (index - 4))
+    end
+    rig.step(10)
+end
+local recordAfterU = BusShift.GetShiftBus(cidU, 'bus_v1_crosstown')
+recordAfterU.odometerM = routeDistanceM(templateU)
+local onTimeU, lateU = 0, 0
+local timingU = {}
+for index = 1, #stopsU do
+    local arrival = recordAfterU.arrivals and recordAfterU.arrivals[index]
+    if arrival then
+        timingU[#timingU + 1] = ('%d:%s'):format(index, tostring(arrival.timingClass))
+        if arrival.onTime then onTimeU = onTimeU + 1 else lateU = lateU + 1 end
+    end
+end
+local bankBeforeU = playerU.money.bank
+lib.fire(state, 'quest:server:onQuestCompleted', cidU, 'bus_v1_crosstown')
+check('BUS_SETTLEMENT_HALF_REP_ON_LOW_PUNCTUALITY',
+    onTimeU == 3 and lateU == 5 and playerU.rep.bus == 12
+        and playerU.money.bank > bankBeforeU,
+    ('onTime=%d late=%d rep=%s bank=%s timing=%s'):format(onTimeU, lateU,
+        tostring(playerU.rep.bus), tostring(playerU.money.bank),
+        table.concat(timingU, ',')))
+end
+
+runS5bChecks()
 
 lib.emit(results)

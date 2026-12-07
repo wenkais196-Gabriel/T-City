@@ -95,6 +95,12 @@ GATED_TIERS = {
     "garbage_v1_full": "low",
     "recycle_run": "low",
     "news_report": "low",
+    # S5b #555：公交三条进闸。计划 18-bus-slice-s5.md §2 拍板中技能档
+    # （3,000–4,500）：要求 bus 职业 + 驾照前置，不是随手可接的入门活。
+    # 模板里的 money 是「2.5 人/站、全部准点」的账单净额估算；真实发放是动态的。
+    "bus_v1_city": "mid",
+    "bus_v1_crosstown": "mid",
+    "bus_v1_full": "mid",
     # 欧卡物流 9 条：短途/单件/无货损 → low；重型/冷链/有货损或时效 → mid
     "euro_trucking_steel": "low",
     "euro_trucking_heavy_trailer": "mid",

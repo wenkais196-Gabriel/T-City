@@ -7,6 +7,8 @@
 
 local RES = arg[1] or error('need resource dir')
 local CONFIG = arg[2] or error('need config filename, e.g. quest_garbage.lua')
+-- 第三条路线形状（bus S5b）改用 bus 专用校验器；未指定时按 garbage 的默认值。
+local EXPECTED_VALIDATOR = arg[3] or 'validate_route_stop'
 
 local OUT = {}
 local function emit(...)
@@ -44,7 +46,7 @@ for questIndex, quest in ipairs(quests) do
             local vdata = data.validator_data or {}
             local expectedIndex = #validatorSteps + 1
             if vdata.index ~= expectedIndex then orderOk = false end
-            if data.validator_id ~= 'validate_route_stop' then metaOk = false end
+            if data.validator_id ~= EXPECTED_VALIDATOR then metaOk = false end
             if type(vdata.job) ~= 'string' or vdata.require_duty ~= true then metaOk = false end
             if type(data.coords) ~= 'table' then metaOk = false end
             -- 校验器只拿 validator_data + 白名单 meta；coords 不在白名单里，
@@ -82,7 +84,8 @@ for questIndex, quest in ipairs(quests) do
     local requireJob = (quest.conditions and quest.conditions.require_job) or 'nil'
     emit('TASK_' .. questIndex, quest.id, #validatorSteps, tostring(money.min), tostring(money.max),
         repKey, repValue, quest.level, tostring(orderOk), tostring(metaOk), firstType, lastType, job,
-        tostring(tagJob), tostring(requireJob))
+        tostring(tagJob), tostring(requireJob),
+        tostring(quest.rewards and quest.rewards.dynamic == true))
 end
 
 io.write(table.concat(OUT, '\n'), '\n')
