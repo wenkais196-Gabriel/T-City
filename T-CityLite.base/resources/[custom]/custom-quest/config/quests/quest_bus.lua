@@ -17,8 +17,12 @@
 -- 站台判定沿用 S5b 现网：到站 10 m、停靠 3 s、车速 < 2 m/s；这些阈值只在
 -- server/bus_shift.lua 的 BusShift.Config 里维护一份，配置不另抄。
 --
--- 押金 / 交班时限 / 回收：deposit = 150、conditions.max_minutes = 30，
--- 四结局与双侧回收全部走 server/quest_shift_common.lua。
+-- 押金 / 交班时限 / 回收：deposit = 150；南环 max_minutes = 30、西线 35
+-- （2026-12-07 真机：南环整趟 ≈15 min；西线 21 站按同速外推 ≈29 min，30 min 只剩
+--  1 min 交班余量，故放宽到 35 min）。四结局与双侧回收全部走 server/quest_shift_common.lua。
+--
+-- 实测标定（#570）：两条线都带模板顶层 `travelMin`（每趟实测总分钟数）。quest_econ
+-- 只对填了它的模板改用实测口径；没有真机数据的模板不许填，继续走距离估算。
 
 -- 总站车位（S5a 按公交总站院子实测的横排并停车位）：
 --   * 车头朝南（h ≈ 178°），相邻车位沿 x 差 3.31 m；
@@ -183,6 +187,9 @@ return {
         category = 'civilian',
         level = 1,
         required_tags = { role = 'civilian', job = 'bus' },
+        -- 2026-12-07 真机：南环整趟 ≈15 min（4.4 km / 10 站，含进站减速、停稳与起步）。
+        -- 这是 quest_econ 的实测口径来源；改站点数/路线后必须重新真机标定。
+        travelMin = 15,
         conditions = {
             cooldown_hours = 0, min_police = 0, daily_limit = 8,
             require_job = 'bus', max_minutes = 30,
@@ -192,8 +199,10 @@ return {
         rewards = {
             -- 静态值是 quest_econ 的估算输入（2.5 人/站、全部准点时 6 行账单净额）；
             -- dynamic=true 时由 bus_shift.lua 按账单发，QuestRewards 不会再发一次。
+            -- #570 重定价（实测 15 min 口径）：起步 $40 + 站数 $75×N×系数 + 准点 $15/站
+            -- + 里程 $1/km，抽成 10%；净额 $883 → 3,532 $/h。
             dynamic = true,
-            money = { type = 'bank', min = 375, max = 375 },
+            money = { type = 'bank', min = 883, max = 883 },
             rep = { bus = 25 },
         },
         steps = buildSteps(LINES.south),
@@ -210,14 +219,18 @@ return {
         category = 'civilian',
         level = 2,
         required_tags = { role = 'civilian', job = 'bus' },
+        -- 2026-12-07 按南环同一有效速度外推 ≈29 min（9.0 km / 21 站）；首跑真机后按实测修正。
+        travelMin = 29,
         conditions = {
             cooldown_hours = 0, min_police = 0, daily_limit = 8,
-            require_job = 'bus', max_minutes = 30,
+            require_job = 'bus', max_minutes = 35,
         },
         deposit = 150,
         rewards = {
+            -- #570 重定价（实测 29 min 口径）：净额 $1,812 → 3,749 $/h。
+            -- 公式与南环同价，差异来自站数/里程；限额放到 35 min 是为 29 min 行程留交班余量。
             dynamic = true,
-            money = { type = 'bank', min = 757, max = 757 },
+            money = { type = 'bank', min = 1812, max = 1812 },
             rep = { bus = 25 },
         },
         steps = buildSteps(LINES.west),

@@ -108,22 +108,48 @@ review_by: 2027-06-30
 
 ## 3. 计费与受闸
 
-两条线共用 `T-CityLite.base/resources/[custom]/custom-quest/server/bus_shift.lua` 的 6 行账单公式：
+两条线共用 `T-CityLite.base/resources/[custom]/custom-quest/server/bus_shift.lua` 的 6 行账单公式
+（#570 按实测时长重定价，公式结构未动）：
 
 ```
-起步 $30 + 站数 $21×N×系数 + 准点 $15×站 + 里程 $1/km − 抽成 10% − 税 0
+起步 $40 + 站数 $75×N×系数 + 准点 $15×站 + 里程 $1/km − 抽成 10% − 税 0
 ```
 
-`quest_econ` 估算（2.5 人/站、全部准点、站距 ×1.4 / 15 m/s + 交互 + 25 s 开销）：
+`quest_econ` 按模板顶层 `travelMin`（实测整趟分钟数，2.5 人/站、全部准点）折算：
 
-| 线路 | 站数 | 路程 | 估时 | 计划净额 | $/h |
+| 线路 | 站数 | 路程 | 实测时长 | 计划净额 | $/h |
 |---|---:|---:|---:|---:|---:|
-| `bus_v1_city` 南环 | 10 | 4.86 km | 5.9 min | $375 | 3,803 |
-| `bus_v2_west` 西线 | 21 | 9.01 km | 10.5 min | $757 | 4,314 |
+| `bus_v1_city` 南环 | 10 | 4.86 km | 15 min（真机） | $883 | 3,532 |
+| `bus_v2_west` 西线 | 21 | 9.01 km | 29 min（同速外推） | $1,812 | 3,749 |
 
 两条线都登记进 `tools/dev/quest_econ.py` 的中技能受闸清单（3,000–4,500 $/h，
-容差 ±400）。`bus_v1_crosstown` / `bus_v1_full` 随单站票价从 $40 调到 $21 一起退场，
+容差 ±400）。`bus_v1_crosstown` / `bus_v1_full` 随单站票价调整一起退场，
 受闸总数 21 → 20。
+
+### 3.1 实测标定（#570，2026-12-07）
+
+真机跑完南环 10 站后的服务端结算原行：
+
+```
+[bus] 结算 线=南环 总站数=10 起步=$30 站数=$213 准点=$150 里程=$4 抽成=$25 税=$0
+      净=$372 准点率=10/10 乘客=23 里程=4.4km
+```
+
+| 口径 | 里程 | 用时 | 净额 | $/h |
+|---|---:|---:|---:|---:|
+| 闸门旧估算（距离 ÷ 54 km/h） | 4.86 km | 5.9 min | $375 | 3,803 |
+| 真机（南环，10 站全准点） | 4.4 km | ≈15 min | $372 | **≈1,490** |
+| 重定价后（同一趟，实测 15 min） | 4.4 km | 15 min | ≈$880 | ≈3,530 |
+
+差异的根因是**有效速度**：进站减速、停稳 3 s、起步与路口让公交平均只有 ≈18 km/h，
+而 `quest_econ` 默认按 54 km/h 估。现在两条公交模板都在模板表里写 `travelMin`
+（南环 15、西线按同一速度外推 29），`quest_econ` 对有这个字段的模板直接采用实测
+分钟数；其它 18 条受闸任务仍走默认距离估算（`--list` 的「口径」列可区分）。
+
+西线 21 站实测行程约 29 min，原来的 30 min 交班时限只剩 1 min 余量，因此
+`bus_v2_west.conditions.max_minutes` 放宽到 **35 min**（南环仍是 30 min）。
+反向用例在 `T-CityLite.base/tests/architecture/test_quest_economy.py`：把 `travelMin`
+改成 1 或删掉，该线必须分别因「远超上限带」和「回落乐观估算」被闸门抓红。
 
 ## 4. 与开源参考的差异
 
@@ -146,7 +172,7 @@ M4_BusJob（South Loop / Vespucci Line）与 qb-busjob 的站表都是**手摆�
 | 服务端 | `T-CityLite.base/resources/[custom]/custom-quest/server/bus_shift.lua` | `BUS_QUEST_IDS` 两条；`busShiftStopSteps` 保留 `h/side/line/index_total`；到站/结算日志带线路名 |
 | 客户端 | `T-CityLite.base/resources/[custom]/custom-quest/client/quest_bus_client.lua` | HUD `线=南环 站 3/10 · 站名`；停稳文案带站名；`h/coords` 只透传 |
 | 探针 | `T-CityLite.base/tests/unit/layer3_business/fixtures/bus_shift_probe.lua` | 两条线各一组几何断言 + 三条边界 |
-| 经济 | `tools/dev/quest_econ.py` | 展开 `buildSteps(LINES.*)`；受闸清单换成两条环线 |
+| 经济 | `tools/dev/quest_econ.py` | 展开 `buildSteps(LINES.*)`；支持模板 `travelMin` 实测覆盖（#570）；受闸清单换成两条环线 |
 | 文档 | `docs/plan/jobs-content/19-bus-route-design.md` | 本文件 |
 
 ## 6. 验收

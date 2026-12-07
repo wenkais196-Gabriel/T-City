@@ -5,19 +5,20 @@
    每站 h 在 0–360 且步骤保留 heading/side/line，对向站与本向站 12–15 m，
    任意两站相距 >3 m；
 2. 两条路线都有 3 个带朝向的总站车位（2026-12-07 真机重新选址，总站 60 m 内）、``deposit = 150``、
-   ``conditions.max_minutes = 30``；每站走 ``validate_bus_stop``，带
+   ``max_minutes`` 南环 30 / 西线 35（#570 实测行程 29 min）；每站走 ``validate_bus_stop``，带
    ``dwell_sec=3 / max_speed_mps=2 / radius=10 / require_vehicle``；
 3. 报到推进 → 复用既有 route stop 通道（``quest:client:nodeValidator`` / phase=spawn_bus）
    请求客户端生成；客户端回报后登记 1 次 + 临时钥匙 + ``[bus] 发车 车位=N 车牌=BUS… 钥匙=ok``；
    重复报到不请求第二辆、不重复收押金；
 4. 押金 $150：收取 / 正常交班全退 / 主动放弃退半 / 超时没收 / 掉线全退 / 重启全退；
-5. 30 分钟交班时限；四结局都走 registry 回收 + 客户端 ``spawn_bus_cleanup``；
+5. 交班时限南环 30 / 西线 35 分钟；四结局都走 registry 回收 + 客户端 ``spawn_bus_cleanup``；
 6. 启动孤儿清扫只删 BUS 前缀，一次、不轮询；
 7. 发车失败（车位全满 / off_bay / net_sync_timeout / 押金不足）可见且退押金；
 8. **S5b 到站**：服务端每 500 ms 采样，车距 ≤ 10 m + 车速 < 2 m/s 连续 ≥ 3 s 才推进；
    2.5 s / 12 m / 3 m/s 都不推进；到站写 arrivedAt / dwellSec / onTime / passengers 并打日志；
-9. **S5b/S5c 结算**：起步 $30 + 站数 $21×N×系数 + 准点 $15×站 + 里程 $1/km − 抽成 10% − 税 0，
-   6 行相加 == 净额；两条环线 $/h 在 3,000–4,500；准点率 ≥80% rep 全额，否则减半；
+9. **S5b/S5c 结算**：起步 $40 + 站数 $75×N×系数 + 准点 $15×站 + 里程 $1/km − 抽成 10% − 税 0
+   （#570 按实测时长重定价），6 行相加 == 净额；两条环线按模板实测分钟数（15 / 29）
+   折算 $/h 在 3,000–4,500；准点率 ≥80% rep 全额，否则减半；
    ``rewards.dynamic`` 防止 QuestRewards 再发一次固定金额；
 10. 0 新 net event：服务端不注册 net event，客户端只监听既有 ``quest:client:nodeValidator``，
     上行复用 ``quest:server:nodeComplete``（nodeType=BUS_SPAWN_RESULT）；

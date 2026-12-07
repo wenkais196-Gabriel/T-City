@@ -5,13 +5,13 @@
 --   1. 站点：每站 label/district 非空、label 含 district、坐标与朝向是数字（坐标是否真属于
 --      原版站台表由 test_bus_shift.py 对 bus_stops.json 校验）；
 --      低阶路线（6 / 8 站）必须是最长路线（10 站）的前缀；
---   2. 总站：三条路线都有 4 个带朝向的车位，且都在 DEPOT 30 m 内；
---      deposit = 150、conditions.max_minutes = 30；
+--   2. 总站：两条路线都有 3 个带朝向的实测车位，且都在 DEPOT 60 m 内；
+--      deposit = 150、conditions.max_minutes = 南环 30 / 西线 35（#570 实测 29 min 行程）；
 --   3. 报到 → 走既有 route stop 通道（quest:client:nodeValidator / phase=spawn_bus）
 --      请求客户端生成；客户端回报后登记 1 次 + 临时钥匙 + `[bus] 发车 车位=N 车牌=BUS… 钥匙=ok`；
 --      重复报到不请求第二辆、不重复收押金；
 --   4. 押金 $150：收取 / 正常交班全退 / 主动放弃退半 / 超时没收 / 掉线全退 / 重启全退；
---   5. 30 分钟交班时限（deadlineAt - shiftStartedAt == 1800 s）；
+--   5. 交班时限按模板：南环 30 分钟（deadlineAt - shiftStartedAt == 1800 s），西线 35 分钟；
 --   6. 四结局都走 registry 回收 + 客户端 spawn_bus_cleanup；pending 释放走 fallback；
 --   7. 启动孤儿清扫只删 BUS 前缀，一次、不轮询；
 --   8. 发车失败（车位全满 / off_bay / net_sync_timeout / 押金不足）可见且退押金。
@@ -35,9 +35,13 @@ local templates = assert(loadfile(CONFIG_RES .. '/config/quests/quest_bus.lua'))
 local templateById = {}
 for _, template in ipairs(templates) do templateById[template.id] = template end
 -- S5c：默认功能场景跑 1 号线（南环），下面另给两条线各跑一组静态/边界用例。
+-- travelMin / maxMinutes 是 #570 的实测标定值；hourly 用例直接读模板里的 travelMin，
+-- 并核对它与这里的期望一致（防止模板改了数而探针仍按旧值算）。
 local LINE_SPECS = {
-    { questId = 'bus_v1_city', name = '南环', stops = 10, speed = 13.0, sourceBase = 70 },
-    { questId = 'bus_v2_west', name = '西线', stops = 21, speed = 17.0, sourceBase = 90 },
+    { questId = 'bus_v1_city', name = '南环', stops = 10,
+      travelMin = 15, maxMinutes = 30, sourceBase = 70 },
+    { questId = 'bus_v2_west', name = '西线', stops = 21,
+      travelMin = 29, maxMinutes = 35, sourceBase = 90 },
 }
 for _, spec in ipairs(LINE_SPECS) do
     assert(templateById[spec.questId], '缺少公交路线模板: ' .. spec.questId)
@@ -481,8 +485,14 @@ for _, spec in ipairs(LINE_SPECS) do
     if tonumber(template.deposit) ~= 150 then
         bayProblems[#bayProblems + 1] = questId .. ': deposit 不是 150'
     end
-    if not (template.conditions and tonumber(template.conditions.max_minutes) == 30) then
-        bayProblems[#bayProblems + 1] = questId .. ': max_minutes 不是 30'
+    local maxMinutes = template.conditions and tonumber(template.conditions.max_minutes)
+    if maxMinutes ~= spec.maxMinutes then
+        bayProblems[#bayProblems + 1] = ('%s: max_minutes=%s，期望 %d'):format(
+            questId, tostring(maxMinutes), spec.maxMinutes)
+    end
+    if tonumber(template.travelMin) ~= spec.travelMin then
+        bayProblems[#bayProblems + 1] = ('%s: travelMin=%s，期望 %d（实测标定值）'):format(
+            questId, tostring(template.travelMin), spec.travelMin)
     end
 end
 check('BUS_DEPOT_BAYS_DEPOSIT_AND_LIMIT', #bayProblems == 0,
@@ -1062,20 +1072,20 @@ for _ = 1, 100 do
 end
 check('BUS_PASSENGER_ROLL_RANGE', rollOk, 'RollPassengers 必须稳定返回 1..4')
 
--- 计划里的样例（S5c perStop=21）：8 站 / 7 站准点 / 16 人 / 6.9 km
--- → 6 行 30+168+105+7-21+0 = 289。
+-- 计划里的样例（#570 perStop=75 / base=40）：8 站 / 7 站准点 / 16 人 / 6.9 km
+-- 系数 = 0.9+16/(8×4)×0.2 = 1.0 → 6 行 40+600+105+7-65+0 = 687。
 local sampleFare = BusShift.ComputeFare({
     stops = 8, onTimeStops = 7, passengers = 16, distanceM = 6900,
 })
 local sampleSum = 0
 for _, row in ipairs(sampleFare.rows) do sampleSum = sampleSum + row.amount end
 check('BUS_FARE_SIX_ROWS_SUM',
-    #sampleFare.rows == 6 and sampleSum == sampleFare.net and sampleFare.net == 289
-        and sampleFare.rows[1].amount == 30
-        and sampleFare.rows[2].amount == 168
+    #sampleFare.rows == 6 and sampleSum == sampleFare.net and sampleFare.net == 687
+        and sampleFare.rows[1].amount == 40
+        and sampleFare.rows[2].amount == 600
         and sampleFare.rows[3].amount == 105
         and sampleFare.rows[4].amount == 7
-        and sampleFare.rows[5].amount == -21
+        and sampleFare.rows[5].amount == -65
         and sampleFare.rows[6].amount == 0,
     ('rows=%d sum=%s net=%s amounts=%s'):format(#sampleFare.rows,
         tostring(sampleSum), tostring(sampleFare.net),
@@ -1103,9 +1113,9 @@ check('BUS_REP_HALF_AT_3_OF_8', BusShift.ComputeRep(3, 8, 25) == 12,
 check('BUS_REP_FULL_AT_EXACTLY_80_PERCENT', BusShift.ComputeRep(4, 5, 25) == 25,
     tostring(BusShift.ComputeRep(4, 5, 25)))
 
--- 两条环线 $/h：用真实站距 + 各线代表车速（南环 13 m/s、西线 17 m/s），
--- 加上每站 3 s 停靠与 31 s 固定开销（与 quest_econ 同口径）。
--- 票价在 S5c 调过（perStop=21）；这里的带与受闸中技能带一致（3,000–4,500）。
+-- 两条环线 $/h：#570 起按模板的实测整趟分钟数（南环 15 / 西线 29）折算，
+-- 与 quest_econ 的实测口径一致；不再是「距离 ÷ 54 km/h + 停靠/开销」的乐观估算。
+-- 账单按 2.5 人/站、全部准点（与模板 rewards.money 的计划净额同口径）。
 local hourlyProblems = {}
 for _, spec in ipairs(LINE_SPECS) do
     local template = templateById[spec.questId]
@@ -1117,11 +1127,15 @@ for _, spec in ipairs(LINE_SPECS) do
         passengers = 2.5 * stopCount,
         distanceM = distanceM,
     })
-    local seconds = distanceM / spec.speed
-        + stopCount * BusShift.Config.dwellSec + 31
-    local perHour = fare.net / seconds * 3600
+    local measuredMin = tonumber(template.travelMin)
+    local seconds = (measuredMin or 0) * 60
+    local perHour = seconds > 0 and (fare.net / seconds * 3600) or 0
     hourlyProblems[#hourlyProblems + 1] = ('%s=$%d %.0f$/h'):format(
         spec.questId, fare.net, perHour)
+    if measuredMin ~= spec.travelMin then
+        hourlyProblems[#hourlyProblems + 1] = ('%s travelMin=%s 期望=%d'):format(
+            spec.questId, tostring(measuredMin), spec.travelMin)
+    end
     if perHour < 3000 or perHour > 4500 then
         hourlyProblems[#hourlyProblems + 1] = ('%s 越带 %.0f'):format(spec.questId, perHour)
     end

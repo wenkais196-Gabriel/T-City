@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **公交 $/h 估算按真机时长标定并重定价（#570）**：`tools/dev/quest_econ.py` 新增可选
+  模板字段 `travelMin`（整趟实测分钟数），有它就不再按「距离 ÷ 54 km/h」估算；`--list`
+  增加「口径」列（实测 / 距离）。2026-12-07 真机南环 10 站 ≈15 min（旧估算 5.9 min），
+  实际净 $372 ≈ 1,490 $/h，只有中技能带下限的一半。两条环线按实测 15 / 29 min 重定价：
+  起步 $30 → $40、站数票价 $21 → $75/站，净额 $883 / $1,812 → **3,532 / 3,749 $/h**；
+  西线 `max_minutes` 30 → 35（29 min 行程留交班余量）。新增反向用例：`travelMin = 1`
+  或删掉字段，闸门必须变红。只改两条公交线，其它 18 条受闸任务数字未动。
 - **公交到站判定在真机不成立（#564）**：服务端采样不再只认 `GetVehiclePedIsIn` / 句柄相等 ——
   新增「班次车座位反查 → `GetPlayersLastVehicle` → 网络归属 + 贴车距离」多信号判定；
   `record.entity` / `netId` 都失效时按车牌找回并回写；`GetEntitySpeed` 缺失时退回
