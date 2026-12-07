@@ -28,7 +28,8 @@ files {
     'config/quests/quest_chain_miner.lua',
     'config/quests/quest_logistics.lua',
     'config/quests/quest_hotdog.lua',      -- 热狗正式班次：租车 → 摆摊 → 做/卖 → 还车（#476）
-    'config/quests/hotdog_roads.json',      -- 生成物：摆摊「挡车道」判据用的路面点（tools/dev/booth_roads.py）
+    'config/quests/hotdog_roads.json',
+    'config/quests/bus_stops.json',      -- 原版 49 个公交站台（DurtyFree 数据转储），bus 站点出处      -- 生成物：摆摊「挡车道」判据用的路面点（tools/dev/booth_roads.py）
     'config/quests/quest_cartel_initiation.lua',
     'config/quests/quest_cartel_drug_run.lua',
     'config/quests/quest_chain_cartel.lua',

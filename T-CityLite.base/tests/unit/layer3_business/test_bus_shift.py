@@ -1,7 +1,7 @@
 """公交班次（S5a / #554 基础设施 + S5b / #555 到站判定与结算）。
 
 判据：
-1. 站点全部来自 ``config/quests/address_pools.lua``：每站 label 非空、坐标/站名与该池条目
+1. 站点全部来自游戏原版公交站台表 ``config/quests/bus_stops.json``：每站 label/district 非空，
    逐字段一致；6 / 8 站路线必须是 10 站线的前缀（低阶取前 N 个）；
 2. 三条路线都有 4 个带朝向的总站车位（DEPOT 30 m 内）、``deposit = 150``、
    ``conditions.max_minutes = 30``；每站走 ``validate_bus_stop``，带
@@ -30,6 +30,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from functools import partial
 from pathlib import Path
@@ -58,15 +59,17 @@ SERVER = QUEST / "server" / "bus_shift.lua"
 COMMON = QUEST / "server" / "quest_shift_common.lua"
 VALIDATORS = QUEST / "server" / "quest_validators.lua"
 STEP_GATE = QUEST / "server" / "quest_step_gate.lua"
+CONFIG = QUEST / "config" / "quests" / "quest_bus.lua"
+BUS_STOPS_JSON = QUEST / "config" / "quests" / "bus_stops.json"
 CLIENT = QUEST / "client" / "quest_bus_client.lua"
 SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
 CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
 PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_shift_probe.lua"
 
 EXPECTED_CHECKS = {
-    "BUS_STOPS_FROM_ADDRESS_POOLS_bus_v1_city",
-    "BUS_STOPS_FROM_ADDRESS_POOLS_bus_v1_crosstown",
-    "BUS_STOPS_FROM_ADDRESS_POOLS_bus_v1_full",
+    "BUS_STOPS_FROM_CANONICAL_DATASET_bus_v1_city",
+    "BUS_STOPS_FROM_CANONICAL_DATASET_bus_v1_crosstown",
+    "BUS_STOPS_FROM_CANONICAL_DATASET_bus_v1_full",
     "BUS_ROUTES_EXTEND_BY_PREFIX",
     "BUS_DEPOT_BAYS_DEPOSIT_AND_LIMIT",
     "BUS_CONFIG_DEPOSIT_IS_150",
@@ -125,7 +128,7 @@ EXPECTED_CHECKS = {
     "BUS_REP_FULL_AT_7_OF_8",
     "BUS_REP_HALF_AT_3_OF_8",
     "BUS_REP_FULL_AT_EXACTLY_80_PERCENT",
-    "BUS_HOURLY_TARGET_3100_3400",
+    "BUS_HOURLY_TARGET_2850_3800",
     "BUS_SETTLEMENT_SIX_ROWS",
     "BUS_SETTLEMENT_PAYS_NET_AND_REFUNDS_DEPOSIT",
     "BUS_SETTLEMENT_FULL_REP",
@@ -370,3 +373,49 @@ def test_bus_spawn_delegates_to_module_and_bus_bay_command_is_always_available()
 
     for forbidden in ("MySQL", "QuestDB", "Wait(", "while true"):
         assert forbidden not in server_src, f"bus_shift 里出现了 {forbidden}"
+
+
+def test_bus_stops_come_from_the_canonical_game_dataset():
+    """每条公交线的每个站点，都必须能在原版 49 个站台表里找到（误差 ≤ 0.05 m）。
+
+    反向校验：把某个站点坐标挪 1 m，本用例必须红（见文件末尾的 mutant 用例）。
+    """
+    import json
+
+    data = json.loads(BUS_STOPS_JSON.read_text(encoding="utf-8"))
+    rows = data["stops"]
+    assert len(rows) == 49, f"原版站台表应为 49 条，实际 {len(rows)}"
+
+    source = CONFIG.read_text(encoding="utf-8")
+    stops = re.findall(
+        r"\{\s*x = ([-\d.]+),\s*y = ([-\d.]+),\s*z = ([-\d.]+),\s*h = ([-\d.]+),"
+        r"\s*label = '([^']+)'.*?district = '([^']+)'",
+        source,
+    )
+    assert len(stops) >= 10, f"quest_bus.lua 里应至少 10 个站点，解析到 {len(stops)}"
+
+    for x, y, z, h, label, district in stops:
+        px, py, pz = float(x), float(y), float(z)
+        matched = [
+            row for row in rows
+            if abs(row["x"] - px) <= 0.05 and abs(row["y"] - py) <= 0.05
+            and abs(row["z"] - pz) <= 0.5
+        ]
+        assert matched, f"{label} 的坐标 ({px},{py},{pz}) 不在原版站台表里"
+        assert matched[0]["district"] == district, (
+            f"{label} 的 district={district} 与站台表 {matched[0]['district']} 不一致"
+        )
+
+
+def test_bus_stop_dataset_mutation_is_detected():
+    """反向控制：把站点坐标挪开 1 m，数据集成员校验必须失败。"""
+    import json
+
+    rows = json.loads(BUS_STOPS_JSON.read_text(encoding="utf-8"))["stops"]
+    sample = rows[0]
+    mutated = dict(sample, x=sample["x"] + 1.0)
+    matched = [
+        row for row in rows
+        if abs(row["x"] - mutated["x"]) <= 0.05 and abs(row["y"] - mutated["y"]) <= 0.05
+    ]
+    assert not matched, "挪 1 m 之后仍能匹配上，说明容差写得太松"

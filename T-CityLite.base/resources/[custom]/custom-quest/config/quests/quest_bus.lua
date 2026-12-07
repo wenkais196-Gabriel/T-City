@@ -32,41 +32,26 @@ local BUS_DEPOT_SPAWNS = {
 
 -- 站点池（10 个）。低阶取前 N 个，保证路线是逐级延伸的。
 --
--- 坐标出处全部是 config/quests/address_pools.lua 里的条目（不是手写大致位置）：
---   [1] downtown_residential[2]  Pillbox Hill 诊所
---   [2] downtown_residential[3]  Mission Row 写字楼
---   [3] downtown_residential[1]  Alta 公寓
---   [4] downtown_residential[8]  Downtown 咖啡馆
---   [5] downtown_residential[14] Vinewood 大道商铺
---   [6] downtown_residential[9]  Rockford Hills 商铺
---   [7] downtown_residential[10] Little Seoul 超市
---   [8] downtown_residential[11] La Mesa 汽修店
---   [9] industrial_south[2]       Davis 建材市场
---   [10] industrial_south[1]      Cypress Flats 仓库
+-- 坐标来源：**游戏原版 49 个公交站台**（prop_busstop_*），原始数据取自
+-- DurtyFree/gta-v-data-dumps 的 objectslocations/worldBusStops.json，district/heading
+-- 由 fivem-minimaps.com/data/bus-stops.json 解析；全量副本见 config/quests/bus_stops.json。
+-- 2026-12-07 真机：此前用的是 address_pools 里的「像个地址的点」，第一站 Pillbox Hill
+-- 落在建筑/停车场里开不进去 —— 现在一律用站台本体，heading 就是站台朝向（车头顺着它停）。
 --
--- 换站时请只从地址池里选点，并同步更新 pool / pool_index 与注释；
--- tests/unit/layer3_business/test_bus_shift.py 会逐站核对地址池条目。
+-- 线路：总站（-268.4,-957.5）→ Pillbox → Little Seoul → Vespucci Canals → Del Perro →
+--       Rockford Hills → Burton → Textile City → Mission Row → Strawberry → Davis，
+-- 6/8/10 站线分别是这条线的前 6/8/10 个站点。
 local STOPS = {
-    { x = 319.95, y = -121.57, z = 68.35, label = 'Pillbox Hill 诊所',
-      pool = 'downtown_residential', pool_index = 2 },
-    { x = 330.25, y = -202.46, z = 54.09, label = 'Mission Row 写字楼',
-      pool = 'downtown_residential', pool_index = 3 },
-    { x = 207.21, y = -85.17, z = 69.17, label = 'Alta 公寓',
-      pool = 'downtown_residential', pool_index = 1 },
-    { x = -85.15, y = 38.50, z = 71.90, label = 'Downtown 咖啡馆',
-      pool = 'downtown_residential', pool_index = 8 },
-    { x = -239.00, y = 205.80, z = 83.88, label = 'Vinewood 大道商铺',
-      pool = 'downtown_residential', pool_index = 14 },
-    { x = -599.09, y = -251.03, z = 36.28, label = 'Rockford Hills 商铺',
-      pool = 'downtown_residential', pool_index = 9 },
-    { x = -722.48, y = -98.19, z = 38.20, label = 'Little Seoul 超市',
-      pool = 'downtown_residential', pool_index = 10 },
-    { x = 825.21, y = -96.19, z = 80.60, label = 'La Mesa 汽修店',
-      pool = 'downtown_residential', pool_index = 11 },
-    { x = 200.0, y = -1600.0, z = 28.0, label = 'Davis 建材市场',
-      pool = 'industrial_south', pool_index = 2 },
-    { x = 480.0, y = -1800.0, z = 28.0, label = 'Cypress Flats 仓库',
-      pool = 'industrial_south', pool_index = 1 },
+    { x = -250.17, y = -887.08, z = 29.63, h = 160.1, label = 'Pillbox Hill 站台',   district = 'Pillbox Hill' },
+    { x = -558.06, y = -849.26, z = 26.60, h = 179.0, label = 'Little Seoul 站台',   district = 'Little Seoul' },
+    { x = -1215.27, y = -1219.59, z = 6.62, h = 99.9, label = 'Vespucci Canals 站台', district = 'Vespucci Canals' },
+    { x = -1413.17, y = -566.96, z = 29.38, h = 29.2, label = 'Del Perro 站台',      district = 'Del Perro' },
+    { x = -680.81, y = -379.70, z = 33.31, h = 336.5, label = 'Rockford Hills 站台', district = 'Rockford Hills' },
+    { x = -525.77, y = -264.72, z = 34.44, h = 202.4, label = 'Burton 站台',         district = 'Burton' },
+    { x = 303.93, y = -765.24, z = 28.32, h = 71.7, label = 'Textile City 站台',    district = 'Textile City' },
+    { x = 257.09, y = -1118.58, z = 28.34, h = 359.7, label = 'Mission Row 站台',    district = 'Mission Row' },
+    { x = 57.49, y = -1540.31, z = 28.34, h = 230.0, label = 'Strawberry 站台',     district = 'Strawberry' },
+    { x = -130.26, y = -1970.40, z = 21.80, h = 272.0, label = 'Davis 站台',         district = 'Davis' },
 }
 
 --- 组装一条线路：报到 → N 站（validator）→ 交回

@@ -72,17 +72,13 @@ do
     RegisterCommand('bus_bay_here', function()
         local ped = PlayerPedId()
         if not ped or ped == 0 then return end
-        local pedCoords = GetEntityCoords(ped)
-        -- 第二行是可直接贴回 quest_bus.lua 的 BUS_DEPOT_SPAWNS 条目。
-        print(('[bus] 玩家车位候选（可直接贴回 quest_bus.lua）：\n'
-            .. '    { x = %.4f, y = %.4f, z = %.4f, h = %.4f },'):format(
-            pedCoords.x, pedCoords.y, pedCoords.z, GetEntityHeading(ped)))
+        -- 2026-12-07 真机：原来同时打「脚下」和「车辆」两行，玩家以为命令跑了两遍。
+        -- 只打一行：在车里用车的坐标，不在车里用脚下的。
         local vehicle = GetVehiclePedIsIn(ped, false)
-        if vehicle and vehicle ~= 0 then
-            local coords = GetEntityCoords(vehicle)
-            print(('[bus] 车辆车位候选（可直接贴回 quest_bus.lua）：\n'
-                .. '    { x = %.4f, y = %.4f, z = %.4f, h = %.4f },'):format(
-                coords.x, coords.y, coords.z, GetEntityHeading(vehicle)))
-        end
+        local entity = (vehicle and vehicle ~= 0) and vehicle or ped
+        local coords = GetEntityCoords(entity)
+        print('[bus] 车位候选（在车里取车、徒步取脚下；可直接贴回 quest_bus.lua）：')
+        print(('    { x = %.4f, y = %.4f, z = %.4f, h = %.4f },')
+            :format(coords.x, coords.y, coords.z, GetEntityHeading(entity)))
     end, false)
 end
