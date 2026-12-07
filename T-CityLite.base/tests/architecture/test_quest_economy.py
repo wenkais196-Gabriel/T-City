@@ -12,6 +12,10 @@
 估算口径在 `tools/dev/quest_econ.py`（唯一实现，本测试只消费它的结果，不复制公式）：
     路程 = 步骤间直线距离之和 × 1.4（近似绕路）/ 15 m/s + 交互时长 + 25 s 固定开销
 
+模板顶层可以写 `travelMin`（真机实测整趟分钟数）覆盖上面的距离估算。公交的有效速度
+（进站减速 / 停稳 3 s / 起步 / 路口）只有 ~18 km/h，按 54 km/h 估会把 $/h 算高 2–3 倍
+（#570）。只有真机标定过的模板才许填这个字段。
+
 受闸集合是**显式清单**（`quest_econ.GATED_TIERS`：模板 id → 档位）：登记才受闸，
 清单外一律跳过。改名/换 category 不会让闸门静默失效，新增模板必须同时登记档位。
 
@@ -25,6 +29,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -212,3 +217,65 @@ def test_garbage_items_guard_rejects_a_completion_count():
         items_block = items_block[:items_block.index("}") + 1]
         assert "count" not in items_block, (
             f"{qid} 的 items 写了 count —— 完工时 QuestRewards 会再发一次，和每站发放重复")
+
+
+BUS_CONFIG = BASE / "resources/[custom]/custom-quest/config/quests/quest_bus.lua"
+
+
+def _bus_block(quest_id: str) -> str:
+    """取 `quest_bus.lua` 展开 `buildSteps(LINES.*)` 后的单个模板块。"""
+    text = quest_econ.expand_route_builders(BUS_CONFIG.read_text(encoding="utf-8"))
+    block = quest_econ.template_blocks(text).get(quest_id)
+    assert block, f"quest_econ 切不出 {quest_id} 的模板块"
+    return block
+
+
+def test_travel_min_override_rejects_fast_and_missing_shapes():
+    """实测口径（#570）的反向控制：快得离谱必须红，删掉覆盖必须回落距离估算。
+
+    正向：只有两条真机标定过的公交模板带 `travel_min`，其它受闸模板仍走默认距离估算。
+    反向 1：把 `travelMin` 改成 1 分钟（等效 200+ km/h）→ 该线必须越出上限带。
+    反向 2：删掉 `travelMin` → 时长必须回到「距离 / 15 m/s + 交互 + 25 s」，
+            且 $/h 会高得离谱 —— 既证明默认路径没坏，也证明闸门会拦住漏标定的模板。
+    """
+    rows = _rows()
+    measured = {name: row for name, row in rows.items() if row.travel_min is not None}
+    assert set(measured) == {"bus_v1_city", "bus_v2_west"}, (
+        f"只有两条真机标定的公交线该用实测口径，实际：{sorted(measured)}")
+    assert measured["bus_v1_city"].travel_min == 15
+    assert measured["bus_v2_west"].travel_min == 29
+    assert measured["bus_v1_city"].minutes == pytest.approx(15.0)
+    assert measured["bus_v2_west"].minutes == pytest.approx(29.0)
+
+    # 默认路径没被破坏：没标定的受闸模板仍按距离估算。
+    default_row = rows["garbage_v1_city"]
+    assert default_row.travel_min is None
+    expected_min = (default_row.distance_m / quest_econ.SPEED_MPS
+                    + default_row.interact_s + quest_econ.OVERHEAD_S) / 60.0
+    assert default_row.minutes == pytest.approx(expected_min)
+
+    for quest_id, measured_min in (("bus_v1_city", 15), ("bus_v2_west", 29)):
+        block = _bus_block(quest_id)
+        _, hi = quest_econ.band_for(rows[quest_id])
+
+        # 反向 1：1 分钟跑完整条线 → $/h 远超上限，band_violations 必须抓出来。
+        fast = re.sub(r"\btravelMin\s*=\s*[\d.]+", "travelMin = 1", block, count=1)
+        assert fast != block and "travelMin = 1" in fast, f"{quest_id} 的覆盖字段形状变了"
+        fast_row = quest_econ.measure(quest_id, "quest_bus.lua", fast)
+        assert fast_row is not None and fast_row.travel_min == 1
+        assert fast_row.per_hour_mid > hi + quest_econ.BAND_TOLERANCE, (
+            f"{quest_id}: travelMin=1 时 {fast_row.per_hour_mid:.0f} $/h 没有越过上限")
+        assert [r.name for r in quest_econ.band_violations([fast_row])] == [quest_id]
+
+        # 反向 2：删掉覆盖 → 回落到默认距离估算（含交互与固定开销）。
+        fallback = re.sub(r"\s*\btravelMin\s*=\s*[\d.]+\s*,?", "", block, count=1)
+        assert fallback != block, f"{quest_id} 的 travelMin 没被删掉"
+        fallback_row = quest_econ.measure(quest_id, "quest_bus.lua", fallback)
+        assert fallback_row is not None and fallback_row.travel_min is None
+        fallback_min = (fallback_row.distance_m / quest_econ.SPEED_MPS
+                        + fallback_row.interact_s + quest_econ.OVERHEAD_S) / 60.0
+        assert fallback_row.minutes == pytest.approx(fallback_min)
+        assert abs(fallback_row.minutes - measured_min) > 1.0, (
+            f"{quest_id}: 删掉 travelMin 后仍在用实测时长（{fallback_row.minutes:.1f} min）")
+        assert fallback_row.per_hour_mid > hi + quest_econ.BAND_TOLERANCE, (
+            f"{quest_id}: 漏标定后默认估算 {fallback_row.per_hour_mid:.0f} $/h 没有被闸门拦住")

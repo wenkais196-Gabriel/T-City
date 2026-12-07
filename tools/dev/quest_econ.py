@@ -18,6 +18,14 @@ garbage_collection / news_report / recycle）一直停在 $150–800/次，
                  （价格表从 custom-market/config.lua 现读；0.95 为市场卖出折价）
     per_hour   = (money_mid + items_val) / hours
 
+实测覆盖（可选，优先级最高）：
+    模板顶层写 `travelMin = <每趟实测总分钟数>` 时，**整趟时长直接取它**，不再用
+    距离 / 车速 + 交互 + 开销估算。公交不是匀速直线：进站减速、停稳 3 s、起步、路口
+    会让有效速度降到 ~18 km/h，而默认口径按 54 km/h 算，能差 2–3 倍（#570 真机证据：
+    南环 4.4 km 实测 ≈15 min，闸门估算 5.9 min，$/h 3,803 vs 实测 ≈1,490）。
+    只有**真机标定过**的模板才许填 `travelMin`；新增模板必须先跑真机取时长再填，
+    否则宁可继续用默认距离估算（闸门宁可偏乐观，也不要填一个编出来的数）。
+
 校准点（2026-11-14 真机，旧壳 `hotdog_vendor` 已于 #476 下线）：同一地点连做 4 步，实测 **0.9 分钟**
 （估算 0.6 分钟 = 12 s 交互 + 25 s 开销，差异是玩家操作/对话时间）。
 
@@ -53,6 +61,8 @@ REWARD_RE = re.compile(
 )
 DURATION_RE = re.compile(r"duration\s*=\s*(\d+)")
 ID_RE = re.compile(r"id\s*=\s*'([a-z0-9_]+)'")
+#: 真机标定的整趟分钟数（模板顶层字段，见模块文档字符串）
+TRAVEL_MIN_RE = re.compile(r"\btravelMin\s*=\s*([\d.]+)")
 
 #: 直线距离 → 实际路线的经验倍数
 ROAD_FACTOR = 1.4
@@ -131,6 +141,8 @@ class QuestEcon:
     once: bool = False
     items_value_min: float = 0.0
     items_value_max: float = 0.0
+    #: 模板里写了的实测整趟分钟数；None = 走默认距离估算。
+    travel_min: float | None = None
 
     @property
     def per_hour_mid(self) -> float:
@@ -366,7 +378,15 @@ def measure(
     items_min, items_max = _items_value_range(block, market_prices)
     distance = sum(math.dist(points[i], points[i + 1]) for i in range(len(points) - 1))
     interact_s = sum(int(d) for d in DURATION_RE.findall(block)) / 1000.0
-    seconds = distance * ROAD_FACTOR / SPEED_MPS + interact_s + OVERHEAD_S
+    # 实测覆盖优先：模板顶层 travelMin 就是整趟分钟数（含交互与开销），有它就不再做距离估算。
+    travel_match = TRAVEL_MIN_RE.search(block)
+    travel_min = float(travel_match.group(1)) if travel_match else None
+    if travel_min is not None and travel_min <= 0:
+        travel_min = None          # 0 / 负数视为没填，回落到默认口径
+    if travel_min is not None:
+        seconds = travel_min * 60.0
+    else:
+        seconds = distance * ROAD_FACTOR / SPEED_MPS + interact_s + OVERHEAD_S
     once = ONCE_MARKER in block or "license" in name or "exam" in name
     cat = CATEGORY_RE.search(block)
     return QuestEcon(
@@ -378,6 +398,7 @@ def measure(
         once=once,
         items_value_min=items_min,
         items_value_max=items_max,
+        travel_min=travel_min,
     )
 
 
@@ -429,7 +450,8 @@ def band_violations(rows) -> list["QuestEcon"]:
 
 
 def render_table(rows: list[QuestEcon]) -> None:
-    print(f"{'任务':<28}{'点':>3}{'路程m':>7}{'交互s':>6}{'估时min':>9}"
+    # 「口径」列让人一眼看出这条用的是实测分钟数还是默认距离估算。
+    print(f"{'任务':<28}{'点':>3}{'路程m':>7}{'交互s':>6}{'时长min':>9}{'口径':>6}"
           f"{'价格':>13}{'$/h':>8}  判定")
     for row in rows:
         in_band = within_band(row)
@@ -447,8 +469,9 @@ def render_table(rows: list[QuestEcon]) -> None:
         price_str = f"${row.money_min}-{row.money_max}"
         if items_mid > 0:
             price_str += f"+{items_mid:.0f}"
+        source = "实测" if row.travel_min is not None else "距离"
         print(f"{row.name:<28}{row.points:>3}{row.distance_m:>7.0f}{row.interact_s:>6.0f}"
-              f"{row.minutes:>9.1f}{price_str:>13}"
+              f"{row.minutes:>9.1f}{source:>6}{price_str:>13}"
               f"{row.per_hour_mid:>8.0f}  {verdict}")
 
 
@@ -472,8 +495,10 @@ def run_check(rows: list[QuestEcon]) -> int:
     print(f"\n越出目标带的任务：", file=sys.stderr)
     for row in bad:
         lo, hi = band_for(row)
-        print(f"  {row.name} [{tier_of(row)}]: ${row.money_min}-{row.money_max} / {row.minutes:.1f} min "
-              f"= {row.per_hour_mid:.0f} $/h（目标 {lo:.0f}–{hi:.0f}）", file=sys.stderr)
+        source = "实测" if row.travel_min is not None else "距离估算"
+        print(f"  {row.name} [{tier_of(row)}]: ${row.money_min}-{row.money_max} / "
+              f"{row.minutes:.1f} min（{source}） = {row.per_hour_mid:.0f} $/h"
+              f"（目标 {lo:.0f}–{hi:.0f}）", file=sys.stderr)
     return 1
 
 

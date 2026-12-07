@@ -2,9 +2,10 @@
 
 与 garbage 同构（报到 → N 站 → 交回），所以这里钉的是 bus 自己的几件事：
 
-1. **两条环线的站数与计划净额**：南环 10 站 / $375，西线 21 站 / $757
-   （2.5 人/站、全部准点时 6 行账单的净额；真实发放由 server/bus_shift.lua 动态结算，
-   `rewards.dynamic = true` 保证 QuestRewards 不会按这个静态值再发一次）；
+1. **两条环线的站数与计划净额**：南环 10 站 / $883，西线 21 站 / $1,812
+   （2.5 人/站、全部准点时 6 行账单的净额，按 #570 的实测时长口径重定价；
+   真实发放由 server/bus_shift.lua 动态结算，`rewards.dynamic = true` 保证
+   QuestRewards 不会按这个静态值再发一次）；
 2. **职业与声望键是 bus**：写错会让校验器判 `wrong_job`，或声望记到别的职业上；
 3. **到站校验器**：每站 `validator_id = validate_bus_stop`，并且 10 m / 2 m/s / 3 s
    三条件真的写进 validator_data（配置 → ValidatorPayload → 校验器整条链接得上）。
@@ -27,10 +28,10 @@ QUEST = BASE / "resources" / "[custom]" / "custom-quest"
 MODULE = BASE / "resources" / "[custom]" / "custom-vehicles"
 BUS_PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_shift_probe.lua"
 
-#: 站数 / 计划净额（S5c 6 行账单在 2.5 人/站、全部准点时的净额）
+#: 站数 / 计划净额（#570 实测口径下 6 行账单在 2.5 人/站、全部准点时的净额）
 EXPECTED = {
-    "bus_v1_city": (10, 375),   # 南环
-    "bus_v2_west": (21, 757),   # 西线
+    "bus_v1_city": (10, 883),    # 南环 · 15 min → 3,532 $/h
+    "bus_v2_west": (21, 1812),   # 西线 · 29 min → 3,749 $/h
 }
 
 
