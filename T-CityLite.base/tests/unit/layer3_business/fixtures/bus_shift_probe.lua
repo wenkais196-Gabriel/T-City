@@ -99,7 +99,42 @@ local captured = lib.shift_environment(state, {
     model = 'bus',
     model_hash = 1938957379,   -- 服务端复验会比对 modelHash('bus') 与实体模型
     schedule = rig.schedule,
-    extra_stubs = { QuestManager = questManagerStub },
+    extra_stubs = {
+        QuestManager = questManagerStub,
+        -- #564：三条「玩家在哪辆车里」的信号都能单独关掉，验证降级链。
+        GetVehiclePedIsIn = function(ped)
+            if state.noPedVehicle then return 0 end
+            return state.vehicles[ped] or 0
+        end,
+        GetPedInVehicleSeat = function(entity, seat)
+            if state.noSeatLookup then return 0 end
+            if seat ~= -1 then return 0 end
+            for ped, vehicle in pairs(state.vehicles) do
+                if vehicle == entity then return ped end
+            end
+            return 0
+        end,
+        -- 部分构建的 BOOL native 返回 1/0：state.numericExists 时按数字形态模拟。
+        DoesEntityExist = function(entity)
+            local exists = state.exists[entity] ~= false
+            if state.numericExists then return exists and 1 or 0 end
+            return exists
+        end,
+        GetPlayersLastVehicle = function(source)
+            if state.noPlayersLastVehicle then return 0 end
+            local ped = state.peds[source]
+            return ped and (state.vehicles[ped] or 0) or 0
+        end,
+        -- GetEntitySpeed / GetEntityVelocity 都按「该构建没有这个 native」模拟（抛错，被 pcall 吃掉）。
+        GetEntitySpeed = function(entity)
+            if state.noEntitySpeed then error('GetEntitySpeed unavailable (probe)') end
+            return state.speeds[entity] or 0
+        end,
+        GetEntityVelocity = function(entity)
+            if state.noEntityVelocity then error('GetEntityVelocity unavailable (probe)') end
+            return lib.vector3(state.speeds[entity] or 0, 0.0, 0.0)
+        end,
+    },
 })
 
 local function check(name, ok, detail) lib.check(results, name, ok, detail) end
@@ -827,7 +862,7 @@ check('BUS_ARRIVAL_DWELL_3S_PROGRESS_DATA',
     ('dwell=%s arrivedAt=%s onTime=%s passengers=%s'):format(
         tostring(arrivalData.dwellSec), tostring(arrivalData.arrivedAt),
         tostring(arrivalData.onTime), tostring(arrivalData.passengers)))
-local arrivalLogs = lib.logs(captured, '[bus] 到站', arrivalLogStart)
+local arrivalLogs = lib.logs(captured, '[bus] 到站 ', arrivalLogStart)
 check('BUS_ARRIVAL_LOG_LINE',
     #arrivalLogs == 1
         and arrivalLogs[1]:find('站=1/6', 1, true) ~= nil
@@ -1086,6 +1121,216 @@ check('BUS_SETTLEMENT_HALF_REP_ON_LOW_PUNCTUALITY',
         table.concat(timingU, ',')))
 end
 
+-- ==============================================================
+-- 10b. #564：到站判定在真机不成立 —— 多信号兜底 / 边界值 / 限频诊断
+-- ==============================================================
+
+local function runArrivalRobustnessChecks()
+    local stops = validatorSteps(templateById.bus_v1_city)
+
+    -- R1. 句柄不同但同车牌：仍算同一辆班次车（反向用例删掉车牌比对后本条必须红）。
+    local cidR1 = 'cid-bus0201'
+    local _, pedR1, recordR1 = startBusShift(41, cidR1, 'bus_v1_city')
+    local realR1 = recordR1.entity
+    local stopR1 = stops[1].data.coords
+    local phantomR1 = newVehicleEntity(stopR1.x, stopR1.y, stopR1.z)
+    state.plates[phantomR1] = recordR1.plate
+    state.exists[phantomR1] = true
+    recordR1.entity = phantomR1
+    recordR1.netId = 0
+    state.vehicles[pedR1] = realR1
+    state.coords[realR1] = lib.vector3(stopR1.x, stopR1.y, stopR1.z)
+    state.speeds[realR1] = 0
+    rig.step(10)
+    check('BUS_ARRIVAL_PLATE_MATCH_ACROSS_HANDLES', #state.advanceCalls == 1,
+        ('calls=%d'):format(#state.advanceCalls))
+
+    -- R2. GetVehiclePedIsIn 返回 0：座位反查仍能确认玩家在班次车里。
+    local cidR2 = 'cid-bus0202'
+    local _, pedR2, recordR2 = startBusShift(42, cidR2, 'bus_v1_city')
+    parkBusAt(pedR2, recordR2, stops[1])
+    state.noPedVehicle = true
+    state.noPlayersLastVehicle = true
+    rig.step(10)
+    check('BUS_ARRIVAL_PED_VEHICLE_ZERO_SEAT_FALLBACK', #state.advanceCalls == 1,
+        ('calls=%d'):format(#state.advanceCalls))
+    state.noPedVehicle = nil
+    state.noPlayersLastVehicle = nil
+
+    -- R2b. 三条「哪辆车」信号都不可用：网络归属 + ped 贴车兜底。
+    local cidR2b = 'cid-bus0203'
+    local _, pedR2b, recordR2b = startBusShift(43, cidR2b, 'bus_v1_city')
+    local entityR2b = parkBusAt(pedR2b, recordR2b, stops[1])
+    state.noPedVehicle = true
+    state.noPlayersLastVehicle = true
+    state.noSeatLookup = true
+    state.coords[pedR2b] = lib.vector3(stops[1].data.coords.x,
+        stops[1].data.coords.y, stops[1].data.coords.z)
+    rig.step(10)
+    check('BUS_ARRIVAL_OWNER_NEAR_FALLBACK',
+        #state.advanceCalls == 1 and entityR2b ~= 0,
+        ('calls=%d entity=%s'):format(#state.advanceCalls, tostring(entityR2b)))
+    state.noPedVehicle = nil
+    state.noPlayersLastVehicle = nil
+    state.noSeatLookup = nil
+
+    -- R3. record.entity 与 netId 都失效：按车牌找回并回写 record.entity。
+    -- 探针里 BusShift.Reset() 会把车牌序号归零，多个场景共用 BUS00001；
+    -- 这里改成独有车牌，确保「按牌找回」命中的是当前这辆（生产里车牌序号不会回退）。
+    local cidR3 = 'cid-bus0204'
+    local _, pedR3, recordR3 = startBusShift(44, cidR3, 'bus_v1_city')
+    local realR3 = parkBusAt(pedR3, recordR3, stops[1])
+    recordR3.plate = 'BUS09999'
+    state.plates[realR3] = recordR3.plate
+    recordR3.entity = 999999
+    recordR3.netId = 0
+    state.exists[999999] = false
+    rig.step(10)
+    check('BUS_ARRIVAL_ENTITY_BY_PLATE_FALLBACK',
+        #state.advanceCalls == 1 and recordR3.entity == realR3,
+        ('calls=%d entity=%s expected=%s'):format(#state.advanceCalls,
+            tostring(recordR3.entity), tostring(realR3)))
+
+    -- R4. GetEntitySpeed 不可用 → GetEntityVelocity 模长仍然判停稳。
+    local cidR4 = 'cid-bus0205'
+    local _, pedR4, recordR4 = startBusShift(45, cidR4, 'bus_v1_city')
+    parkBusAt(pedR4, recordR4, stops[1])
+    state.noEntitySpeed = true
+    rig.step(10)
+    check('BUS_ARRIVAL_SPEED_VELOCITY_FALLBACK', #state.advanceCalls == 1,
+        ('calls=%d'):format(#state.advanceCalls))
+    state.noEntitySpeed = nil
+
+    -- R5. 两个速度 native 都不可用 → 相邻两拍位移/时间（停着的车 delta=0）。
+    local cidR5 = 'cid-bus0206'
+    local _, pedR5, recordR5 = startBusShift(46, cidR5, 'bus_v1_city')
+    parkBusAt(pedR5, recordR5, stops[1])
+    state.noEntitySpeed = true
+    state.noEntityVelocity = true
+    rig.step(10)
+    check('BUS_ARRIVAL_SPEED_DELTA_FALLBACK', #state.advanceCalls == 1,
+        ('calls=%d'):format(#state.advanceCalls))
+    state.noEntitySpeed = nil
+    state.noEntityVelocity = nil
+
+    -- R5b. DoesEntityExist 返回数字 1/0（部分构建）：不能因为 strict `== true` 丢车。
+    local cidR5b = 'cid-bus0206b'
+    local _, pedR5b, recordR5b = startBusShift(56, cidR5b, 'bus_v1_city')
+    parkBusAt(pedR5b, recordR5b, stops[1])
+    state.numericExists = true
+    rig.step(10)
+    check('BUS_ARRIVAL_NUMERIC_EXISTS_FALLBACK', #state.advanceCalls == 1,
+        ('calls=%d'):format(#state.advanceCalls))
+    state.numericExists = nil
+
+    -- R6. 距离边界：10.0 m 进站 / 10.1 m 不进站。
+    local cidR6 = 'cid-bus0207'
+    local _, pedR6, recordR6 = startBusShift(47, cidR6, 'bus_v1_city')
+    parkBusAt(pedR6, recordR6, stops[1], 10.0, 0.0, 0)
+    rig.step(10)
+    check('BUS_ARRIVAL_RADIUS_10M_ADVANCES', #state.advanceCalls == 1,
+        ('calls=%d'):format(#state.advanceCalls))
+
+    local cidR7 = 'cid-bus0208'
+    local _, pedR7, recordR7 = startBusShift(48, cidR7, 'bus_v1_city')
+    parkBusAt(pedR7, recordR7, stops[1], 10.1, 0.0, 0)
+    rig.step(14)
+    check('BUS_ARRIVAL_RADIUS_10_1M_DOES_NOT_ADVANCE', #state.advanceCalls == 0,
+        ('calls=%d'):format(#state.advanceCalls))
+
+    -- R7. 速度边界：1.9 m/s 进站 / 2.1 m/s 不进站。
+    local cidR8 = 'cid-bus0209'
+    local _, pedR8, recordR8 = startBusShift(49, cidR8, 'bus_v1_city')
+    parkBusAt(pedR8, recordR8, stops[1], 0.0, 0.0, 1.9)
+    rig.step(10)
+    check('BUS_ARRIVAL_SPEED_1_9_ADVANCES', #state.advanceCalls == 1,
+        ('calls=%d'):format(#state.advanceCalls))
+
+    local cidR9 = 'cid-bus0210'
+    local _, pedR9, recordR9 = startBusShift(50, cidR9, 'bus_v1_city')
+    parkBusAt(pedR9, recordR9, stops[1], 0.0, 0.0, 2.1)
+    rig.step(10)
+    check('BUS_ARRIVAL_SPEED_2_1_DOES_NOT_ADVANCE', #state.advanceCalls == 0,
+        ('calls=%d'):format(#state.advanceCalls))
+
+    -- R8. 停靠时长边界：2.9 s 不推进 / 3.1 s 推进（手动拨到精确边界）。
+    local cidR10 = 'cid-bus0211'
+    local _, pedR10, recordR10 = startBusShift(51, cidR10, 'bus_v1_city')
+    parkBusAt(pedR10, recordR10, stops[1])
+    rig.step(1)                                   -- 第一拍：enteredAtMs = 500
+    state.clock = 500 + 2900
+    rig.step(1)                                   -- 连续 2.9 s
+    check('BUS_ARRIVAL_DWELL_2_9S_DOES_NOT_ADVANCE', #state.advanceCalls == 0,
+        ('calls=%d'):format(#state.advanceCalls))
+
+    local cidR11 = 'cid-bus0212'
+    local _, pedR11, recordR11 = startBusShift(52, cidR11, 'bus_v1_city')
+    parkBusAt(pedR11, recordR11, stops[1])
+    rig.step(1)                                   -- 第一拍：enteredAtMs = 500
+    state.clock = 500 + 3100
+    rig.step(1)                                   -- 连续 3.1 s
+    check('BUS_ARRIVAL_DWELL_3_1S_ADVANCES', #state.advanceCalls == 1,
+        ('calls=%d'):format(#state.advanceCalls))
+
+    -- R9. 限频诊断：失败判据每 2 s 最多一行，且带车/班次车/token/判据字段。
+    local cidR12 = 'cid-bus0213'
+    local _, pedR12, recordR12 = startBusShift(53, cidR12, 'bus_v1_city')
+    local other = newVehicleEntity(stops[1].data.coords.x, stops[1].data.coords.y,
+        stops[1].data.coords.z)
+    state.plates[other] = 'OTHER01'
+    state.exists[other] = true
+    state.coords[other] = lib.vector3(stops[1].data.coords.x,
+        stops[1].data.coords.y, stops[1].data.coords.z)
+    state.vehicles[pedR12] = other
+    local diagStart = #captured.output
+    rig.step(1)
+    local diagLines = lib.logs(captured, '[bus] 到站采样', diagStart)
+    check('BUS_ARRIVAL_DIAG_MISMATCH',
+        #diagLines == 1
+            and diagLines[1]:find('判据=车不符', 1, true) ~= nil
+            and diagLines[1]:find('车=' .. tostring(other), 1, true) ~= nil
+            and diagLines[1]:find('班次车=' .. tostring(recordR12.entity), 1, true) ~= nil
+            and diagLines[1]:find('token=1', 1, true) ~= nil,
+        table.concat(diagLines, ' | '))
+
+    local rateStart = #captured.output
+    rig.step(12)                                  -- 6 s
+    local rateLines = lib.logs(captured, '[bus] 到站采样', rateStart)
+    check('BUS_ARRIVAL_DIAG_RATE_LIMITED',
+        #rateLines >= 2 and #rateLines <= 4,
+        ('lines=%d: %s'):format(#rateLines, table.concat(rateLines, ' | ')))
+
+    -- R10. 速度三来源全不可用 → 诊断明确写「速度不可用」。
+    local cidR13 = 'cid-bus0214'
+    local _, pedR13, recordR13 = startBusShift(54, cidR13, 'bus_v1_city')
+    parkBusAt(pedR13, recordR13, stops[1])
+    state.noEntitySpeed = true
+    state.noEntityVelocity = true
+    local speedDiagStart = #captured.output
+    rig.step(1)
+    local speedDiag = lib.logs(captured, '[bus] 到站采样', speedDiagStart)
+    check('BUS_ARRIVAL_DIAG_SPEED_UNAVAILABLE',
+        #speedDiag == 1 and speedDiag[1]:find('判据=速度不可用', 1, true) ~= nil,
+        table.concat(speedDiag, ' | '))
+    state.noEntitySpeed = nil
+    state.noEntityVelocity = nil
+
+    -- R11. 最后一站后只采样里程（不在到站窗口）也打判据，避免「为什么没有日志」。
+    local cidR14 = 'cid-bus0215'
+    local _, pedR14, recordR14 = startBusShift(55, cidR14, 'bus_v1_city')
+    parkBusAt(pedR14, recordR14, stops[1])
+    recordR14.arrivals = {}
+    BusShift.ArmOdometerOnly(recordR14)
+    local odoDiagStart = #captured.output
+    -- 直接按新 token 跑一拍：旧 token 的定时器还排在队列里，step 会先跑到它。
+    BusShift.ArrivalTick(recordR14, recordR14.watchToken)
+    local odoDiag = lib.logs(captured, '[bus] 到站采样', odoDiagStart)
+    check('BUS_ARRIVAL_DIAG_ODOMETER_ONLY',
+        #odoDiag == 1 and odoDiag[1]:find('判据=仅里程', 1, true) ~= nil,
+        table.concat(odoDiag, ' | '))
+end
+
 runS5bChecks()
+runArrivalRobustnessChecks()
 
 lib.emit(results)

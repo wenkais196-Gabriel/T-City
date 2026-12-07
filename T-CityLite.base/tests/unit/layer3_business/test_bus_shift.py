@@ -135,6 +135,24 @@ EXPECTED_CHECKS = {
     "BUS_SETTLEMENT_FULL_REP",
     "BUS_SETTLEMENT_LOG_RECOMPUTABLE",
     "BUS_SETTLEMENT_HALF_REP_ON_LOW_PUNCTUALITY",
+    # ── #564：真机到站失败的多信号兜底 / 边界值 / 限频诊断 ──
+    "BUS_ARRIVAL_PLATE_MATCH_ACROSS_HANDLES",
+    "BUS_ARRIVAL_PED_VEHICLE_ZERO_SEAT_FALLBACK",
+    "BUS_ARRIVAL_OWNER_NEAR_FALLBACK",
+    "BUS_ARRIVAL_ENTITY_BY_PLATE_FALLBACK",
+    "BUS_ARRIVAL_SPEED_VELOCITY_FALLBACK",
+    "BUS_ARRIVAL_SPEED_DELTA_FALLBACK",
+    "BUS_ARRIVAL_NUMERIC_EXISTS_FALLBACK",
+    "BUS_ARRIVAL_RADIUS_10M_ADVANCES",
+    "BUS_ARRIVAL_RADIUS_10_1M_DOES_NOT_ADVANCE",
+    "BUS_ARRIVAL_SPEED_1_9_ADVANCES",
+    "BUS_ARRIVAL_SPEED_2_1_DOES_NOT_ADVANCE",
+    "BUS_ARRIVAL_DWELL_2_9S_DOES_NOT_ADVANCE",
+    "BUS_ARRIVAL_DWELL_3_1S_ADVANCES",
+    "BUS_ARRIVAL_DIAG_MISMATCH",
+    "BUS_ARRIVAL_DIAG_RATE_LIMITED",
+    "BUS_ARRIVAL_DIAG_SPEED_UNAVAILABLE",
+    "BUS_ARRIVAL_DIAG_ODOMETER_ONLY",
 }
 
 
@@ -230,6 +248,22 @@ def test_reverse_dwell_removed_makes_probe_red(tmp_path: Path):
     )
     failed = failed_names(parse_probe(proc))
     assert "BUS_ARRIVAL_2_5S_DOES_NOT_ADVANCE" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_plate_match_removed_makes_probe_red(tmp_path: Path):
+    """反向控制：只认句柄、不认车牌 → 跨句柄同车用例必须红（#564 的核心兜底）。"""
+    resource = write_mutant(
+        tmp_path,
+        "local function busShiftSameVehicleByPlate(a, b)\n"
+        "    if a == b then return true end",
+        "local function busShiftSameVehicleByPlate(a, b)\n"
+        "    if true then return a == b end   -- 反向控制：只认句柄",
+    )
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, "去掉车牌判定后探针仍然通过 —— 同车牌跨句柄没有被验证"
+    failed = failed_names(parse_probe(proc))
+    assert "BUS_ARRIVAL_PLATE_MATCH_ACROSS_HANDLES" in failed, failed
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")

@@ -4,7 +4,7 @@ type: meta
 status: active
 system: meta
 owner: hermes
-updated: 2026-12-05
+updated: 2026-12-07
 review_by: 2027-04-30
 ---
 
@@ -18,6 +18,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 
 ## [Unreleased]
+
+### Fixed
+- **公交到站判定在真机不成立（#564）**：服务端采样不再只认 `GetVehiclePedIsIn` / 句柄相等 ——
+  新增「班次车座位反查 → `GetPlayersLastVehicle` → 网络归属 + 贴车距离」多信号判定；
+  `record.entity` / `netId` 都失效时按车牌找回并回写；`GetEntitySpeed` 缺失时退回
+  `GetEntityVelocity` 模长、再退回相邻两拍位移/时间；采样链用 `pcall` 包住，单拍异常
+  不再静默断链；`DoesEntityExist` 同时接受 `true` / `1`。新增限频 2 s 的
+  `[bus] 到站采样 站=… 车=… 班次车=… 距离=… 速度=… 连续=… token=… 判据=…`，
+  失败判据常开、成功样本可用 `setr bus_arrival_log 0` 关闭。探针补 17 条断言
+  （跨句柄同车牌 / 三条「玩家在哪辆车」信号缺失 / 两种车速降级 / `DoesEntityExist`
+  的 `true` 与 `1` 两种形态 / 10.0 与 10.1 m、1.9 与 2.1 m/s、2.9 与 3.1 s 边界 /
+  诊断限频）+ 1 条反向注入（去掉车牌判定必须红）。
 
 ### Added
 - **公交班次 S5b（epic #473 / #555）**：服务端到站判定（车距 ≤10 m + 车速 <2 m/s 连续 ≥3 s，
