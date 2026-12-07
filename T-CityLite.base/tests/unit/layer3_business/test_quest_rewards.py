@@ -143,6 +143,21 @@ assert(__moneyCalls[1].amount == 2500, 'fallback amount wrong')
     assert result['ok'], f"Lua error: {result['stderr']}"
 
 
+def test_dynamic_rewards_are_settled_elsewhere_not_granted_here():
+    """S5b：bus 的 6 行账单由 bus_shift 发放；模板里的静态 rewards 只是估算输入，
+    声明 dynamic=true 后 QuestRewards 不能再发一次。"""
+    result = run_rewards_test("""
+QuestRewards.GrantRewards(1, {
+    dynamic = true,
+    money = { min = 500, max = 500, type = 'bank' },
+    rep = { bus = 25 },
+}, 'bus_v1_city')
+assert(#__gatewayCalls == 0, 'dynamic rewards must not hit the economy gateway')
+assert(#__moneyCalls == 0, 'dynamic rewards must not call AddMoney')
+""")
+    assert result['ok'], f"Lua error: {result['stderr']}"
+
+
 def test_payout_audit_catches_a_run_that_cannot_be_verified():
     """发奖必须留一行控制台审计：奖励只往 Discord webhook 走，没配 webhook 时
     本地根本没法核对"给玩家发了多少"。"""

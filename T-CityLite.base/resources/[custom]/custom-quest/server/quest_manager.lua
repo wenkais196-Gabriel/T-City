@@ -165,6 +165,13 @@ local function issueSettleReceipt(src, citizenid, questId, rentalResult, vendorS
         if ok then template = resolved end
     end
 
+    -- S5b：dynamic 模板由班次模块自己出账单（bus 的 6 行由 server/bus_shift.lua 发）。
+    -- 这里再发一张 0 元回执会让玩家看到两张互相矛盾的「本班账单」。
+    if type(template) == 'table' and type(template.rewards) == 'table'
+        and template.rewards.dynamic == true then
+        return
+    end
+
     local routeSummary = (QuestRouteValidators and type(QuestRouteValidators.GetSessionSummary) == 'function')
         and QuestRouteValidators.GetSessionSummary(citizenid, questId) or nil
     local hasRouteItems = type(routeSummary) == 'table'

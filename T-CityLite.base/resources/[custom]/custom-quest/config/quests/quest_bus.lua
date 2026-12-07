@@ -1,16 +1,18 @@
--- config/quests/quest_bus.lua — 公交线路（bus）多站路线 v2（S5a / #554）
+-- config/quests/quest_bus.lua — 公交线路（bus）多站路线 v3（S5b / #555）
 --
--- 形状与 garbage 同构（报到 → N 个站点 → 交回）。S5a 在 R1 骨架上补基础设施：
+-- 形状与 garbage 同构（报到 → N 个站点 → 交回）。S5a 补基础设施，S5b 补玩法：
 --   1. 站点贴路网：坐标全部取自 config/quests/address_pools.lua（出处逐条注释），
 --      每站带 label（中文站名），HUD / 交互提示显示站名而不是裸坐标；
 --   2. 总站车位：DEPOT 附近 4 个带朝向的车位（busSpawns），服务端选空位、客户端生成；
 --   3. 押金 / 交班时限 / 回收：deposit = 150、conditions.max_minutes = 30，
---      服务端 server/bus_shift.lua 与 taxi_trip.lua 的班次口径一致。
---
--- 到站判定 / 准点率 / 账单（S5b / #555）不在本片：本文件只保证能报到、从总站车位发车、
--- 能交班 / 超时 / 放弃、车能被回收。
---
--- 金额仍是 02-design §2.3 的 bus 档：站×90×0.9，三档固定为 $486 / $648 / $810。
+--      服务端 server/bus_shift.lua 与 taxi_trip.lua 的班次口径一致；
+--   4. 到站判定（S5b）：服务端每 500 ms 采样「车距 ≤ 10 m + 车速 < 2 m/s」，
+--      连续 3 s 才推进该站；`validator_id = validate_bus_stop` 只是防客户端抢跑的闸，
+--      真正的推进由 server/bus_shift.lua 的到站监视器做；
+--   5. 结算（S5b）：固定金额已废弃，改为 6 行账单动态结算（起步 / 站数 / 准点 /
+--      里程 / 抽成 / 税），rep 按准点率发。`rewards.dynamic = true` 告诉
+--      QuestRewards 不要按下面的静态值再发一次；静态 money 只是
+--      tools/dev/quest_econ.py 的估算输入（2.5 人/站、全部准点）。
 
 -- 市中心总站（与 job board / 旧版 bus 模板同一坐标）。报到、交班都从这里取。
 local DEPOT = { x = -268.4, y = -957.5, z = 31.2 }
@@ -90,22 +92,28 @@ local function buildSteps(stops)
             id = ('step_stop_%02d'):format(index),
             -- HUD / 通知里必须出现站名，而不是裸坐标。
             title = ('站点 %d/%d · %s'):format(index, stops, point.label),
-            description = ('按线路依次停靠：%s'):format(point.label),
+            description = ('驶入 %s 10 米内停稳 3 秒（系统自动验站）'):format(point.label),
             type = 'validator',
             data = {
                 -- 顶层 coords 给客户端画交互点；validator_data 里那份给服务端校验器。
                 -- coords 同时带 pool / pool_index / label，便于离线核对出处。
                 coords = point,
-                radius = 14.0,
+                radius = 10.0,
                 label = point.label,
-                validator_id = 'validate_route_stop',
+                -- 玩家坐在公交里完成（服务端按车/车速判定，不要求下车）。
+                in_vehicle = true,
+                validator_id = 'validate_bus_stop',
                 validator_data = {
                     index = index,
                     index_total = stops,
                     job = 'bus',
                     require_duty = true,
+                    require_vehicle = true,
                     coords = point,
-                    radius = 14.0,
+                    radius = 10.0,
+                    -- S5b 到站三条件（服务端真值）：距离 / 车速 / 连续停靠时长。
+                    dwell_sec = 3.0,
+                    max_speed_mps = 2.0,
                 },
             },
         }
@@ -140,7 +148,9 @@ return {
         -- 班次押金（S5a）：报到发车时从现金里收；四结局见 server/bus_shift.lua。
         deposit = 150,
         rewards = {
-            money = { type = 'bank', min = 486, max = 486 },   -- 6×90×0.9
+            -- 静态值是 quest_econ 的估算输入；dynamic=true 时由 bus_shift.lua 按账单发。
+            dynamic = true,
+            money = { type = 'bank', min = 342, max = 342 },
             rep = { bus = 25 },
         },
         steps = buildSteps(6),
@@ -160,7 +170,8 @@ return {
         },
         deposit = 150,
         rewards = {
-            money = { type = 'bank', min = 648, max = 648 },   -- 8×90×0.9
+            dynamic = true,
+            money = { type = 'bank', min = 449, max = 449 },
             rep = { bus = 25 },
         },
         steps = buildSteps(8),
@@ -179,7 +190,8 @@ return {
         },
         deposit = 150,
         rewards = {
-            money = { type = 'bank', min = 810, max = 810 },   -- 10×90×0.9
+            dynamic = true,
+            money = { type = 'bank', min = 555, max = 555 },
             rep = { bus = 25 },
         },
         steps = buildSteps(10),

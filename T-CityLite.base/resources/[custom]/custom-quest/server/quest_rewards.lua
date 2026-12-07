@@ -17,6 +17,11 @@ local QBCore = exports['qb-core']:GetCoreObject()
 function QuestRewards.GrantRewards(source, rewards, questId)
     if not rewards then return true end
 
+    -- 动态结算（S5b）：模板声明 rewards.dynamic = true 时，钱/物品/rep 由对应班次模块
+    -- 按结算账单发放（bus_v1_* 走 server/bus_shift.lua 的 6 行账单 + 准点率 rep）。
+    -- 这里的静态 rewards 只给 tools/dev/quest_econ.py 做估算，不能再发第二遍。
+    if rewards.dynamic == true then return true end
+
     local Player = QBCore.Functions.GetPlayer(source)
     if not Player then return false end
 

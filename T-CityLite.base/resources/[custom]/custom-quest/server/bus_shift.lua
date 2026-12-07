@@ -1,7 +1,15 @@
--- server/bus_shift.lua — 公交班次基础设施（S5a / #554）
+-- server/bus_shift.lua — 公交班次（S5a 发车 / S5b 到站 + 结算）
 --
--- 一句话：报到后从总站车位发一辆公交，收押金、计时、按四结局回收。
--- 到站判定 / 准点率 / 账单是 S5b（#555），本文件不碰。
+-- 一句话：报到后从总站车位发一辆公交，收押金、计时、按四结局回收；
+-- S5b（#555）再加「服务端到站判定 + 准点率 + 乘客数 + 6 行账单 + 按准点率发 rep」。
+--
+-- 到站判定（服务端权威，不新增 net event）：
+--   每 500 ms 用 SetTimeout 步进采样一次当前驾驶的班次车：
+--     距离 ≤ 10 m、车速 < 2 m/s、连续满足 ≥ 3 s（掉出任一条件清零重计）。
+--   满足后由服务端自己调 QuestManager.AdvanceStep 推进该站，并把
+--   arrivedAt / dwellSec / onTime / passengers 写进任务进度（progress_data）。
+--   客户端既有的 validator 节点只保留视觉指引；`validate_bus_stop` 是防抢跑的闸：
+--   没有服务端到站记录时，客户端按 E 上报会被拒（dwell_not_met）。
 --
 -- 与 server/taxi_trip.lua 的班次段**同口径**（押金 / 交班时限 / 四结局 / 双侧回收 /
 -- 启动孤儿清扫），其中真正同构的押金 / 四结局 / 回收日志 / 孤儿清扫走
@@ -57,6 +65,42 @@ BusShift.Config = {
     spotRadiusM = 3.5,
     -- pending 超过这个年龄视为客户端没回报的僵尸记录，清掉重发。
     stalePendingSec = 25,
+
+    -- ── S5b 到站判定 ─────────────────────────────────────────────
+    -- 采样步进间隔：3 s 停靠至少要看 6 个点，500 ms 足够且不会太吵。
+    arrivalPollMs = 500,
+    arrivalRadiusM = 10.0,
+    maxSpeedMps = 2.0,
+    dwellSec = 3.0,
+    -- 单次采样里程上限：超过就是传送/换车，不计入「实际里程」。
+    odometerMaxStepM = 100.0,
+    -- 准点目标 = 上一站到达 + 直线站距 × roadFactor / scheduleSpeedMps。
+    -- roadFactor 与 tools/dev/quest_econ.py 的 1.4 同口径：站距按道路距离估，
+    -- 否则 15 m/s 的时窗在城区路线上永远达不成（直线 15 m/s ≈ 道路 21 m/s）。
+    roadFactor = 1.4,
+    scheduleSpeedMps = 15.0,
+    lateTolerance = 0.25,   -- 超过目标 +25% → late
+    earlyRatio = 0.40,      -- 早于目标 -40% → early（算准时，但没有额外奖励机制）
+
+    -- ── S5b 6 行账单（unit 全部写在这里，方便对账）────────────────
+    fare = {
+        base = 30,            -- 起步
+        perStop = 40,         -- 站数票价 = perStop × 站数 × 票价系数
+        onTimeBonus = 15,     -- 准点奖金 = 准点站数 × onTimeBonus
+        perKm = 1.0,          -- 里程 = 实际里程(km) × perKm
+        commissionRate = 0.10, -- 抽成 = (起步 + 站数 + 里程) × 10%
+        taxRate = 0,          -- 税（保留 0 行，保持 6 行结构）
+    },
+    -- 每站按权重 roll 1–4 人；权重和 = 100，平均 2.5 人/站。
+    passengerWeights = {
+        { count = 1, weight = 20 },
+        { count = 2, weight = 30 },
+        { count = 3, weight = 30 },
+        { count = 4, weight = 20 },
+    },
+    -- rep：准点率 ≥ 80% 全额，否则减半（向下取整）。
+    repFull = 25,
+    repFullAt = 0.80,
 }
 
 --- citizenid:questId → 班次记录
@@ -130,6 +174,199 @@ local function busShiftMaxMinutes(questId)
 end
 
 -- ==============================================================
+-- S5b 纯计算：到站 / 准点 / 乘客 / 账单 / rep
+-- ==============================================================
+
+local function busShiftNumber(value, default)
+    local number = tonumber(value)
+    if not number or number ~= number then return default end
+    return number
+end
+
+--- 金额统一按「分」之外的整数元四舍五入，保证账单 6 行相加 == 净额（日志可复算）。
+local function busShiftMoney(value)
+    return math.floor((tonumber(value) or 0) + 0.5)
+end
+
+--- 单调毫秒时钟：GetGameTimer 在服务端可用；离线探针会把它桩成可控时钟。
+local function busShiftNowMs()
+    if type(GetGameTimer) == 'function' then
+        local ok, value = pcall(GetGameTimer)
+        if ok and type(value) == 'number' then return value end
+    end
+    return os.time() * 1000
+end
+
+--- 两点的 3D 直线距离（用分量算：服务端 GetEntityCoords 返回 vector3，
+--- type 是 'vector3' 而不是 'table'，所以这里只校验 x/y 可读，不校验 type）。
+local function busShiftDistance(a, b)
+    if a == nil or b == nil then return math.huge end
+    local ax, ay, bx, by = tonumber(a.x), tonumber(a.y), tonumber(b.x), tonumber(b.y)
+    if not ax or not ay or not bx or not by then return math.huge end
+    local dz = (tonumber(a.z) or 0) - (tonumber(b.z) or 0)
+    local dx = ax - bx
+    local dy = ay - by
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+--- 模板里的站点步骤：step_stop_NN → { index, stepId, coords, label, data }。
+--- 只认 step id，不依赖 steps 的顺序；S5a 的 6/8/10 站都是这个形状。
+local function busShiftStopSteps(questId)
+    local stops = {}
+    local template = busShiftTemplate(questId)
+    for _, step in ipairs(template and template.steps or {}) do
+        local index = tonumber(tostring(step.id or ''):match('^step_stop_(%d+)$'))
+        local data = type(step.data) == 'table' and step.data or {}
+        local coords = type(data.coords) == 'table' and data.coords or nil
+        if index and coords then
+            stops[index] = {
+                index = index,
+                stepId = step.id,
+                coords = coords,
+                label = data.label or step.title,
+                data = data,
+            }
+        end
+    end
+    return stops
+end
+
+local function busShiftStopCount(stops)
+    local count = 0
+    for _ in pairs(stops or {}) do count = count + 1 end
+    return count
+end
+
+--- 该 stepId 是否是本路线的某一站；是则返回站号。
+local function busShiftStopIndex(questId, stepId)
+    if type(stepId) ~= 'string' then return nil end
+    local index = tonumber(stepId:match('^step_stop_(%d+)$'))
+    if not index then return nil end
+    local stops = busShiftStopSteps(questId)
+    return stops[index] and index or nil
+end
+
+--- 准点判定（纯函数）：
+---   actual > target × (1 + lateTolerance)  → late（不算准点）
+---   actual < target × (1 - earlyRatio)     → early（算准点）
+---   其余                                    → on_time
+---@param actualMs number|nil
+---@param targetMs number|nil
+---@return string class 'on_time'|'late'|'early'
+---@return boolean onTime
+function BusShift.ClassifyTiming(actualMs, targetMs)
+    local actual = tonumber(actualMs)
+    local target = tonumber(targetMs)
+    if not actual or not target or target <= 0 then return 'on_time', true end
+    local cfg = BusShift.Config
+    if actual > target * (1 + cfg.lateTolerance) then return 'late', false end
+    if actual < target * (1 - cfg.earlyRatio) then return 'early', true end
+    return 'on_time', true
+end
+
+--- 票价系数：0.9 + 总载客 / (站数 × 4) × 0.2，夹在 [0.9, 1.1]。
+---@param passengers number 整条线的总载客数
+---@param stops number 总站数
+---@return number
+function BusShift.FareCoefficient(passengers, stops)
+    local totalStops = math.max(0, math.floor(busShiftNumber(stops, 0)))
+    local totalPassengers = math.max(0, busShiftNumber(passengers, 0))
+    if totalStops <= 0 then return 0.9 end
+    local coefficient = 0.9 + (totalPassengers / (totalStops * 4)) * 0.2
+    if coefficient < 0.9 then return 0.9 end
+    if coefficient > 1.1 then return 1.1 end
+    return coefficient
+end
+
+--- 按权重 roll 本站乘客数（服务端随机；权重表来自 Config.passengerWeights）。
+---@param weights table|nil
+---@return number 1..4
+function BusShift.RollPassengers(weights)
+    local list = type(weights) == 'table' and weights or BusShift.Config.passengerWeights
+    local total = 0
+    for _, entry in ipairs(list) do
+        local weight = busShiftNumber(entry.weight, 0)
+        local count = math.floor(busShiftNumber(entry.count, 0))
+        if weight > 0 and count >= 1 and count <= 4 then total = total + weight end
+    end
+    if total <= 0 then return math.random(1, 4) end
+    local roll = math.random() * total
+    local acc = 0
+    for _, entry in ipairs(list) do
+        local weight = busShiftNumber(entry.weight, 0)
+        local count = math.floor(busShiftNumber(entry.count, 0))
+        if weight > 0 and count >= 1 and count <= 4 then
+            acc = acc + weight
+            if roll <= acc then return count end
+        end
+    end
+    return 1
+end
+
+--- 6 行账单（纯计算）：起步 / 站数票价 / 准点奖金 / 里程 / 抽成 / 税。
+--- 每行先取整再求和，净额 = 6 行之和；日志与回执用同一份 rows。
+---@param parts table { stops, onTimeStops, passengers, distanceM }
+---@return table receipt { rows, net, commission, coefficient, ... }
+function BusShift.ComputeFare(parts)
+    parts = type(parts) == 'table' and parts or {}
+    local cfg = BusShift.Config.fare
+    local stops = math.max(1, math.floor(busShiftNumber(parts.stops, 1)))
+    local onTimeStops = math.max(0, math.min(stops,
+        math.floor(busShiftNumber(parts.onTimeStops, 0))))
+    local passengers = math.max(0, math.floor(busShiftNumber(parts.passengers, 0)))
+    local distanceM = math.max(0, busShiftNumber(parts.distanceM, 0))
+    local coefficient = BusShift.FareCoefficient(passengers, stops)
+
+    local base = busShiftMoney(cfg.base)
+    local stopFare = busShiftMoney(cfg.perStop * stops * coefficient)
+    local onTimeBonus = busShiftMoney(cfg.onTimeBonus * onTimeStops)
+    local distanceFare = busShiftMoney(cfg.perKm * distanceM / 1000)
+    local commission = busShiftMoney(
+        (base + stopFare + distanceFare) * cfg.commissionRate)
+    local tax = busShiftMoney(
+        (base + stopFare + onTimeBonus + distanceFare) * (cfg.taxRate or 0))
+    local net = base + stopFare + onTimeBonus + distanceFare - commission - tax
+
+    local rows = {
+        { id = 'base', label = '起步', amount = base, kind = 'in' },
+        { id = 'stops', label = '站数票价', amount = stopFare, kind = 'in' },
+        { id = 'punctuality', label = '准点奖金', amount = onTimeBonus, kind = 'in' },
+        { id = 'distance', label = '里程', amount = distanceFare, kind = 'in' },
+        { id = 'commission', label = '抽成', amount = -commission, kind = 'out' },
+        { id = 'tax', label = '税', amount = -tax, kind = 'out', muted = tax == 0 },
+    }
+
+    return {
+        rows = rows,
+        net = net,
+        gross = base + stopFare + onTimeBonus + distanceFare,
+        commission = commission,
+        tax = tax,
+        coefficient = coefficient,
+        stops = stops,
+        onTimeStops = onTimeStops,
+        passengers = passengers,
+        distanceM = distanceM,
+        taxRate = cfg.taxRate or 0,
+        cashInHand = net,
+    }
+end
+
+--- rep：准点率 ≥ 80% 全额，否则减半（向下取整）。
+---@param onTimeStops number
+---@param totalStops number
+---@param fullRep number|nil
+---@return number
+function BusShift.ComputeRep(onTimeStops, totalStops, fullRep)
+    local total = math.max(0, math.floor(busShiftNumber(totalStops, 0)))
+    local onTime = math.max(0, math.min(total, math.floor(busShiftNumber(onTimeStops, 0))))
+    local full = math.max(0, math.floor(busShiftNumber(fullRep, BusShift.Config.repFull)))
+    if total <= 0 then return full end
+    if onTime / total >= BusShift.Config.repFullAt then return full end
+    return math.floor(full / 2)
+end
+
+-- ==============================================================
 -- 班次实体（押金收/退/四结局结算在 quest_shift_common.lua）
 -- ==============================================================
 
@@ -188,6 +425,9 @@ function BusShift.ReleaseShiftBus(citizenid, questId, reason)
     if not record then return false, 'not_spawned' end
     Shifts[key] = nil
     if ByCitizen[citizenid] == record then ByCitizen[citizenid] = nil end
+    -- 让还在队列里的到站采样链失效（token 变化后回调直接返回）。
+    record.watch = nil
+    record.watchToken = (tonumber(record.watchToken) or 0) + 1
     local releaseReason = tostring(reason or 'shift_end')
 
     -- 押金先结算：退/没收都只发生一次（记录已从表里摘掉）。
@@ -328,6 +568,13 @@ function BusShift.SpawnShiftBus(citizenid, questId)
         record.bay = info and info.spotIndex or nil
         record.requestId = info and info.requestId or nil
         record.source = source
+        -- S5b：从发车成功这一刻开始计时（第一站的准点目标以它为基准），
+        -- 并挂上第一站的到站监视。
+        record.departureAtMs = record.departureAtMs or busShiftNowMs()
+        record.odometerM = tonumber(record.odometerM) or 0
+        record.odoVehicle = nil
+        record.odoCoords = nil
+        BusShift.ArmArrivalWatch(record, 1)
         record.registered = false
         if type(QuestEntityRegistry) == 'table'
             and type(QuestEntityRegistry.Register) == 'function' then
@@ -407,6 +654,222 @@ function BusShift.HandleClientSpawnResult(source, data)
 end
 
 -- ==============================================================
+-- S5b 到站监视器（服务端权威；SetTimeout 步进，不新增 Wait/while）
+-- ==============================================================
+
+--- 班次车实体：优先 record.entity，失效时按 netId 反查。
+---@param record table
+---@return number entity 0 = 解析不到
+local function busShiftShiftVehicle(record)
+    local entity = tonumber(record and record.entity) or 0
+    if entity ~= 0 and DoesEntityExist(entity) == true then return entity end
+    local netId = tonumber(record and record.netId) or 0
+    if netId ~= 0 and type(NetworkGetEntityFromNetworkId) == 'function' then
+        local ok, mapped = pcall(NetworkGetEntityFromNetworkId, netId)
+        if ok and tonumber(mapped) and tonumber(mapped) ~= 0
+            and DoesEntityExist(tonumber(mapped)) == true then
+            return tonumber(mapped)
+        end
+    end
+    return 0
+end
+
+--- 排下一次采样。token 变化（推进成功 / 收车 / 下一站）后旧链自然停。
+local function busShiftScheduleWatch(record, token)
+    if type(SetTimeout) ~= 'function' then return end
+    SetTimeout(BusShift.Config.arrivalPollMs, function()
+        BusShift.ArrivalTick(record, token)
+    end)
+end
+
+--- 到达成立：写进任务进度 + 日志 + 账单数据，然后由服务端推进该站。
+--- 客户端不会收到新的 net event —— 推进走 quest_manager 既有的 step advanced 广播。
+---@param record table
+---@param watch table
+---@param nowMs number
+---@return boolean
+local function busShiftCompleteArrival(record, watch, nowMs)
+    local cfg = BusShift.Config
+    local stops = record.stopSteps or busShiftStopSteps(record.questId)
+    record.stopSteps = stops
+    local stop = stops[watch.index]
+    if not stop then return false end
+
+    local enteredAtMs = tonumber(watch.enteredAtMs) or nowMs
+    local dwellSec = math.max(cfg.dwellSec, (nowMs - enteredAtMs) / 1000)
+    local prevMs = tonumber(record.lastArrivalMs) or tonumber(record.departureAtMs)
+        or enteredAtMs
+    local prevCoords = record.lastStopCoords or record.depot
+    local distanceM = busShiftDistance(prevCoords, stop.coords)
+    local targetMs = prevMs
+        + (distanceM * cfg.roadFactor / cfg.scheduleSpeedMps) * 1000
+    local timingClass, onTime = BusShift.ClassifyTiming(enteredAtMs, targetMs)
+    local passengers = BusShift.RollPassengers(cfg.passengerWeights)
+    local arrivedAt = os.time() - math.floor(dwellSec + 0.5)
+
+    local arrival = {
+        index = watch.index,
+        stepId = watch.stepId,
+        arrivedAt = arrivedAt,
+        dwellSec = dwellSec,
+        onTime = onTime,
+        timingClass = timingClass,
+        passengers = passengers,
+    }
+    record.arrivals = record.arrivals or {}
+    record.arrivals[watch.index] = arrival
+    record.lastArrivalMs = enteredAtMs
+    record.lastStopCoords = stop.coords
+    record.arrivedIndex = watch.index
+    record.watch = nil
+    record.watchToken = (tonumber(record.watchToken) or 0) + 1
+
+    busShiftLog('到站', record.citizenid, ('站=%d/%d 站名=%s 停靠=%.1fs 准点=%s 乘客=%d'):format(
+        watch.index, busShiftStopCount(stops), tostring(stop.label or watch.stepId),
+        dwellSec, tostring(onTime), passengers))
+
+    local progress = {
+        arrivedAt = arrivedAt,
+        dwellSec = dwellSec,
+        onTime = onTime,
+        timingClass = timingClass,
+        passengers = passengers,
+    }
+    if type(QuestManager) == 'table' and type(QuestManager.AdvanceStep) == 'function' then
+        local ok, advanced, reason = pcall(QuestManager.AdvanceStep,
+            record.citizenid, record.questId, watch.stepId, progress)
+        if not ok or advanced ~= true then
+            -- 推进失败时保留 arrivedIndex：客户端按 E 走 validator 仍可兜底推进。
+            busShiftLog('到站推进失败', record.citizenid, ('站=%d 原因=%s'):format(
+                watch.index, tostring(ok and reason or advanced)))
+        end
+    end
+    return true
+end
+
+--- 单次采样。所有 native 都包 pcall：服务端取不到坐标/速度时只跳过这一拍，
+--- 绝不因为实体尚未流入而中断整条监视链。
+---@param record table
+---@param token number
+function BusShift.ArrivalTick(record, token)
+    if type(record) ~= 'table' or Shifts[record.key] ~= record then return end
+    if tonumber(record.watchToken) ~= tonumber(token) or type(record.watch) ~= 'table' then
+        return
+    end
+    local watch = record.watch
+    local cfg = BusShift.Config
+
+    local function reschedule()
+        if Shifts[record.key] == record and tonumber(record.watchToken) == tonumber(token) then
+            busShiftScheduleWatch(record, token)
+        end
+    end
+
+    local Player = busShiftGetPlayer(nil, record.citizenid)
+    local source = Player and Player.PlayerData and tonumber(Player.PlayerData.source)
+    if not source or source <= 0 then reschedule() return end
+    local okPed, ped = pcall(GetPlayerPed, source)
+    if not okPed or not ped or ped == 0 then reschedule() return end
+
+    local okVehicle, vehicle = pcall(GetVehiclePedIsIn, ped, false)
+    vehicle = okVehicle and tonumber(vehicle) or 0
+    local shiftVehicle = busShiftShiftVehicle(record)
+    if vehicle <= 0 or shiftVehicle == 0 or vehicle ~= shiftVehicle then
+        -- 下车 / 换车 / 班次车实体暂时不可见：清空连续计时，下一拍再看。
+        watch.enteredAtMs = nil
+        record.odoVehicle = nil
+        record.odoCoords = nil
+        reschedule()
+        return
+    end
+
+    local okCoords, coords = pcall(GetEntityCoords, vehicle)
+    if not okCoords or coords == nil or coords.x == nil or coords.y == nil then
+        reschedule()
+        return
+    end
+    local okSpeed, speedValue = pcall(GetEntitySpeed, vehicle)
+    local speed = okSpeed and tonumber(speedValue) or nil
+    if not speed then
+        -- 取不到车速就不判「停稳」：宁可晚一站，也不把移动中的车算成到站。
+        watch.enteredAtMs = nil
+        reschedule()
+        return
+    end
+
+    local nowMs = busShiftNowMs()
+    local here = { x = coords.x, y = coords.y, z = coords.z or 0.0 }
+
+    -- 实际里程：只累计同一辆班次车的相邻采样；超过上限视为传送，不计。
+    if record.odoVehicle == vehicle and type(record.odoCoords) == 'table' then
+        local stepM = busShiftDistance(here, record.odoCoords)
+        if stepM <= cfg.odometerMaxStepM then
+            record.odometerM = (tonumber(record.odometerM) or 0) + stepM
+        end
+    end
+    record.odoCoords = here
+    record.odoVehicle = vehicle
+
+    -- 最后一站后到交班前（回收总站）仍要累计实际里程，但不再判到站。
+    if watch.odometerOnly == true then
+        reschedule()
+        return
+    end
+
+    local distance = busShiftDistance(here, watch.coords)
+    local inZone = distance <= cfg.arrivalRadiusM
+    local slow = speed < cfg.maxSpeedMps
+    if inZone and slow then
+        if not watch.enteredAtMs then watch.enteredAtMs = nowMs end
+        if nowMs - watch.enteredAtMs >= cfg.dwellSec * 1000 then
+            busShiftCompleteArrival(record, watch, nowMs)
+            return
+        end
+    else
+        -- 掉出条件（离开 10 m 或速度回到 2 m/s 以上）→ 清零重计。
+        watch.enteredAtMs = nil
+    end
+    reschedule()
+end
+
+--- 给某一站挂上到站监视。重复调用（事件重复/冷启动）只保留最新 token。
+---@param record table
+---@param index number
+---@return boolean
+function BusShift.ArmArrivalWatch(record, index)
+    if type(record) ~= 'table' then return false end
+    local stops = record.stopSteps or busShiftStopSteps(record.questId)
+    record.stopSteps = stops
+    local stop = stops[tonumber(index) or 0]
+    if not stop then
+        record.watch = nil
+        record.watchToken = (tonumber(record.watchToken) or 0) + 1
+        return false
+    end
+    record.watchToken = (tonumber(record.watchToken) or 0) + 1
+    record.watch = {
+        index = stop.index,
+        stepId = stop.stepId,
+        coords = stop.coords,
+        enteredAtMs = nil,
+    }
+    busShiftScheduleWatch(record, record.watchToken)
+    return true
+end
+
+--- 最后一站完成后仍要统计回总站的实际里程：只采样里程，不再判到站。
+---@param record table
+---@return boolean
+function BusShift.ArmOdometerOnly(record)
+    if type(record) ~= 'table' then return false end
+    if type(record.arrivals) ~= 'table' then return false end
+    record.watchToken = (tonumber(record.watchToken) or 0) + 1
+    record.watch = { odometerOnly = true }
+    busShiftScheduleWatch(record, record.watchToken)
+    return true
+end
+
+-- ==============================================================
 -- 交班时限（与 taxi_trip.lua 的 ScheduleShiftDeadline / HandleShiftTimeout 同口径）
 -- ==============================================================
 
@@ -439,6 +902,178 @@ function BusShift.HandleShiftTimeout(citizenid, questId)
         pcall(QuestManager.FailQuest, source, questId, 'shift_timeout')
     end
     return handled
+end
+
+-- ==============================================================
+-- S5b 结算（6 行账单 + 按准点率发 rep）
+-- ==============================================================
+
+--- 正常交班的唯一结算入口：钱走 Player.Functions.AddMoney('bank')，rep 走 AddRep。
+--- 幂等：record.settled 只结算一次；记录在 ReleaseShiftBus 里摘除。
+---@param citizenid string
+---@param questId string
+---@return table|nil receipt
+function BusShift.SettleShiftFare(citizenid, questId)
+    if type(citizenid) ~= 'string' or citizenid == '' then return nil end
+    if type(questId) ~= 'string' or questId == '' then return nil end
+    local record = Shifts[busShiftKey(citizenid, questId)]
+    if type(record) ~= 'table' or record.settled == true then return nil end
+    if record.questId ~= questId then return nil end
+    record.settled = true
+
+    local stops = record.stopSteps or busShiftStopSteps(questId)
+    record.stopSteps = stops
+    local totalStops = busShiftStopCount(stops)
+    local arrivals = record.arrivals or {}
+    local onTimeStops = 0
+    local passengers = 0
+    for index = 1, totalStops do
+        local arrival = arrivals[index]
+        if type(arrival) == 'table' then
+            if arrival.onTime == true then onTimeStops = onTimeStops + 1 end
+            passengers = passengers + (tonumber(arrival.passengers) or 0)
+        end
+    end
+
+    local distanceM = tonumber(record.odometerM) or 0
+    local fare = BusShift.ComputeFare({
+        stops = totalStops,
+        onTimeStops = onTimeStops,
+        passengers = passengers,
+        distanceM = distanceM,
+    })
+
+    local template = busShiftTemplate(questId)
+    local fullRep = BusShift.Config.repFull
+    if template and type(template.rewards) == 'table'
+        and type(template.rewards.rep) == 'table' then
+        fullRep = tonumber(template.rewards.rep.bus) or fullRep
+    end
+    local rep = BusShift.ComputeRep(onTimeStops, totalStops, fullRep)
+
+    local Player = busShiftGetPlayer(nil, citizenid)
+    if Player then
+        if fare.net > 0 then
+            local paid = QuestShiftCommon.CallPlayer(
+                Player, 'AddMoney', 'bank', fare.net, 'bus-fare')
+            if paid ~= true then
+                busShiftLog('结算入账失败', citizenid, ('金额=$%.0f'):format(fare.net))
+            end
+        end
+        if rep > 0 and Player.Functions ~= nil then
+            pcall(Player.Functions.AddRep, 'bus', rep)
+        end
+    end
+
+    local minutes = 0
+    if tonumber(record.departureAtMs) and tonumber(record.lastArrivalMs) then
+        minutes = math.max(0, (record.lastArrivalMs - record.departureAtMs) / 60000)
+    end
+    local receipt = {
+        rows = fare.rows,
+        net = fare.net,
+        gross = fare.gross,
+        taxRate = fare.taxRate,
+        cashInHand = fare.net,
+        context = {
+            quest_title = template and template.title or '公交班次',
+            billable = true,
+            minutes = minutes,
+            distance_m = distanceM,
+            stops = totalStops,
+            on_time_stops = onTimeStops,
+            passengers = passengers,
+            punctuality = totalStops > 0 and (onTimeStops / totalStops) or 0,
+            rep = rep,
+            fare_coefficient = fare.coefficient,
+        },
+    }
+    if type(QuestSettle) == 'table' and type(QuestSettle.Issue) == 'function' then
+        local settleKey = ('%s:%s'):format(questId, tostring(record.plate or record.spawnedAt))
+        local issued = QuestSettle.Issue(citizenid, questId, settleKey, receipt)
+        if issued then receipt = issued end
+    end
+
+    -- 日志字段必须与 6 行一一对应（真机验收要能凭这一行复算净额）。
+    busShiftLog('结算', citizenid, ('起步=$%.0f 站数=$%.0f 准点=$%.0f 里程=$%.0f '
+        .. '抽成=$%.0f 税=$%.0f 净=$%.0f 准点率=%d/%d 乘客=%d 里程=%.1fkm'):format(
+        fare.rows[1].amount, fare.rows[2].amount, fare.rows[3].amount,
+        fare.rows[4].amount, -fare.rows[5].amount, -fare.rows[6].amount,
+        fare.net, onTimeStops, totalStops, passengers, distanceM / 1000))
+
+    QuestShiftCommon.Notify(
+        Player and Player.PlayerData and Player.PlayerData.source,
+        ('公交班次结算：净收入 $%.0f（准点 %d/%d，rep +%d）'):format(
+            fare.net, onTimeStops, totalStops, rep), 'success')
+    return receipt
+end
+
+--- 防抢跑闸：只有服务端到站监视器已经判定本站在成时，客户端上报才可能通过。
+--- 到站监视器会先把 arrivedIndex 写进 record 再推进；正常情况下这一步已经过去了。
+---@param source number
+---@param stepData table
+---@param questData table|nil
+---@return boolean passed
+---@return string code
+function BusShift.ValidateStop(source, stepData, questData)
+    if type(stepData) ~= 'table' then return false, 'invalid_step' end
+    local Player = busShiftGetPlayer(tonumber(source))
+    if not Player or type(Player.PlayerData) ~= 'table' then return false, 'no_player' end
+    local citizenid = Player.PlayerData.citizenid
+    local questId = type(questData) == 'table' and questData.questId or ''
+    if not BUS_QUEST_IDS[questId] then return false, 'wrong_quest' end
+
+    local record = ByCitizen[citizenid]
+    if type(record) ~= 'table' or record.questId ~= questId then return false, 'no_shift' end
+    local index = tonumber(stepData.index)
+    if not index or index < 1 or index ~= math.floor(index) then
+        return false, 'invalid_index'
+    end
+    if tonumber(record.arrivedIndex) ~= index then
+        -- 客户端没有权力自己宣布到站：停稳 3 s 的连续观测只在服务端做。
+        return false, 'dwell_not_met'
+    end
+
+    if stepData.job then
+        local job = Player.PlayerData.job
+        if type(job) ~= 'table' or job.name ~= stepData.job then return false, 'wrong_job' end
+        if stepData.require_duty and not job.onduty then return false, 'off_duty' end
+    end
+
+    local coords = stepData.coords
+    if type(coords) ~= 'table' or coords.x == nil or coords.y == nil then
+        return false, 'no_coords'
+    end
+    local okPed, ped = pcall(GetPlayerPed, tonumber(source))
+    if not okPed or not ped or ped == 0 then return false, 'no_ped' end
+    local okVehicle, vehicle = pcall(GetVehiclePedIsIn, ped, false)
+    vehicle = okVehicle and tonumber(vehicle) or 0
+    if stepData.require_vehicle and vehicle == 0 then return false, 'no_vehicle' end
+
+    local okCoords, entityCoords = pcall(GetEntityCoords, vehicle ~= 0 and vehicle or ped)
+    if not okCoords or entityCoords == nil or entityCoords.x == nil then
+        return false, 'no_player_coords'
+    end
+    local distance = busShiftDistance(entityCoords, coords)
+    local radius = tonumber(stepData.radius) or BusShift.Config.arrivalRadiusM
+    if distance > radius then
+        return false, ('too_far: %.1f > %.1f'):format(distance, radius)
+    end
+
+    if vehicle ~= 0 and stepData.max_speed_mps then
+        local okSpeed, speedValue = pcall(GetEntitySpeed, vehicle)
+        local speed = okSpeed and tonumber(speedValue) or nil
+        local maxSpeed = tonumber(stepData.max_speed_mps) or BusShift.Config.maxSpeedMps
+        if speed and speed >= maxSpeed then
+            return false, ('too_fast: %.1f >= %.1f'):format(speed, maxSpeed)
+        end
+    end
+    return true, 'ok'
+end
+
+-- 防抢跑闸必须真的注册；离线探针没有 QuestValidators 时跳过（生产由资源加载顺序保证）。
+if type(QuestValidators) == 'table' and type(QuestValidators.Register) == 'function' then
+    QuestValidators.Register('validate_bus_stop', BusShift.ValidateStop)
 end
 
 -- ==============================================================
@@ -486,36 +1121,55 @@ end
 -- 接线（复用 quest_manager 已有的服务端事件，不新增 net event）
 -- ==============================================================
 
--- 报到步骤完成 → 发车。事件名是通用的 onStepCompleted（quest_manager 每步都发）。
-AddEventHandler('quest:server:onStepCompleted', function(citizenid, questId, stepId)
-    if not BUS_QUEST_IDS[questId] or stepId ~= REPORT_STEP then return end
-    local ok, reason = BusShift.SpawnShiftBus(citizenid, questId)
-    if ok then return end
-    local Player = busShiftGetPlayer(nil, citizenid)
-    local source = Player and Player.PlayerData and Player.PlayerData.source
-    if not source or source <= 0 then return end
-    if reason == 'deposit_missing' then
-        -- 押金不足不发车：玩家已收到带差额的提示；任务步骤已经推进到第一站，
-        -- 不结束掉就会卡在不能推进的步骤里（软锁）。
-        if type(QuestManager) == 'table'
-            and type(QuestManager.FailQuest) == 'function' then
-            pcall(QuestManager.FailQuest, source, questId, 'deposit_missing')
+-- 报到步骤完成 → 发车；某一站完成 → 给下一站挂到站监视。
+-- 事件名是通用的 onStepCompleted（quest_manager 每步都发，第 4 参是下一步 id）。
+AddEventHandler('quest:server:onStepCompleted', function(citizenid, questId, stepId, nextStepId)
+    if not BUS_QUEST_IDS[questId] then return end
+
+    if stepId == REPORT_STEP then
+        local ok, reason = BusShift.SpawnShiftBus(citizenid, questId)
+        if ok then return end
+        local Player = busShiftGetPlayer(nil, citizenid)
+        local source = Player and Player.PlayerData and Player.PlayerData.source
+        if not source or source <= 0 then return end
+        if reason == 'deposit_missing' then
+            -- 押金不足不发车：玩家已收到带差额的提示；任务步骤已经推进到第一站，
+            -- 不结束掉就会卡在不能推进的步骤里（软锁）。
+            if type(QuestManager) == 'table'
+                and type(QuestManager.FailQuest) == 'function' then
+                pcall(QuestManager.FailQuest, source, questId, 'deposit_missing')
+            end
+        elseif reason == 'no_depot' or reason == 'no_bus_spawns' then
+            -- 配置错误：没有记录可走 failShiftSpawn，这里补上玩家可见提示并结束任务。
+            busShiftLog('发车失败', citizenid, ('原因=%s'):format(tostring(reason)))
+            busShiftNotify(source, reason == 'no_bus_spawns'
+                and '公交总站没有可用车位，请联系管理员'
+                or '公交总站坐标缺失，请联系管理员', 'error')
+            if type(QuestManager) == 'table'
+                and type(QuestManager.FailQuest) == 'function' then
+                pcall(QuestManager.FailQuest, source, questId, 'bus_spawn_failed')
+            end
         end
-    elseif reason == 'no_depot' or reason == 'no_bus_spawns' then
-        -- 配置错误：没有记录可走 failShiftSpawn，这里补上玩家可见提示并结束任务。
-        busShiftLog('发车失败', citizenid, ('原因=%s'):format(tostring(reason)))
-        busShiftNotify(source, reason == 'no_bus_spawns'
-            and '公交总站没有可用车位，请联系管理员'
-            or '公交总站坐标缺失，请联系管理员', 'error')
-        if type(QuestManager) == 'table'
-            and type(QuestManager.FailQuest) == 'function' then
-            pcall(QuestManager.FailQuest, source, questId, 'bus_spawn_failed')
-        end
+        return
     end
+
+    -- S5b：只有「刚完成的是某一站、下一步还是某一站」才重新挂监视。
+    -- 最后一站完成后 nextStepId = step_clock_out，到站监视自然结束。
+    local record = ByCitizen[citizenid]
+    if type(record) ~= 'table' or record.questId ~= questId then return end
+    if nextStepId == 'step_clock_out' then
+        -- 最后一站已过：继续采样回总站的实际里程，直到交班收车。
+        BusShift.ArmOdometerOnly(record)
+        return
+    end
+    local nextIndex = busShiftStopIndex(questId, nextStepId)
+    if nextIndex then BusShift.ArmArrivalWatch(record, nextIndex) end
 end)
 
 AddEventHandler('quest:server:onQuestCompleted', function(citizenid, questId)
     if not BUS_QUEST_IDS[questId] then return end
+    -- 结算必须读得到 record.arrivals / odometer，所以先结账再收车（收车会摘记录）。
+    BusShift.SettleShiftFare(citizenid, questId)
     BusShift.ReleaseShiftBus(citizenid, questId, 'shift_complete')
 end)
 
