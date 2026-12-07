@@ -14,8 +14,11 @@
 --      QuestRewards 不要按下面的静态值再发一次；静态 money 只是
 --      tools/dev/quest_econ.py 的估算输入（2.5 人/站、全部准点）。
 
--- 市中心总站（与 job board / 旧版 bus 模板同一坐标）。报到、交班都从这里取。
-local DEPOT = { x = -268.4, y = -957.5, z = 31.2 }
+-- 总站：Dashound Bus Center（游戏里真正的公交总站，Textile City 的 Integrity Way ×
+-- Strawberry Avenue，Police Scanner 里叫 Textile City Bus Depot）。
+-- 2026-12-07 真机：原来用的 (-268.4,-957.5) 在 Pillbox/Strawberry 之间、不是总站，
+-- 玩家在总站门口看不到签到点。真实坐标参考 /setwaypoint 432 -645（GTA World 公交公司总部）。
+local DEPOT = { x = 432.0, y = -645.0, z = 28.9 }
 
 -- 总站车位（S5a 按公交总站院子估的一版，**待真机实测**）：
 --   * 车头朝北（h = 0），沿 x 轴一字排开，间距 6 m；
@@ -24,10 +27,10 @@ local DEPOT = { x = -268.4, y = -957.5, z = 31.2 }
 -- 真机校准：站在要用的车位上执行 /bus_bay_here（需 setr agent_devcmd_enabled 1 后
 -- restart custom-quest），把打印的 { x, y, z, h } 原样替换下面四行。
 local BUS_DEPOT_SPAWNS = {
-    { x = -277.4, y = -957.5, z = 31.2, h = 0.0 },   -- 待真机实测
-    { x = -271.4, y = -957.5, z = 31.2, h = 0.0 },   -- 待真机实测
-    { x = -265.4, y = -957.5, z = 31.2, h = 0.0 },   -- 待真机实测
-    { x = -259.4, y = -957.5, z = 31.2, h = 0.0 },   -- 待真机实测
+    { x = 436.0, y = -646.0, z = 28.9, h = 90.0 },   -- 待真机实测（院内自东向西排列）
+    { x = 426.0, y = -646.0, z = 28.9, h = 90.0 },   -- 待真机实测
+    { x = 416.0, y = -646.0, z = 28.9, h = 90.0 },   -- 待真机实测
+    { x = 406.0, y = -646.0, z = 28.9, h = 90.0 },   -- 待真机实测
 }
 
 -- 站点池（10 个）。低阶取前 N 个，保证路线是逐级延伸的。
@@ -38,20 +41,22 @@ local BUS_DEPOT_SPAWNS = {
 -- 2026-12-07 真机：此前用的是 address_pools 里的「像个地址的点」，第一站 Pillbox Hill
 -- 落在建筑/停车场里开不进去 —— 现在一律用站台本体，heading 就是站台朝向（车头顺着它停）。
 --
--- 线路：总站（-268.4,-957.5）→ Pillbox → Little Seoul → Vespucci Canals → Del Perro →
---       Rockford Hills → Burton → Textile City → Mission Row → Strawberry → Davis，
+-- 线路按「由近及远」排：6 站线是城内环线（Textile → Mission Row → Pillbox → Little Seoul →
+-- Rockford → Burton），8 站线加西区（Vespucci Canals / Del Perro），10 站线再加南城
+-- （Strawberry / La Mesa）。最后一站选 La Mesa 而不是 Davis：Davis 在 -1970 的南端，
+-- 从那儿回总站还有 1.4 km 空驶，$/h 会被摊薄到 2,700 以下。
 -- 6/8/10 站线分别是这条线的前 6/8/10 个站点。
 local STOPS = {
-    { x = -250.17, y = -887.08, z = 29.63, h = 160.1, label = 'Pillbox Hill 站台',   district = 'Pillbox Hill' },
-    { x = -558.06, y = -849.26, z = 26.60, h = 179.0, label = 'Little Seoul 站台',   district = 'Little Seoul' },
+    { x = 303.93, y = -765.24, z = 28.32, h = 71.7,  label = 'Textile City 站台',     district = 'Textile City' },
+    { x = 257.09, y = -1118.58, z = 28.34, h = 359.7, label = 'Mission Row 站台',     district = 'Mission Row' },
+    { x = -250.17, y = -887.08, z = 29.63, h = 160.1, label = 'Pillbox Hill 站台',    district = 'Pillbox Hill' },
+    { x = -558.06, y = -849.26, z = 26.60, h = 179.0, label = 'Little Seoul 站台',    district = 'Little Seoul' },
+    { x = -680.81, y = -379.70, z = 33.31, h = 336.5, label = 'Rockford Hills 站台',  district = 'Rockford Hills' },
+    { x = -525.77, y = -264.72, z = 34.44, h = 202.4, label = 'Burton 站台',          district = 'Burton' },
     { x = -1215.27, y = -1219.59, z = 6.62, h = 99.9, label = 'Vespucci Canals 站台', district = 'Vespucci Canals' },
-    { x = -1413.17, y = -566.96, z = 29.38, h = 29.2, label = 'Del Perro 站台',      district = 'Del Perro' },
-    { x = -680.81, y = -379.70, z = 33.31, h = 336.5, label = 'Rockford Hills 站台', district = 'Rockford Hills' },
-    { x = -525.77, y = -264.72, z = 34.44, h = 202.4, label = 'Burton 站台',         district = 'Burton' },
-    { x = 303.93, y = -765.24, z = 28.32, h = 71.7, label = 'Textile City 站台',    district = 'Textile City' },
-    { x = 257.09, y = -1118.58, z = 28.34, h = 359.7, label = 'Mission Row 站台',    district = 'Mission Row' },
-    { x = 57.49, y = -1540.31, z = 28.34, h = 230.0, label = 'Strawberry 站台',     district = 'Strawberry' },
-    { x = -130.26, y = -1970.40, z = 21.80, h = 272.0, label = 'Davis 站台',         district = 'Davis' },
+    { x = -1413.17, y = -566.96, z = 29.38, h = 29.2,  label = 'Del Perro 站台',       district = 'Del Perro' },
+    { x = 57.49, y = -1540.31, z = 28.34, h = 230.0,   label = 'Strawberry 站台',      district = 'Strawberry' },
+    { x = 767.88, y = -941.63, z = 24.63, h = 95.0,    label = 'La Mesa 站台',        district = 'La Mesa' },
 }
 
 --- 组装一条线路：报到 → N 站（validator）→ 交回
