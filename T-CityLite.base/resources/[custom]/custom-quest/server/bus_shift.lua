@@ -19,8 +19,9 @@
 --
 -- 与 server/taxi_trip.lua 的班次段**同口径**（押金 / 交班时限 / 四结局 / 双侧回收 /
 -- 启动孤儿清扫），其中真正同构的押金 / 四结局 / 回收日志 / 孤儿清扫走
--- server/quest_shift_common.lua；本文件只服务 bus 的三条多站路线，不复制出租车行程与
--- NPC 逻辑。
+-- server/quest_shift_common.lua；本文件只服务 bus 的两条环线（南环 10 站 / 西线 21 站），
+-- 不复制出租车行程与 NPC 逻辑。线路名 / 站号 / 朝向都从模板的 step_stop_NN 读，
+-- 服务端不另写一份站表。
 --
 -- 通道（0 新 net event，且不新增 allowlist 条目）：
 --   下行 quest:client:nodeValidator（既有 route stop 通道）
@@ -47,12 +48,11 @@
 BusShift = BusShift or {}
 
 local BUS_QUEST_IDS = {
-    bus_v1_city = true,
-    bus_v1_crosstown = true,
-    bus_v1_full = true,
+    bus_v1_city = true,   -- S5c 南环 10 站（保留旧 questId，存档/手机里还在用）
+    bus_v2_west = true,   -- S5c 西线 21 站
 }
 
--- 三条路线共用一套班次实体登记（回收按 citizenid + 'bus_shift' 一次清空）。
+-- 两条路线共用一套班次实体登记（回收按 citizenid + 'bus_shift' 一次清空）。
 local ENTITY_QUEST_ID = 'bus_shift'
 local ENTITY_TYPE = 'shift_bus'
 local REPORT_STEP = 'step_clock_in'
@@ -100,8 +100,11 @@ BusShift.Config = {
 
     -- ── S5b 6 行账单（unit 全部写在这里，方便对账）────────────────
     fare = {
+        -- S5c：两条环线的站数与里程差距很大（南环 10 站 / 4.6 km，西线 21 站 / 8.7 km），
+        -- 单站票价从 $40 调到 $21，让两条线的估算 $/h 都落在中技能带
+        -- （quest_econ：南环 3,803、西线 4,314）。公式结构不变。
         base = 30,            -- 起步
-        perStop = 40,         -- 站数票价 = perStop × 站数 × 票价系数
+        perStop = 21,         -- 站数票价 = perStop × 站数 × 票价系数
         onTimeBonus = 15,     -- 准点奖金 = 准点站数 × onTimeBonus
         perKm = 1.0,          -- 里程 = 实际里程(km) × perKm
         commissionRate = 0.10, -- 抽成 = (起步 + 站数 + 里程) × 10%
@@ -225,8 +228,9 @@ local function busShiftDistance(a, b)
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
---- 模板里的站点步骤：step_stop_NN → { index, stepId, coords, label, data }。
---- 只认 step id，不依赖 steps 的顺序；S5a 的 6/8/10 站都是这个形状。
+--- 模板里的站点步骤：step_stop_NN → { index, stepId, coords, label, heading, side, line }。
+--- 只认 step id，不依赖 steps 的顺序；S5c 的南环 10 站 / 西线 21 站都是这个形状。
+--- h 保留在 stop.heading 与 stop.coords.h 两处（客户端/日志只透传，不重算）。
 local function busShiftStopSteps(questId)
     local stops = {}
     local template = busShiftTemplate(questId)
@@ -240,9 +244,18 @@ local function busShiftStopSteps(questId)
                 stepId = step.id,
                 coords = coords,
                 label = data.label or step.title,
+                heading = tonumber(data.heading) or tonumber(coords.h),
+                side = data.side or coords.side,
+                line = data.line or template.lineName,
+                indexTotal = tonumber(data.index_total),
                 data = data,
             }
         end
+    end
+    local total = 0
+    for _ in pairs(stops) do total = total + 1 end
+    for _, stop in pairs(stops) do
+        stop.indexTotal = stop.indexTotal or total
     end
     return stops
 end
@@ -251,6 +264,23 @@ local function busShiftStopCount(stops)
     local count = 0
     for _ in pairs(stops or {}) do count = count + 1 end
     return count
+end
+
+--- 线路名：优先 step.data.line（配置里两条线各自写死），兜底模板 lineName / questId。
+---@param questId string
+---@param stops table|nil
+---@return string
+local function busShiftLineName(questId, stops)
+    if type(stops) == 'table' then
+        for _, stop in pairs(stops) do
+            if type(stop.line) == 'string' and stop.line ~= '' then return stop.line end
+        end
+    end
+    local template = busShiftTemplate(questId)
+    if template and type(template.lineName) == 'string' and template.lineName ~= '' then
+        return template.lineName
+    end
+    return tostring(questId)
 end
 
 --- 该 stepId 是否是本路线的某一站；是则返回站号。
@@ -585,6 +615,8 @@ function BusShift.SpawnShiftBus(citizenid, questId)
     ShiftSeq = ShiftSeq + 1
     local plate = ('%s%05d'):format(
         tostring(BusShift.Config.platePrefix or 'BUS'), ShiftSeq % 100000)
+    -- 站表与线路名在发车时读一次：同一班次内固定，不随客户端消息变化。
+    local stopSteps = busShiftStopSteps(questId)
     local record = {
         key = key,
         citizenid = citizenid,
@@ -597,6 +629,8 @@ function BusShift.SpawnShiftBus(citizenid, questId)
         bays = bays,
         deposit = deposit,
         depositState = deposit > 0 and 'held' or 'none',
+        stopSteps = stopSteps,
+        lineName = busShiftLineName(questId, stopSteps),
     }
     Shifts[key] = record
     ByCitizen[citizenid] = record
@@ -1035,6 +1069,10 @@ local function busShiftSendDwell(source, record, watch, dwellSec, inZone, reason
         questId = record.questId,
         stepId = watch.stepId,
         index = watch.index,
+        index_total = watch.indexTotal,
+        line = watch.line or record.lineName,
+        label = watch.label,
+        heading = watch.heading,
         dwell_s = math.max(0, tonumber(dwellSec) or 0),
         dwell_sec = BusShift.Config.dwellSec,
         in_zone = inZone == true,
@@ -1057,6 +1095,10 @@ local function busShiftSendArrived(source, record, watch, dwellSec)
         questId = record.questId,
         stepId = watch.stepId,
         index = watch.index,
+        index_total = watch.indexTotal,
+        line = watch.line or record.lineName,
+        label = watch.label,
+        heading = watch.heading,
         dwell_s = tonumber(dwellSec) or BusShift.Config.dwellSec,
     })
 end
@@ -1104,7 +1146,9 @@ local function busShiftCompleteArrival(record, watch, nowMs, source)
     record.watch = nil
     record.watchToken = (tonumber(record.watchToken) or 0) + 1
 
-    busShiftLog('到站', record.citizenid, ('站=%d/%d 站名=%s 停靠=%.1fs 准点=%s 乘客=%d'):format(
+    busShiftLog('到站', record.citizenid, (
+        '线=%s 站=%d/%d 站名=%s 停靠=%.1fs 准点=%s 乘客=%d'):format(
+        tostring(stop.line or record.lineName or record.questId),
         watch.index, busShiftStopCount(stops), tostring(stop.label or watch.stepId),
         dwellSec, tostring(onTime), passengers))
 
@@ -1305,8 +1349,12 @@ function BusShift.ArmArrivalWatch(record, index)
     record.watchToken = (tonumber(record.watchToken) or 0) + 1
     record.watch = {
         index = stop.index,
+        indexTotal = stop.indexTotal,
         stepId = stop.stepId,
         coords = stop.coords,
+        label = stop.label,
+        heading = stop.heading,
+        line = stop.line or record.lineName,
         enteredAtMs = nil,
     }
     -- 新站重新计时/重新限频：上一站的诊断与位移游标不能带过来。
@@ -1465,9 +1513,11 @@ function BusShift.SettleShiftFare(citizenid, questId)
         if issued then receipt = issued end
     end
 
-    -- 日志字段必须与 6 行一一对应（真机验收要能凭这一行复算净额）。
-    busShiftLog('结算', citizenid, ('起步=$%.0f 站数=$%.0f 准点=$%.0f 里程=$%.0f '
-        .. '抽成=$%.0f 税=$%.0f 净=$%.0f 准点率=%d/%d 乘客=%d 里程=%.1fkm'):format(
+    -- 日志字段必须与 6 行一一对应（真机验收要能凭这一行复算净额）；
+    -- S5c 在前面补线路名与站数，金额字段口径不变。
+    busShiftLog('结算', citizenid, ('线=%s 总站数=%d 起步=$%.0f 站数=$%.0f 准点=$%.0f '
+        .. '里程=$%.0f 抽成=$%.0f 税=$%.0f 净=$%.0f 准点率=%d/%d 乘客=%d 里程=%.1fkm'):format(
+        tostring(record.lineName or (template and template.lineName) or questId), totalStops,
         fare.rows[1].amount, fare.rows[2].amount, fare.rows[3].amount,
         fare.rows[4].amount, -fare.rows[5].amount, -fare.rows[6].amount,
         fare.net, onTimeStops, totalStops, passengers, distanceM / 1000))

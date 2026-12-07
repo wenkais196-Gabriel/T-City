@@ -16,7 +16,7 @@
 清单外一律跳过。改名/换 category 不会让闸门静默失效，新增模板必须同时登记档位。
 
 这一条自证用例（名字带 rejects）同时断言两件事，所以它不是"存在即正确"的静态断言：
-  1. **真实仓库**：清单与期望逐条一致；21 条受闸任务（9 条旧壳/环卫 + 3 条公交 S5b +
+  1. **真实仓库**：清单与期望逐条一致；20 条受闸任务（9 条旧壳/环卫 + 2 条公交 S5c +
      9 条欧卡物流）$/h 都在各自档位带内；一次性剧情章节不受约束；
      miner_mid 因时长不可见显式豁免。
   2. **坏形状**：清单外不判红；把 ~200,000 $/h 的合成模板塞进受闸清单后，
@@ -50,11 +50,10 @@ SHELLS = {
     "garbage_v1_full": "low",
 }
 
-#: S5b #555：公交三条进闸，中技能档（计划 18-bus-slice-s5.md §2）。
+#: S5c：公交两条环线进闸，中技能档（南环 10 站 / 西线 21 站）。
 BUS_SHIFTS = {
     "bus_v1_city": "mid",
-    "bus_v1_crosstown": "mid",
-    "bus_v1_full": "mid",
+    "bus_v2_west": "mid",
 }
 
 #: 欧卡物流 9 条：短途/单件/无货损 → low；重型/冷链/有货损或时效 → mid
@@ -110,14 +109,14 @@ def test_quest_economy_gate_rejects_out_of_band_templates(monkeypatch):
     assert quest_econ.GATED_TIERS.get("miner_mid") == "exempt", (
         "miner_mid 必须显式登记为 exempt（配置里没有 duration，估算器看不见采矿时长）")
 
-    # ---- 2) 真实仓库：受闸集合严格一致，21 条全在各自档位带内 ----
+    # ---- 2) 真实仓库：受闸集合严格一致，20 条全在各自档位带内 ----
     # 清单外的不许被自动收编，清单内的也不许漏
     gated = {name: row for name, row in rows.items() if quest_econ.is_gated(row)}
     assert set(gated) == set(EXPECTED), (
         f"受闸集合不对：多出 {sorted(set(gated) - set(EXPECTED))}，"
         f"缺少 {sorted(set(EXPECTED) - set(gated))}")
-    assert len(gated) == 21, (
-        f"受闸条数应为 21（9 旧壳/环卫 + 3 公交 + 9 欧卡物流），实际 {len(gated)}"
+    assert len(gated) == 20, (
+        f"受闸条数应为 20（9 旧壳/环卫 + 2 公交 + 9 欧卡物流），实际 {len(gated)}"
     )
     assert "miner_mid" not in gated, "miner_mid 是显式豁免，不该受 $/h 闸门约束"
     assert quest_econ.is_exempt(rows["miner_mid"])

@@ -117,13 +117,15 @@ check('MANUAL_STOP_REPORTS_ONCE_ON_E',
 -- ---------------------------------------------------------------------------
 local busSource = lib.load_source(RES .. '/client/quest_bus_client.lua')
 local H = lib.load_block(busSource, 'bus-dwell-hud', {
-    'BusDwellNew', 'BusDwellNode', 'BusDwellSample', 'BusDwellArrived',
-    'BusDwellFailure', 'BusDwellTick', 'BusDwellView',
+    'BusDwellNew', 'BusDwellStation', 'BusDwellNode', 'BusDwellSample',
+    'BusDwellArrived', 'BusDwellFailure', 'BusDwellTick', 'BusDwellPrefix',
+    'BusDwellView',
 })
 
 local hud = H.BusDwellNew(0)
 H.BusDwellNode(hud, {
     questId = 'bus_v1_city', stepId = 'step_stop_01',
+    line = '南环', index = 3, index_total = 10, label = 'Mission Row',
     validator_data = { dwell_sec = 3.0 },
 }, 0)
 local waiting = H.BusDwellView(hud, 0)
@@ -131,6 +133,11 @@ check('HUD_WAITING_TEXT',
     waiting.kind == 'waiting' and waiting.text:find('停稳计时', 1, true) ~= nil
         and waiting.text:find('0/3', 1, true) ~= nil,
     ('kind=%s text=%s'):format(waiting.kind, waiting.text))
+check('HUD_LINE_AND_STOP_TEXT',
+    waiting.text:find('线=南环', 1, true) ~= nil
+        and waiting.text:find('站 3/10', 1, true) ~= nil
+        and waiting.text:find('Mission Row', 1, true) ~= nil,
+    ('text=%s'):format(waiting.text))
 
 H.BusDwellSample(hud, {
     stepId = 'step_stop_01', dwell_s = 1.2, dwell_sec = 3.0, in_zone = true,

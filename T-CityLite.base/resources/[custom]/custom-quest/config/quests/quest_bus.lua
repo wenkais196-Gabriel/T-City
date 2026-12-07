@@ -1,103 +1,141 @@
--- config/quests/quest_bus.lua — 公交线路（bus）多站路线 v3（S5b / #555）
+-- config/quests/quest_bus.lua — 公交双环线（S5c）
 --
--- 形状与 garbage 同构（报到 → N 个站点 → 交回）。S5a 补基础设施，S5b 补玩法：
---   1. 站点贴路网：坐标全部取自 config/quests/address_pools.lua（出处逐条注释），
---      每站带 label（中文站名），HUD / 交互提示显示站名而不是裸坐标；
---   2. 总站车位：DEPOT 附近 4 个带朝向的车位（busSpawns），服务端选空位、客户端生成；
---   3. 押金 / 交班时限 / 回收：deposit = 150、conditions.max_minutes = 30，
---      服务端 server/bus_shift.lua 与 taxi_trip.lua 的班次口径一致；
---   4. 到站判定（S5b）：服务端每 500 ms 采样「车距 ≤ 10 m + 车速 < 2 m/s」，
---      连续 3 s 才推进该站；`validator_id = validate_bus_stop` 只是防客户端抢跑的闸，
---      真正的推进由 server/bus_shift.lua 的到站监视器做；
---      `auto_advance = true` 告诉客户端：站点步骤不显示「按 E」、也不上报，
---      只渲染服务端下发的停稳进度（phase=bus_dwell），推进完全由服务端完成；
---   5. 结算（S5b）：固定金额已废弃，改为 6 行账单动态结算（起步 / 站数 / 准点 /
---      里程 / 抽成 / 税），rep 按准点率发。`rewards.dynamic = true` 告诉
---      QuestRewards 不要按下面的静态值再发一次；静态 money 只是
---      tools/dev/quest_econ.py 的估算输入（2.5 人/站、全部准点）。
+-- 形状与 garbage 同构（报到 → N 个站点 → 交回）。S5a/S5b 打通了发车、到站自动推进与
+-- 6 行结算；S5c 把「一条硬编码 STOPS」升级成两条闭环线路，并补上返程对向站：
+--   1. 南环 `bus_v1_city`（10 站）：Textile City 总站 → Mission Row → Chamberlain Hills
+--      → Davis → Rancho ×2 → La Mesa → Mission Row 对向 → Textile City → 回总站；
+--   2. 西线 `bus_v2_west`（21 站）：总站 → Pillbox Hill → Little Seoul → Rockford Hills
+--      → Del Perro → Vespucci Canals/Beach → 原路返回 → Textile City → 回总站。
+--
+-- 站表口径（由 Hermes 用 49 个原版 prop_busstop_* + 社区实测环线算出，直接落地）：
+--   * 数组第 1 项 = 总站（Textile City Bus Depot，465.98/-632.11/28.5）；
+--   * `h` = 该站的行驶朝向（进站/出站方位），不是 prop 的原始旋转；
+--   * `side = '本向' | '对向'`：`对向` 是同一路口二次经过的站沿法线偏移 13 m、
+--     朝向 +180° 得到的返程站；
+--   * 路线是闭环，最后一站离总站约 195 m（< 300 m 设计上限）。
+--
+-- 站台判定沿用 S5b 现网：到站 10 m、停靠 3 s、车速 < 2 m/s；这些阈值只在
+-- server/bus_shift.lua 的 BusShift.Config 里维护一份，配置不另抄。
+--
+-- 押金 / 交班时限 / 回收：deposit = 150、conditions.max_minutes = 30，
+-- 四结局与双侧回收全部走 server/quest_shift_common.lua。
 
--- 总站：Dashound Bus Center（游戏里真正的公交总站，Textile City 的 Integrity Way ×
--- Strawberry Avenue，Police Scanner 里叫 Textile City Bus Depot）。
--- 2026-12-07 真机：原来用的 (-268.4,-957.5) 在 Pillbox/Strawberry 之间、不是总站，
--- 玩家在总站门口看不到签到点。真实坐标参考 /setwaypoint 432 -645（GTA World 公交公司总部）。
-local DEPOT = { x = 432.0, y = -645.0, z = 28.9 }
-
--- 总站车位（S5a 按公交总站院子估的一版，**待真机实测**）：
---   * 车头朝北（h = 0），沿 x 轴一字排开，间距 6 m；
+-- 总站车位（S5a 按公交总站院子实测的横排并停车位）：
+--   * 车头朝南（h ≈ 178°），相邻车位沿 x 差 3.31 m；
 --   * 服务端按顺序挑第一个空的（占用半径 3.5 m），全部占满时本次发车失败；
 --   * 客户端只在选中的车位生成，服务端复验实体必须落在该车位 8 m 内。
--- 真机校准：站在要用的车位上执行 /bus_bay_here（需 setr agent_devcmd_enabled 1 后
--- restart custom-quest），把打印的 { x, y, z, h } 原样替换下面四行。
+-- 真机校准：站在要用的车位上执行 /bus_bay_here（只读坐标，永远可用），
+-- 把打印的 { x, y, z, h } 原样替换下面四行。
 local BUS_DEPOT_SPAWNS = {
     -- 2026-12-07 真机实测（玩家开车逐个停到站台上取的）：
     --   #1 { x = 421.6772, y = -642.8998, z = 28.4969, h = 178.2296 }   车内
     --   #2 { x = 424.9891, y = -642.1110, z = 28.4973, h = 178.3300 }   车内（#1 东侧 3.31 m）
     --   #3 { x = 425.3624, y = -641.2906, z = 28.5002, h = 173.4290 }   站立（8 号站台中心，≈ #2）
     -- 站台是「横排并停」：相邻车位沿 x 差 3.31 m、车头都朝南（h ≈ 178°）。
-    -- 之前我按「车头朝东、x 轴每 10 m 一个」估的点，会让 12 m 长的 bus 斜插进站台建筑里。
+    -- 之前按「车头朝东、x 轴每 10 m 一个」估的点，会让 12 m 长的 bus 斜插进站台建筑里。
     { x = 421.6772, y = -642.8998, z = 28.4969, h = 178.2296 },   -- #1 实测
     { x = 424.9891, y = -642.1110, z = 28.4973, h = 178.3300 },   -- #2 实测
     { x = 428.3010, y = -641.3222, z = 28.5002, h = 178.3000 },   -- #3 外推（#2 + 3.31 m）
     { x = 431.6129, y = -640.5334, z = 28.5002, h = 178.3000 },   -- #4 外推（#3 + 3.31 m）
 }
 
--- 站点池（10 个）。低阶取前 N 个，保证路线是逐级延伸的。
---
--- 坐标来源：**游戏原版 49 个公交站台**（prop_busstop_*），原始数据取自
--- DurtyFree/gta-v-data-dumps 的 objectslocations/worldBusStops.json，district/heading
--- 由 fivem-minimaps.com/data/bus-stops.json 解析；全量副本见 config/quests/bus_stops.json。
--- 2026-12-07 真机：此前用的是 address_pools 里的「像个地址的点」，第一站 Pillbox Hill
--- 落在建筑/停车场里开不进去 —— 现在一律用站台本体，heading 就是站台朝向（车头顺着它停）。
---
--- 线路按「由近及远」排：6 站线是城内环线（Textile → Mission Row → Pillbox → Little Seoul →
--- Rockford → Burton），8 站线加西区（Vespucci Canals / Del Perro），10 站线再加南城
--- （Strawberry / La Mesa）。最后一站选 La Mesa 而不是 Davis：Davis 在 -1970 的南端，
--- 从那儿回总站还有 1.4 km 空驶，$/h 会被摊薄到 2,700 以下。
--- 6/8/10 站线分别是这条线的前 6/8/10 个站点。
-local STOPS = {
-    { x = 303.93, y = -765.24, z = 28.32, h = 71.7,  label = 'Textile City 站台',     district = 'Textile City' },
-    { x = 257.09, y = -1118.58, z = 28.34, h = 359.7, label = 'Mission Row 站台',     district = 'Mission Row' },
-    { x = -250.17, y = -887.08, z = 29.63, h = 160.1, label = 'Pillbox Hill 站台',    district = 'Pillbox Hill' },
-    { x = -558.06, y = -849.26, z = 26.60, h = 179.0, label = 'Little Seoul 站台',    district = 'Little Seoul' },
-    { x = -680.81, y = -379.70, z = 33.31, h = 336.5, label = 'Rockford Hills 站台',  district = 'Rockford Hills' },
-    { x = -525.77, y = -264.72, z = 34.44, h = 202.4, label = 'Burton 站台',          district = 'Burton' },
-    { x = -1215.27, y = -1219.59, z = 6.62, h = 99.9, label = 'Vespucci Canals 站台', district = 'Vespucci Canals' },
-    { x = -1413.17, y = -566.96, z = 29.38, h = 29.2,  label = 'Del Perro 站台',       district = 'Del Perro' },
-    { x = 57.49, y = -1540.31, z = 28.34, h = 230.0,   label = 'Strawberry 站台',      district = 'Strawberry' },
-    { x = 767.88, y = -941.63, z = 24.63, h = 95.0,    label = 'La Mesa 站台',        district = 'La Mesa' },
+-- 南环（10 站 + 总站）。第 1 项是总站；括号里的「段进站 N°」是上一站驶入本站时
+-- 与站台朝向的夹角（0° = 正对站台），来自站表生成时的朝向一致性校验。
+local SOUTH_STATIONS = {
+    { x = 465.98, y = -632.11, z = 28.5, h = 290.8, label = 'Textile City', side = '本向' },        -- 1  总站 · 段进站 68°
+    { x = 309.64, y = -765.13, z = 29.31, h = 198.5, label = 'Textile City', side = '本向' },       -- 2  段进站 31°
+    { x = 269.74, y = -1220.24, z = 29.51, h = 204.2, label = 'Mission Row', side = '本向' },       -- 3  段进站 19°
+    { x = -106.16, y = -1689.55, z = 29.32, h = 208.6, label = 'Chamberlain Hills', side = '本向' }, -- 4  段进站 10°
+    { x = -142.1, y = -1975.86, z = 22.82, h = 132.7, label = 'Davis', side = '本向' },              -- 5  段进站 54°
+    { x = 200.29, y = -1972.3, z = 19.33, h = 63.4, label = 'Rancho', side = '本向' },               -- 6  段进站 26°
+    { x = 442.45, y = -1683.33, z = 28.75, h = 25.6, label = 'Rancho', side = '本向' },              -- 7  段进站 14°
+    { x = 468.06, y = -1413.67, z = 28.74, h = 339.5, label = 'La Mesa', side = '本向' },            -- 8  段进站 26°
+    { x = 257.31, y = -1216.52, z = 29.0, h = 162.7, label = 'Mission Row', side = '对向' },         -- 9  段进站 150°
+    { x = 358.17, y = -1061.67, z = 28.82, h = 27.2, label = 'Mission Row', side = '本向' },         -- 10 段进站 2°
+    { x = 471.82, y = -826.59, z = 25.81, h = 14.1, label = 'Textile City', side = '本向' },         -- 11 段进站 12°
+}
+
+-- 西线（21 站 + 总站）。第 1 项是总站；去程走到 Vespucci，回程沿原路返回。
+local WEST_STATIONS = {
+    { x = 465.98, y = -632.11, z = 28.5, h = 290.8, label = 'Textile City', side = '本向' },         -- 1  总站 · 段进站 68°
+    { x = 309.64, y = -765.13, z = 29.31, h = 246.1, label = 'Textile City', side = '本向' },        -- 2  段进站 16°
+    { x = 114.78, y = -787.79, z = 31.42, h = 263.5, label = 'Pillbox Hill', side = '本向' },         -- 3  段进站 0°
+    { x = -170.96, y = -820.02, z = 30.7, h = 264.8, label = 'Pillbox Hill', side = '本向' },         -- 4  段进站 1°
+    { x = -273.25, y = -823.37, z = 31.37, h = 291.8, label = 'Pillbox Hill', side = '本向' },        -- 5  段进站 24°
+    { x = -598.03, y = -649.42, z = 31.5, h = 298.8, label = 'Little Seoul', side = '本向' },         -- 6  段进站 1°
+    { x = -933.62, y = -461.04, z = 36.73, h = 293.9, label = 'Rockford Hills', side = '本向' },      -- 7  段进站 5°
+    { x = -1158.26, y = -401.45, z = 35.37, h = 256.9, label = 'Rockford Hills', side = '本向' },     -- 8  段进站 28°
+    { x = -1408.38, y = -571.79, z = 29.91, h = 183.7, label = 'Del Perro', side = '本向' },          -- 9  段进站 52°
+    { x = -1210.48, y = -1218.54, z = 7.23, h = 165.0, label = 'Vespucci Canals', side = '本向' },    -- 10 段进站 2°
+    { x = -1167.78, y = -1468.44, z = 3.92, h = 155.9, label = 'Vespucci Beach', side = '本向' },     -- 11 段进站 14°
+    { x = -1143.69, y = -1367.62, z = 4.63, h = 348.7, label = 'Vespucci Beach', side = '本向' },     -- 12 段进站 25°
+    { x = -1255.36, y = -1030.5, z = 8.4, h = 335.7, label = 'Vespucci Canals', side = '本向' },      -- 13 段进站 6°
+    { x = -1477.36, y = -629.93, z = 30.19, h = 18.0, label = 'Del Perro', side = '本向' },           -- 14 段进站 47°
+    { x = -1046.96, y = -387.6, z = 37.16, h = 92.6, label = 'Rockford Hills', side = '本向' },       -- 15 段进站 32°
+    { x = -692.09, y = -666.17, z = 30.45, h = 117.2, label = 'Little Seoul', side = '本向' },        -- 16 段进站 11°
+    { x = -506.18, y = -665.73, z = 32.66, h = 96.4, label = 'Little Seoul', side = '本向' },         -- 17 段进站 7°
+    { x = -241.58, y = -716.72, z = 33.03, h = 129.8, label = 'Pillbox Hill', side = '本向' },        -- 18 段进站 29°
+    { x = -248.92, y = -880.45, z = 30.23, h = 106.0, label = 'Pillbox Hill', side = '本向' },        -- 19 段进站 77°
+    { x = 214.55, y = -847.17, z = 29.86, h = 78.3, label = 'Pillbox Hill', side = '本向' },          -- 20 段进站 8°
+    { x = 308.6, y = -778.09, z = 29.31, h = 265.4, label = 'Textile City', side = '对向' },          -- 21 段进站 148°
+    { x = 471.82, y = -826.59, z = 25.81, h = 49.6, label = 'Textile City', side = '本向' },          -- 22 段进站 61°
+}
+
+-- 两条线共用一个站表结构：第 1 项总站，后面 N 项是到站步骤。
+local LINES = {
+    south = {
+        name = '南环',
+        questId = 'bus_v1_city',
+        stations = SOUTH_STATIONS,
+    },
+    west = {
+        name = '西线',
+        questId = 'bus_v2_west',
+        stations = WEST_STATIONS,
+    },
 }
 
 --- 组装一条线路：报到 → N 站（validator）→ 交回
----@param stops number
+---@param line table { name, questId, stations }
 ---@return table steps
-local function buildSteps(stops)
+local function buildSteps(line)
+    local stations = line.stations
+    local depot = stations[1]
+    local total = #stations - 1
+
     local steps = {
         {
             id = 'step_clock_in',
             title = '签到',
-            description = '到公交总站签到并领取线路单',
+            description = ('到公交总站签到并领取%s线路单'):format(line.name),
             type = 'interact',
             data = {
-                coords = DEPOT, radius = 8.0, duration = 3000,
+                coords = depot, radius = 8.0, duration = 3000,
                 label = '领取线路单...', in_vehicle = false,
+                line = line.name,
             },
         },
     }
 
-    for index = 1, stops do
-        local point = STOPS[index]
+    for index = 1, total do
+        local point = stations[index + 1]
         steps[#steps + 1] = {
             id = ('step_stop_%02d'):format(index),
-            -- HUD / 通知里必须出现站名，而不是裸坐标。
-            title = ('站点 %d/%d · %s'):format(index, stops, point.label),
+            -- HUD / 通知里必须出现线路与站号，而不是裸坐标。
+            title = ('%s 站 %d/%d · %s'):format(line.name, index, total, point.label),
             description = ('驶入 %s 10 米内停稳 3 秒（系统自动验站）'):format(point.label),
             type = 'validator',
             data = {
-                -- 顶层 coords 给客户端画交互点；validator_data 里那份给服务端校验器。
-                -- coords 同时带 pool / pool_index / label，便于离线核对出处。
+                -- 顶层 coords 给客户端画交互点 / GPS；服务端到站判定也读这一份。
+                -- h = 该站行驶朝向，客户端只透传、不重算。
                 coords = point,
                 radius = 10.0,
                 label = point.label,
+                heading = point.h,
+                side = point.side,
+                line = line.name,
+                index = index,
+                index_total = total,
                 -- 玩家坐在公交里完成（服务端按车/车速判定，不要求下车）。
                 in_vehicle = true,
                 -- S5b：站内自动识别。客户端不显示「按 E」、也不上报；
@@ -106,12 +144,15 @@ local function buildSteps(stops)
                 validator_id = 'validate_bus_stop',
                 validator_data = {
                     index = index,
-                    index_total = stops,
+                    index_total = total,
                     job = 'bus',
                     require_duty = true,
                     require_vehicle = true,
                     coords = point,
                     radius = 10.0,
+                    heading = point.h,
+                    side = point.side,
+                    line = line.name,
                     -- S5b 到站三条件（服务端真值）：距离 / 车速 / 连续停靠时长。
                     dwell_sec = 3.0,
                     max_speed_mps = 2.0,
@@ -126,8 +167,9 @@ local function buildSteps(stops)
         description = '把车开回总站并交回线路单',
         type = 'interact',
         data = {
-            coords = DEPOT, radius = 8.0, duration = 3000,
+            coords = depot, radius = 8.0, duration = 3000,
             label = '交回线路单...', in_vehicle = false,
+            line = line.name,
         },
     }
 
@@ -137,8 +179,8 @@ end
 return {
     {
         id = 'bus_v1_city',
-        title = '城区环线（6 站）',
-        description = '市中心到小首尔一圈，新手司机的第一条线。',
+        title = '南环线（10 站）',
+        description = '市中心南侧一圈：Mission Row → Davis → Rancho → La Mesa，返程补停对向站。',
         category = 'civilian',
         level = 1,
         required_tags = { role = 'civilian', job = 'bus' },
@@ -149,19 +191,23 @@ return {
         -- 班次押金（S5a）：报到发车时从现金里收；四结局见 server/bus_shift.lua。
         deposit = 150,
         rewards = {
-            -- 静态值是 quest_econ 的估算输入；dynamic=true 时由 bus_shift.lua 按账单发。
+            -- 静态值是 quest_econ 的估算输入（2.5 人/站、全部准点时 6 行账单净额）；
+            -- dynamic=true 时由 bus_shift.lua 按账单发，QuestRewards 不会再发一次。
             dynamic = true,
-            money = { type = 'bank', min = 342, max = 342 },
+            money = { type = 'bank', min = 375, max = 375 },
             rep = { bus = 25 },
         },
-        steps = buildSteps(6),
+        steps = buildSteps(LINES.south),
         -- 服务端只读这一份车位表（busShiftBays），客户端从生成请求里拿同一份。
         busSpawns = BUS_DEPOT_SPAWNS,
+        -- 站表原件：探针按它校验闭环 / 朝向 / 对向站；运行时 steps 才是事实源。
+        stations = LINES.south.stations,
+        lineName = LINES.south.name,
     },
     {
-        id = 'bus_v1_crosstown',
-        title = '横贯线（8 站）',
-        description = '从市中心横穿到 La Mesa 再折返，站距明显拉长。',
+        id = 'bus_v2_west',
+        title = '西线（21 站）',
+        description = '贯穿西城与 Vespucci 的长环线，去程 11 站、返程沿原路回总站。',
         category = 'civilian',
         level = 2,
         required_tags = { role = 'civilian', job = 'bus' },
@@ -172,30 +218,12 @@ return {
         deposit = 150,
         rewards = {
             dynamic = true,
-            money = { type = 'bank', min = 449, max = 449 },
+            money = { type = 'bank', min = 757, max = 757 },
             rep = { bus = 25 },
         },
-        steps = buildSteps(8),
+        steps = buildSteps(LINES.west),
         busSpawns = BUS_DEPOT_SPAWNS,
-    },
-    {
-        id = 'bus_v1_full',
-        title = '全城线（10 站）',
-        description = '一条线跑遍全城十个换乘点，工时长但一趟顶两趟。',
-        category = 'civilian',
-        level = 3,
-        required_tags = { role = 'civilian', job = 'bus' },
-        conditions = {
-            cooldown_hours = 0, min_police = 0, daily_limit = 8,
-            require_job = 'bus', max_minutes = 30,
-        },
-        deposit = 150,
-        rewards = {
-            dynamic = true,
-            money = { type = 'bank', min = 555, max = 555 },
-            rep = { bus = 25 },
-        },
-        steps = buildSteps(10),
-        busSpawns = BUS_DEPOT_SPAWNS,
+        stations = LINES.west.stations,
+        lineName = LINES.west.name,
     },
 }
