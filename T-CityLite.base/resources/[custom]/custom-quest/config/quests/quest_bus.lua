@@ -53,7 +53,6 @@ local SOUTH_STATIONS = {
     { x = 200.29, y = -1972.3, z = 19.33, h = 63.4, label = 'Rancho', side = '本向' },               -- 6  段进站 26°
     { x = 442.45, y = -1683.33, z = 28.75, h = 25.6, label = 'Rancho', side = '本向' },              -- 7  段进站 14°
     { x = 468.06, y = -1413.67, z = 28.74, h = 339.5, label = 'La Mesa', side = '本向' },            -- 8  段进站 26°
-    { x = 257.31, y = -1216.52, z = 29.0, h = 162.7, label = 'Mission Row', side = '对向' },         -- 9  段进站 150°
     { x = 358.17, y = -1061.67, z = 28.82, h = 27.2, label = 'Mission Row', side = '本向' },         -- 10 段进站 2°
     { x = 471.82, y = -826.59, z = 25.81, h = 14.1, label = 'Textile City', side = '本向' },         -- 11 段进站 12°
 }
@@ -80,8 +79,9 @@ local WEST_STATIONS = {
     { x = -241.58, y = -716.72, z = 33.03, h = 129.8, label = 'Pillbox Hill', side = '本向' },        -- 18 段进站 29°
     { x = -248.92, y = -880.45, z = 30.23, h = 106.0, label = 'Pillbox Hill', side = '本向' },        -- 19 段进站 77°
     { x = 214.55, y = -847.17, z = 29.86, h = 78.3, label = 'Pillbox Hill', side = '本向' },          -- 20 段进站 8°
-    { x = 308.6, y = -778.09, z = 29.31, h = 265.4, label = 'Textile City', side = '对向' },          -- 21 段进站 148°
-    { x = 471.82, y = -826.59, z = 25.81, h = 49.6, label = 'Textile City', side = '本向' },          -- 22 段进站 61°
+    -- 回程的 Textile 站：原来按「中垂线方位」镜像，把朝向算反了（进站方位 53.7° vs 站朝向 265.4°，差 148°）。
+    -- 改成按 prop 的西向朝向 246.1° 反向镜像到东北行车道路缘，朝向 66.1°（进站 46.9°/回站 51.3°，差 ≤19°）。
+    { x = 314.91, y = -753.24, z = 29.31, h = 66.1, label = 'Textile City', side = '对向' },          -- 21 段进站 47°
 }
 
 -- 两条线共用一个站表结构：第 1 项总站，后面 N 项是到站步骤。
@@ -202,7 +202,7 @@ return {
             -- #570 重定价（实测 15 min 口径）：起步 $40 + 站数 $75×N×系数 + 准点 $15/站
             -- + 里程 $1/km，抽成 10%；净额 $883 → 3,532 $/h。
             dynamic = true,
-            money = { type = 'bank', min = 883, max = 883 },
+            money = { type = 'bank', min = 797, max = 797 },
             rep = { bus = 25 },
         },
         steps = buildSteps(LINES.south),
@@ -230,7 +230,7 @@ return {
             -- #570 重定价（实测 29 min 口径）：净额 $1,812 → 3,749 $/h。
             -- 公式与南环同价，差异来自站数/里程；限额放到 35 min 是为 29 min 行程留交班余量。
             dynamic = true,
-            money = { type = 'bank', min = 1812, max = 1812 },
+            money = { type = 'bank', min = 1727, max = 1727 },
             rep = { bus = 25 },
         },
         steps = buildSteps(LINES.west),
