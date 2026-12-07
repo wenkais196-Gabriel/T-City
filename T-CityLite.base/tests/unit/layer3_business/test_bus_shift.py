@@ -16,10 +16,12 @@
 7. 发车失败（车位全满 / off_bay / net_sync_timeout / 押金不足）可见且退押金；
 8. **S5b 到站**：服务端每 500 ms 采样，车距 ≤ 10 m + 车速 < 2 m/s 连续 ≥ 3 s 才推进；
    2.5 s / 12 m / 3 m/s 都不推进；到站写 arrivedAt / dwellSec / onTime / passengers 并打日志；
-9. **S5b/S5c 结算**：起步 $40 + 站数 $75×N×系数 + 准点 $15×站 + 里程 $1/km − 抽成 10% − 税 0
-   （#570 按实测时长重定价），6 行相加 == 净额；两条环线按模板实测分钟数（15 / 29）
-   折算 $/h 在 3,000–4,500；准点率 ≥80% rep 全额，否则减半；
-   ``rewards.dynamic`` 防止 QuestRewards 再发一次固定金额；
+   **#573 人数只认座位取证**：GetVehicleMaxNumberOfPassengers + GetPedInVehicleSeat
+   数非玩家 ped，相邻两站差值 = boarded / alighted；客户端谎报的数字必须被忽略；
+9. **S5b/S5c/#573 结算**：起步 $40 + 站数 $45×N×系数 + 准点 $15×站 + 票款
+   （$3 + $2×平均乘坐站数，按实测客位·站反推）+ 里程 $1/km − 抽成 10% − 税 0，
+   7 行相加 == 净额；两条环线按模板实测分钟数（15 / 29）折算 $/h 在 3,000–4,500；
+   准点率 ≥80% rep 全额，否则减半；``rewards.dynamic`` 防止 QuestRewards 再发一次固定金额；
 10. 0 新 net event：服务端不注册 net event，客户端只监听既有 ``quest:client:nodeValidator``，
     上行复用 ``quest:server:nodeComplete``（nodeType=BUS_SPAWN_RESULT）；
 11. **S5b 站内自动识别**：站点步骤 ``auto_advance = true`` → 客户端不显示按 E、也不上报；
@@ -72,9 +74,11 @@ STEP_GATE = QUEST / "server" / "quest_step_gate.lua"
 CONFIG = QUEST / "config" / "quests" / "quest_bus.lua"
 PUBLIC_SERVICES = QUEST / "config" / "quests" / "quest_public_services.lua"
 CLIENT = QUEST / "client" / "quest_bus_client.lua"
+NPC_FSM = QUEST / "client" / "quest_npc_fsm.lua"
 SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
 CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
 PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_shift_probe.lua"
+NPC_PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_npc_probe.lua"
 CLIENT_PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_dwell_client_probe.lua"
 HUD_PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_hud_probe.lua"
 LOGISTICS_CLIENT = QUEST / "client" / "quest_logistics_client.lua"
@@ -138,6 +142,10 @@ EXPECTED_CHECKS = {
     "BUS_ARRIVAL_DWELL_3S_ADVANCES",
     "BUS_ARRIVAL_DWELL_3S_PROGRESS_DATA",
     "BUS_ARRIVAL_LOG_LINE",
+    "BUS_PASSENGER_COUNT_FROM_SERVER_SEATS",
+    "BUS_ARRIVAL_LOG_PASSENGER_DELTA",
+    "BUS_PASSENGER_ALIGHT_DELTA",
+    "BUS_ARRIVAL_LOG_ALIGHT_DELTA",
     "BUS_VALIDATOR_ACCEPTS_ARRIVED_STOP",
     "BUS_ARRIVAL_2_5S_DOES_NOT_ADVANCE",
     "BUS_ARRIVAL_12M_DOES_NOT_ADVANCE",
@@ -145,14 +153,16 @@ EXPECTED_CHECKS = {
     "BUS_PUNCTUALITY_CLASSES",
     "BUS_EARLY_COUNTS_AS_ON_TIME",
     "BUS_FARE_COEFFICIENT_EXTREMES",
-    "BUS_PASSENGER_ROLL_RANGE",
-    "BUS_FARE_SIX_ROWS_SUM",
+    "BUS_FARE_SEVEN_ROWS_SUM",
     "BUS_FARE_ROW_IDS",
+    "BUS_TICKET_FARE_USES_MEASURED_RIDE",
     "BUS_REP_FULL_AT_7_OF_8",
     "BUS_REP_HALF_AT_3_OF_8",
     "BUS_REP_FULL_AT_EXACTLY_80_PERCENT",
     "BUS_HOURLY_TARGET_3000_4500",
-    "BUS_SETTLEMENT_SIX_ROWS",
+    "BUS_SETTLEMENT_SEVEN_ROWS",
+    "BUS_TICKET_FARE_FROM_PASSENGERS",
+    "BUS_SETTLEMENT_ZERO_PASSENGERS_TICKET",
     "BUS_SETTLEMENT_PAYS_NET_AND_REFUNDS_DEPOSIT",
     "BUS_SETTLEMENT_FULL_REP",
     "BUS_SETTLEMENT_LOG_RECOMPUTABLE",
@@ -222,9 +232,20 @@ EXPECTED_HUD_CHECKS = {
 }
 
 
+EXPECTED_NPC_CHECKS = {
+    "BUS_NPC_STATION_WEIGHT_CITY_HIGH",
+    "BUS_NPC_CITY_EXPECTS_MORE_WAITERS",
+    "BUS_NPC_ROLL_RANGE_0_3",
+    "BUS_NPC_ALIGHT_RANGE",
+    "BUS_NPC_SPAWN_TRIGGER_60M_OR_30S",
+    "BUS_NPC_SHARED_FSM_STAGES",
+    "BUS_NPC_CLIENT_WIRING",
+}
+
 run_probe = partial(run_probe_process, PROBE)
 run_client_probe = partial(run_probe_process, CLIENT_PROBE)
 run_hud_probe = partial(run_probe_process, HUD_PROBE)
+run_npc_probe = partial(run_probe_process, NPC_PROBE)
 
 
 def write_mutant(
@@ -277,6 +298,36 @@ def test_bus_hud_probe_invariants_hold():
         f"断言集合变了：多 {sorted(names - EXPECTED_HUD_CHECKS)}，"
         f"少 {sorted(EXPECTED_HUD_CHECKS - names)}"
     )
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_bus_npc_probe_invariants_hold():
+    """#573 客户端真跑：站台权重 / 0..3 人 / 下车范围 / 生成时机 / 共享 FSM / 接线。"""
+    data = assert_probe_ok(run_npc_probe(QUEST), "bus_npc_probe")
+    names = {row["name"] for row in data["results"]}
+    assert names == EXPECTED_NPC_CHECKS, (
+        f"断言集合变了：多 {sorted(names - EXPECTED_NPC_CHECKS)}，"
+        f"少 {sorted(EXPECTED_NPC_CHECKS - names)}"
+    )
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_board_interval_below_800ms_makes_npc_probe_red(tmp_path: Path):
+    """反向控制（#573）：把上车间隔从 800 ms 改成 100 ms → 客户端探针必须红。"""
+    resource = mutant_dir(tmp_path)
+    stage_file(NPC_FSM, resource, "client/quest_npc_fsm.lua")
+    write_mutant_file(
+        CLIENT,
+        resource / "client" / "quest_bus_client.lua",
+        "local BUS_NPC_BOARD_INTERVAL_MS = 800   -- 每人间隔 ≥0.8 s",
+        "local BUS_NPC_BOARD_INTERVAL_MS = 100   -- 反向控制：间隔不足 0.8 s",
+    )
+    proc = run_npc_probe(resource)
+    assert proc.returncode != 0, (
+        "上车间隔改成 100 ms 后探针仍然通过 —— 0.8 s 间隔没有被验证"
+    )
+    failed = failed_names(parse_probe(proc))
+    assert "BUS_NPC_CLIENT_WIRING" in failed, failed
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
@@ -463,6 +514,44 @@ def test_reverse_rep_ignores_punctuality_makes_probe_red(tmp_path: Path):
     failed = failed_names(parse_probe(proc))
     assert "BUS_REP_HALF_AT_3_OF_8" in failed, failed
     assert "BUS_SETTLEMENT_HALF_REP_ON_LOW_PUNCTUALITY" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_client_reported_passenger_count_makes_probe_red(tmp_path: Path):
+    """反向控制（#573）：把服务端座位取证换成客户端上报数字 → 探针必须红。
+
+    评测里 recordN.clientPassengerReport = 9（真实座位只有 3 个）。只要结算/到站
+    有一处读了这个字段，boarded=9 就会与期望 3 不符。
+    """
+    resource = write_mutant(
+        tmp_path,
+        "    local passengers = BusShift.CountPassengers(vehicle, source or record.source)",
+        "    local passengers = tonumber(record.clientPassengerReport)\n"
+        "        or BusShift.CountPassengers(vehicle, source or record.source)",
+    )
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, (
+        "把人数换成客户端上报后探针仍然通过 —— 服务端座位取证没有被验证"
+    )
+    failed = failed_names(parse_probe(proc))
+    assert "BUS_PASSENGER_COUNT_FROM_SERVER_SEATS" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_ticket_fare_fixed_makes_probe_red(tmp_path: Path):
+    """反向控制（#573）：票款写成固定值、不参与结算 → 探针必须红。"""
+    resource = write_mutant(
+        tmp_path,
+        "    local ticketFare = busShiftMoney(passengers",
+        "    local ticketFare = 0 or busShiftMoney(passengers",
+    )
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, (
+        "票款固定为 0 后探针仍然通过 —— 票款没有真正参与结算"
+    )
+    failed = failed_names(parse_probe(proc))
+    assert "BUS_TICKET_FARE_USES_MEASURED_RIDE" in failed, failed
+    assert "BUS_TICKET_FARE_FROM_PASSENGERS" in failed, failed
 
 
 def test_bus_routes_are_registered_in_the_quest_econ_gate(monkeypatch):

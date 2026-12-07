@@ -1,7 +1,8 @@
 -- config/quests/quest_bus.lua — 公交双环线（S5c）
 --
 -- 形状与 garbage 同构（报到 → N 个站点 → 交回）。S5a/S5b 打通了发车、到站自动推进与
--- 6 行结算；S5c 把「一条硬编码 STOPS」升级成两条闭环线路，并补上返程对向站：
+-- 结算；#573 起乘客由服务端按座位取证，账单 7 行（新增票款）；
+-- S5c 把「一条硬编码 STOPS」升级成两条闭环线路，并补上返程对向站：
 --   1. 南环 `bus_v1_city`（10 站）：Textile City 总站 → Mission Row → Chamberlain Hills
 --      → Davis → Rancho ×2 → La Mesa → Mission Row 对向 → Textile City → 回总站；
 --   2. 西线 `bus_v2_west`（21 站）：总站 → Pillbox Hill → Little Seoul → Rockford Hills
@@ -197,12 +198,13 @@ return {
         -- 班次押金（S5a）：报到发车时从现金里收；四结局见 server/bus_shift.lua。
         deposit = 150,
         rewards = {
-            -- 静态值是 quest_econ 的估算输入（2.5 人/站、全部准点时 6 行账单净额）；
-            -- dynamic=true 时由 bus_shift.lua 按账单发，QuestRewards 不会再发一次。
-            -- #570 重定价（实测 15 min 口径）：起步 $40 + 站数 $75×N×系数 + 准点 $15/站
-            -- + 里程 $1/km，抽成 10%；净额 $883 → 3,532 $/h。
+            -- 静态值是 quest_econ 的估算输入（2.5 人/站上车、全部准点、7 行账单净额）；
+            -- dynamic=true 时由 bus_shift.lua 按实测账单发，QuestRewards 不会再发一次。
+            -- #573 重落带：起步 $40 + 站数 $45×N×系数 + 准点 $15/站
+            -- + 票款（$3 起步 + $2/站 × 平均乘坐 4 站）+ 里程 $1/km，抽成 10%；
+            -- 净额 $772 → 3,088 $/h（15 min 实测口径）。
             dynamic = true,
-            money = { type = 'bank', min = 797, max = 797 },
+            money = { type = 'bank', min = 772, max = 772 },
             rep = { bus = 25 },
         },
         steps = buildSteps(LINES.south),
@@ -227,10 +229,11 @@ return {
         },
         deposit = 150,
         rewards = {
-            -- #570 重定价（实测 29 min 口径）：净额 $1,812 → 3,749 $/h。
-            -- 公式与南环同价，差异来自站数/里程；限额放到 35 min 是为 29 min 行程留交班余量。
+            -- #573 重落带（实测 29 min 口径）：净额 $2,165 → 4,479 $/h。
+            -- 公式与南环同价（票款按平均乘坐 9.5 站估），差异来自站数/里程；
+            -- 限额放到 35 min 是为 29 min 行程留交班余量。
             dynamic = true,
-            money = { type = 'bank', min = 1727, max = 1727 },
+            money = { type = 'bank', min = 2165, max = 2165 },
             rep = { bus = 25 },
         },
         steps = buildSteps(LINES.west),
