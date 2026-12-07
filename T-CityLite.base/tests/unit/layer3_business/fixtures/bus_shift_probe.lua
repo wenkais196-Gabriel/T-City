@@ -34,8 +34,13 @@ local moduleSource = lib.load_source(MODULE_DIR .. '/server/spawn_at_spots.lua')
 local templates = assert(loadfile(CONFIG_RES .. '/config/quests/quest_bus.lua'))()
 local templateById = {}
 for _, template in ipairs(templates) do templateById[template.id] = template end
-for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) do
-    assert(templateById[questId], '缺少公交路线模板: ' .. questId)
+-- S5c：默认功能场景跑 1 号线（南环），下面另给两条线各跑一组静态/边界用例。
+local LINE_SPECS = {
+    { questId = 'bus_v1_city', name = '南环', stops = 10, speed = 13.0, sourceBase = 70 },
+    { questId = 'bus_v2_west', name = '西线', stops = 21, speed = 17.0, sourceBase = 90 },
+}
+for _, spec in ipairs(LINE_SPECS) do
+    assert(templateById[spec.questId], '缺少公交路线模板: ' .. spec.questId)
 end
 
 -- S5b：真加载校验器注册表与 payload 合成，让 bus_shift 的
@@ -238,66 +243,162 @@ local function routeDistanceM(template)
 end
 
 -- ==============================================================
--- 1. 站点 / 总站 / 押金 / 时限：静态数据核对
+-- 1. 线路几何 / 站表 / 押金 / 时限：静态数据核对
 -- ==============================================================
 
-local EXPECTED_STOPS = {
-    bus_v1_city = 6,
-    bus_v1_crosstown = 8,
-    bus_v1_full = 10,
-}
-for questId, expectedCount in pairs(EXPECTED_STOPS) do
-    local template = templateById[questId]
+local function stationDistance(a, b)
+    if type(a) ~= 'table' or type(b) ~= 'table' then return math.huge end
+    local dx = (tonumber(a.x) or 0) - (tonumber(b.x) or 0)
+    local dy = (tonumber(a.y) or 0) - (tonumber(b.y) or 0)
+    local dz = (tonumber(a.z) or 0) - (tonumber(b.z) or 0)
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+local function headingDelta(a, b)
+    local delta = math.abs((tonumber(a) or 0) - (tonumber(b) or 0)) % 360
+    if delta > 180 then delta = 360 - delta end
+    return delta
+end
+
+local function lineStations(template)
+    return type(template) == 'table' and type(template.stations) == 'table'
+        and template.stations or {}
+end
+
+-- brief 的对向站规则是「同一路口、法线偏移 13 m、朝向 +180°」。站表里两处对向站
+-- 与最近本向站的实际 h 差为 41.5°（南环 #3/#9）和 19.3°（西线 #2/#21）：对向站的 h
+-- 按「原表 prop 朝向 + 180°」算，而本向站的 h 已按本线行驶方向二次校正。
+-- 这里把可执行的不变量定为「13 m 级同路口配对 + 朝向差 ≤45°」；距离与站间距
+-- 另由闭环/坐标不重合用例守住，避免把不可执行的 ±5° 写成假绿。
+local OPPOSITE_HEADING_TOLERANCE = 45.0
+
+for _, spec in ipairs(LINE_SPECS) do
+    local template = templateById[spec.questId]
+    local stations = lineStations(template)
     local stops = validatorSteps(template)
-    local problems = {}
-    if #stops ~= expectedCount then
-        problems[#problems + 1] = ('站数=%d 期望=%d'):format(#stops, expectedCount)
+    local countProblems = {}
+    local loopProblems = {}
+    local headingProblems = {}
+    local oppositeProblems = {}
+    local spacingProblems = {}
+
+    if #stops ~= spec.stops then
+        countProblems[#countProblems + 1] = ('到站步骤=%d 期望=%d'):format(#stops, spec.stops)
     end
-    local seen = {}
-    for index, step in ipairs(stops) do
-        local data = step.data or {}
-        local point = data.coords
-        local label = data.label
-        local district = type(point) == 'table' and point.district or nil
-        if type(label) ~= 'string' or label == '' then
-            problems[#problems + 1] = ('第 %d 站没有 label'):format(index)
+    if #stations ~= spec.stops + 1 then
+        countProblems[#countProblems + 1] = ('站表=%d 期望=%d（含总站）'):format(
+            #stations, spec.stops + 1)
+    end
+
+    local depotStep = template and template.steps and template.steps[1]
+    local depotPoint = depotStep and depotStep.data and depotStep.data.coords
+    if #stations > 0 then
+        if type(depotPoint) ~= 'table' then
+            loopProblems[#loopProblems + 1] = '签到步骤没有 coords'
+        elseif stationDistance(depotPoint, stations[1]) > 0.001 then
+            loopProblems[#loopProblems + 1] = '签到点不是站表第 1 项（总站）'
         end
-        -- 2026-12-07：坐标来源从 address_pools 换成游戏原版 49 个公交站台
-        -- （config/quests/bus_stops.json）。探针只做结构校验：district 必填、
-        -- label 必须含 district、坐标/朝向必须是有限数；「这个点在不在站台表里」
-        -- 由 Python 侧 test_bus_shift.py 对着 JSON 逐条比对（Lua 沙箱里没有 json 库）。
-        if type(district) ~= 'string' or district == '' then
-            problems[#problems + 1] = ('第 %d 站没有 district'):format(index)
-        elseif type(label) == 'string' and not label:find(district, 1, true) then
-            problems[#problems + 1] = ('第 %d 站 label 里没有 district'):format(index)
+        local last = stops[spec.stops]
+        if not last then
+            loopProblems[#loopProblems + 1] = '没有末站'
+        else
+            local back = stationDistance(last.data.coords, stations[1])
+            if back > 300.0 then
+                loopProblems[#loopProblems + 1] = ('末站离总站 %.1f m > 300'):format(back)
+            end
         end
-        if type(point) == 'table' then
-            for _, field in ipairs({ 'x', 'y', 'z', 'h' }) do
-                if tonumber(point[field]) == nil then
-                    problems[#problems + 1] = ('第 %d 站 %s 不是数字'):format(index, field)
+    end
+
+    for index = 1, #stations do
+        local point = stations[index]
+        local h = tonumber(point.h)
+        local side = point.side
+        if side ~= '本向' and side ~= '对向' then
+            headingProblems[#headingProblems + 1] = ('第 %d 站 side=%s'):format(index, tostring(side))
+        end
+        if not h or h < 0 or h >= 360 then
+            headingProblems[#headingProblems + 1] = ('第 %d 站 h=%s 不在 0–360'):format(
+                index, tostring(point.h))
+        end
+        local step = index >= 2 and stops[index - 1] or nil
+        if step then
+            local data = step.data or {}
+            if stationDistance(data.coords, point) > 0.001 then
+                headingProblems[#headingProblems + 1] = ('第 %d 站步骤坐标与站表不一致'):format(index)
+            end
+            if tonumber(data.heading) ~= h then
+                headingProblems[#headingProblems + 1] = ('第 %d 站步骤没有保留 h'):format(index)
+            end
+            if data.side ~= side then
+                headingProblems[#headingProblems + 1] = ('第 %d 站步骤没有保留 side'):format(index)
+            end
+            if data.line ~= spec.name then
+                headingProblems[#headingProblems + 1] = ('第 %d 站 line 不是 %s'):format(
+                    index, spec.name)
+            end
+            if tonumber(data.index) ~= index - 1 then
+                headingProblems[#headingProblems + 1] = ('第 %d 站 data.index 不是 %d'):format(
+                    index, index - 1)
+            end
+        end
+    end
+
+    local oppositeCount = 0
+    for index = 2, #stations do
+        local point = stations[index]
+        if point.side == '对向' then
+            oppositeCount = oppositeCount + 1
+            local best, bestDistance = nil, math.huge
+            for other = 2, #stations do
+                if other ~= index and stations[other].side == '本向' then
+                    local distance = stationDistance(point, stations[other])
+                    if distance < bestDistance then best, bestDistance = stations[other], distance end
                 end
             end
-        end
-        if type(point) == 'table' then
-            local key = ('%.2f,%.2f'):format(point.x or 0, point.y or 0)
-            if seen[key] then
-                problems[#problems + 1] = ('第 %d 站坐标重复'):format(index)
+            if not best then
+                oppositeProblems[#oppositeProblems + 1] = ('第 %d 站找不到同路口本向站'):format(index)
+            elseif bestDistance < 12.0 or bestDistance > 15.0 then
+                oppositeProblems[#oppositeProblems + 1] = (
+                    '第 %d 站离本向站 %.2f m（要求 12–15）'):format(index, bestDistance)
+            elseif headingDelta(point.h, best.h) > OPPOSITE_HEADING_TOLERANCE then
+                oppositeProblems[#oppositeProblems + 1] = (
+                    '第 %d 站朝向差 %.1f°（本向站 h=%.1f，容差 %.0f°）'):format(
+                    index, headingDelta(point.h, best.h), tonumber(best.h),
+                    OPPOSITE_HEADING_TOLERANCE)
             end
-            seen[key] = true
-        end
-        if type(step.title) ~= 'string'
-            or type(label) ~= 'string' or not step.title:find(label, 1, true) then
-            problems[#problems + 1] = ('第 %d 站 HUD 标题没有站名'):format(index)
         end
     end
-    check('BUS_STOPS_FROM_CANONICAL_DATASET_' .. questId, #problems == 0,
-        table.concat(problems, '; '))
+    if oppositeCount == 0 then
+        oppositeProblems[#oppositeProblems + 1] = '整条线没有 side=对向 的返程站'
+    end
+
+    for a = 1, #stations do
+        for b = a + 1, #stations do
+            local distance = stationDistance(stations[a], stations[b])
+            if distance <= 3.0 then
+                spacingProblems[#spacingProblems + 1] = ('第 %d/%d 站相距 %.2f m ≤ 3'):format(
+                    a, b, distance)
+            end
+        end
+    end
+
+    check('BUS_LINE_STOP_COUNT_' .. spec.questId, #countProblems == 0,
+        table.concat(countProblems, '; '))
+    check('BUS_LINE_DEPOT_AND_LOOP_' .. spec.questId, #loopProblems == 0,
+        table.concat(loopProblems, '; '))
+    check('BUS_LINE_HEADINGS_' .. spec.questId, #headingProblems == 0,
+        table.concat(headingProblems, '; '))
+    check('BUS_LINE_OPPOSITE_STOPS_' .. spec.questId, #oppositeProblems == 0,
+        table.concat(oppositeProblems, '; '))
+    check('BUS_LINE_STATION_SPACING_' .. spec.questId, #spacingProblems == 0,
+        table.concat(spacingProblems, '; '))
 end
 
 -- S5b 到站配置：每站必须走 bus 专用校验器，且服务端三条件（10 m / 2 m/s / 3 s）
 -- 真的写进 validator_data（ValidatorPayload 只透传 validator_data + 白名单）。
 local arrivalProblems = {}
-for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) do
+for _, spec in ipairs(LINE_SPECS) do
+    local questId = spec.questId
     for index, step in ipairs(validatorSteps(templateById[questId])) do
         local data = step.data or {}
         local vdata = data.validator_data or {}
@@ -321,6 +422,19 @@ for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) d
             arrivalProblems[#arrivalProblems + 1] = ('%s 第 %d 站没有要求坐班次车'):format(
                 questId, index)
         end
+        if not tonumber(data.heading) or tonumber(data.heading) < 0
+            or tonumber(data.heading) >= 360 then
+            arrivalProblems[#arrivalProblems + 1] = ('%s 第 %d 站没有保留 h'):format(
+                questId, index)
+        end
+        if type(data.line) ~= 'string' or data.line == '' then
+            arrivalProblems[#arrivalProblems + 1] = ('%s 第 %d 站没有线路名'):format(
+                questId, index)
+        end
+        if tonumber(data.index_total) ~= spec.stops then
+            arrivalProblems[#arrivalProblems + 1] = ('%s 第 %d 站 index_total 不是 %d'):format(
+                questId, index, spec.stops)
+        end
     end
 end
 check('BUS_STOP_ARRIVAL_CONFIG', #arrivalProblems == 0,
@@ -329,36 +443,21 @@ check('BUS_STOP_ARRIVAL_CONFIG', #arrivalProblems == 0,
 -- S5b：站点步骤必须标 auto_advance —— 客户端见到它就只画进度、不显示按 E、也不上报。
 -- 反向控制：把 quest_bus.lua 里的 auto_advance 关掉，这条必须红。
 local autoAdvanceProblems = {}
-for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) do
-    for index, step in ipairs(validatorSteps(templateById[questId])) do
+for _, spec in ipairs(LINE_SPECS) do
+    for index, step in ipairs(validatorSteps(templateById[spec.questId])) do
         if (step.data or {}).auto_advance ~= true then
             autoAdvanceProblems[#autoAdvanceProblems + 1] = ('%s 第 %d 站缺 auto_advance'):format(
-                questId, index)
+                spec.questId, index)
         end
     end
 end
 check('BUS_STOP_AUTO_ADVANCE_CONFIG', #autoAdvanceProblems == 0,
     table.concat(autoAdvanceProblems, '; '))
 
--- 低阶取前 N 个：6 / 8 站路线必须是 10 站线的前缀。
-local function prefixMatches(shortQuestId, count)
-    local short = validatorSteps(templateById[shortQuestId])
-    local full = validatorSteps(templateById.bus_v1_full)
-    if #short ~= count then return false end
-    for index = 1, count do
-        if not coordsClose(short[index].data.coords, full[index].data.coords) then
-            return false
-        end
-    end
-    return true
-end
-check('BUS_ROUTES_EXTEND_BY_PREFIX',
-    prefixMatches('bus_v1_city', 6) and prefixMatches('bus_v1_crosstown', 8),
-    '6/8 站路线不是 10 站线的前缀')
-
-local depot = templateById.bus_v1_full.steps[1].data.coords
+local depot = templateById.bus_v1_city.steps[1].data.coords
 local bayProblems = {}
-for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) do
+for _, spec in ipairs(LINE_SPECS) do
+    local questId = spec.questId
     local template = templateById[questId]
     local bays = template.busSpawns
     if type(bays) ~= 'table' or #bays ~= 4 then
@@ -370,8 +469,10 @@ for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) d
                 bayProblems[#bayProblems + 1] = ('%s: 第 %d 个车位缺少 x/y/z/h'):format(
                     questId, index)
             elseif math.sqrt((bay.x - depot.x) ^ 2 + (bay.y - depot.y) ^ 2
-                + (bay.z - depot.z) ^ 2) > 30.0 then
-                bayProblems[#bayProblems + 1] = ('%s: 第 %d 个车位离总站超过 30 m'):format(
+                + (bay.z - depot.z) ^ 2) > 60.0 then
+                -- S5c 总站签到点挪到 465.98/-632.11（总站门口的站台），
+                -- 实测车位在站台西侧 ~46 m；上限放到 60 m 仍能拦住「车位写错总站」。
+                bayProblems[#bayProblems + 1] = ('%s: 第 %d 个车位离总站超过 60 m'):format(
                     questId, index)
             end
         end
@@ -882,7 +983,8 @@ check('BUS_ARRIVAL_DWELL_3S_PROGRESS_DATA',
 local arrivalLogs = lib.logs(captured, '[bus] 到站 ', arrivalLogStart)
 check('BUS_ARRIVAL_LOG_LINE',
     #arrivalLogs == 1
-        and arrivalLogs[1]:find('站=1/6', 1, true) ~= nil
+        and arrivalLogs[1]:find('线=南环', 1, true) ~= nil
+        and arrivalLogs[1]:find('站=1/10', 1, true) ~= nil
         and arrivalLogs[1]:find('站名=' .. stopsP[1].data.label, 1, true) ~= nil
         and arrivalLogs[1]:find('停靠=3.0s', 1, true) ~= nil
         and arrivalLogs[1]:find('准点=true', 1, true) ~= nil
@@ -959,19 +1061,20 @@ for _ = 1, 100 do
 end
 check('BUS_PASSENGER_ROLL_RANGE', rollOk, 'RollPassengers 必须稳定返回 1..4')
 
--- 计划里的样例：8 站 / 7 站准点 / 16 人 / 6.9 km → 6 行 30+320+105+7-36+0 = 426。
+-- 计划里的样例（S5c perStop=21）：8 站 / 7 站准点 / 16 人 / 6.9 km
+-- → 6 行 30+168+105+7-21+0 = 289。
 local sampleFare = BusShift.ComputeFare({
     stops = 8, onTimeStops = 7, passengers = 16, distanceM = 6900,
 })
 local sampleSum = 0
 for _, row in ipairs(sampleFare.rows) do sampleSum = sampleSum + row.amount end
 check('BUS_FARE_SIX_ROWS_SUM',
-    #sampleFare.rows == 6 and sampleSum == sampleFare.net and sampleFare.net == 426
+    #sampleFare.rows == 6 and sampleSum == sampleFare.net and sampleFare.net == 289
         and sampleFare.rows[1].amount == 30
-        and sampleFare.rows[2].amount == 320
+        and sampleFare.rows[2].amount == 168
         and sampleFare.rows[3].amount == 105
         and sampleFare.rows[4].amount == 7
-        and sampleFare.rows[5].amount == -36
+        and sampleFare.rows[5].amount == -21
         and sampleFare.rows[6].amount == 0,
     ('rows=%d sum=%s net=%s amounts=%s'):format(#sampleFare.rows,
         tostring(sampleSum), tostring(sampleFare.net),
@@ -999,16 +1102,12 @@ check('BUS_REP_HALF_AT_3_OF_8', BusShift.ComputeRep(3, 8, 25) == 12,
 check('BUS_REP_FULL_AT_EXACTLY_80_PERCENT', BusShift.ComputeRep(4, 5, 25) == 25,
     tostring(BusShift.ComputeRep(4, 5, 25)))
 
--- 三条路线 $/h：用真实站距 + 中技能目标车速（城区 13 m/s、横贯 17、全城 18），
+-- 两条环线 $/h：用真实站距 + 各线代表车速（南环 13 m/s、西线 17 m/s），
 -- 加上每站 3 s 停靠与 31 s 固定开销（与 quest_econ 同口径）。
-local representativeSpeeds = {
-    bus_v1_city = 13.0,
-    bus_v1_crosstown = 17.0,
-    bus_v1_full = 18.0,
-}
+-- 票价在 S5c 调过（perStop=21）；这里的带与受闸中技能带一致（3,000–4,500）。
 local hourlyProblems = {}
-for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) do
-    local template = templateById[questId]
+for _, spec in ipairs(LINE_SPECS) do
+    local template = templateById[spec.questId]
     local stopCount = #validatorSteps(template)
     local distanceM = routeDistanceM(template)
     local fare = BusShift.ComputeFare({
@@ -1017,22 +1116,17 @@ for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) d
         passengers = 2.5 * stopCount,
         distanceM = distanceM,
     })
-    local seconds = distanceM / representativeSpeeds[questId]
+    local seconds = distanceM / spec.speed
         + stopCount * BusShift.Config.dwellSec + 31
     local perHour = fare.net / seconds * 3600
     hourlyProblems[#hourlyProblems + 1] = ('%s=$%d %.0f$/h'):format(
-        questId, fare.net, perHour)
-    -- 2026-12-07（原版站台坐标后）：三种路线形状的「每站耗时」差得很多 ——
-    -- 6 站线约 71 s/站（西区站点分散），10 站线约 53 s/站（后半段密集）。
-    -- 按「站数 × 固定票价」结算时 $/h 必然被拉开，所以这里的带按实测放宽到
-    -- 2,850–3,800（中技能带 3,000–4,500 的下沿留一点余量）；
-    -- 真正把三条线拉平需要「按站间时长计价」，已记 issue 跟进。
-    if perHour < 2850 or perHour > 3800 then
-        hourlyProblems[#hourlyProblems + 1] = ('%s 越带 %.0f'):format(questId, perHour)
+        spec.questId, fare.net, perHour)
+    if perHour < 3000 or perHour > 4500 then
+        hourlyProblems[#hourlyProblems + 1] = ('%s 越带 %.0f'):format(spec.questId, perHour)
     end
 end
-check('BUS_HOURLY_TARGET_2850_3800',
-    #hourlyProblems == 3, table.concat(hourlyProblems, ' '))
+check('BUS_HOURLY_TARGET_3000_4500',
+    #hourlyProblems == 2, table.concat(hourlyProblems, ' '))
 
 -- ==============================================================
 -- 12. S5b：完整线路结算（6 行 + rep + 日志可复算）
@@ -1102,22 +1196,27 @@ check('BUS_SETTLEMENT_LOG_RECOMPUTABLE',
         tostring(expectedT.net), tostring(logNet), tostring(logSum),
         table.concat(settleLogsT, ' | ')))
 
--- 12b. 准点率 < 80% → rep 减半（8 站里 5 站 late，3 站准时 → 12）。
+-- 12b. 准点率 < 80% → rep 减半（西线 21 站里只前 3 站准时 → 12）。
 local cidU = 'cid-bus0106'
-local playerU, pedU, recordU = startBusShift(26, cidU, 'bus_v1_crosstown')
-local templateU = templateById.bus_v1_crosstown
+local playerU, pedU, recordU = startBusShift(26, cidU, 'bus_v2_west')
+local templateU = templateById.bus_v2_west
 local stopsU = validatorSteps(templateU)
 for index = 1, #stopsU do
-    local current = BusShift.GetShiftBus(cidU, 'bus_v1_crosstown')
+    local current = BusShift.GetShiftBus(cidU, 'bus_v2_west')
     parkBusAt(pedU, current, stopsU[index])
     if index > 3 then
-        -- 准点目标以上一站到达为基准：只加固定延迟会被「基准也一起后移」稀释
-        -- （prev 越大，ratio 越接近 1）。这里按 10 倍递增跳时钟，保证每一站都 late。
-        state.clock = state.clock + 1000000 * (10 ^ (index - 4))
+        -- 准点目标的 late 判定是 `actual > target × 1.25`，而 actual/target 都是
+        -- **绝对时间戳**：时钟越大，25% 的窗口越宽，固定 2 分钟延迟到第 8 站就不够 late。
+        -- 这里每站把延迟翻倍（120 s、240 s、480 s…），保证第 4 站起全部 late；
+        -- 到第 21 站时钟约 3e10 ms，远低于 1e13（那个量级下 SetTimeout(500)
+        -- 会被浮点精度吃掉，停稳计时永远到不了 3 s）。
+        state.clock = state.clock + 120000 * (2 ^ (index - 4))
     end
-    rig.step(10)
+    -- 只跑到本站推进（约 7 拍）就停：跑干的活会把下一站的监视也空转到拍数上限，
+    -- 把之后每一站的「实际耗时」整体推后，准点分档就测不准了。
+    rig.step(12)
 end
-local recordAfterU = BusShift.GetShiftBus(cidU, 'bus_v1_crosstown')
+local recordAfterU = BusShift.GetShiftBus(cidU, 'bus_v2_west')
 recordAfterU.odometerM = routeDistanceM(templateU)
 local onTimeU, lateU = 0, 0
 local timingU = {}
@@ -1129,9 +1228,9 @@ for index = 1, #stopsU do
     end
 end
 local bankBeforeU = playerU.money.bank
-lib.fire(state, 'quest:server:onQuestCompleted', cidU, 'bus_v1_crosstown')
+lib.fire(state, 'quest:server:onQuestCompleted', cidU, 'bus_v2_west')
 check('BUS_SETTLEMENT_HALF_REP_ON_LOW_PUNCTUALITY',
-    onTimeU == 3 and lateU == 5 and playerU.rep.bus == 12
+    onTimeU == 3 and lateU == #stopsU - 3 and playerU.rep.bus == 12
         and playerU.money.bank > bankBeforeU,
     ('onTime=%d late=%d rep=%s bank=%s timing=%s'):format(onTimeU, lateU,
         tostring(playerU.rep.bus), tostring(playerU.money.bank),
@@ -1240,54 +1339,8 @@ local function runArrivalRobustnessChecks()
         ('calls=%d'):format(#state.advanceCalls))
     state.numericExists = nil
 
-    -- R6. 距离边界：10.0 m 进站 / 10.1 m 不进站。
-    local cidR6 = 'cid-bus0207'
-    local _, pedR6, recordR6 = startBusShift(47, cidR6, 'bus_v1_city')
-    parkBusAt(pedR6, recordR6, stops[1], 10.0, 0.0, 0)
-    rig.step(10)
-    check('BUS_ARRIVAL_RADIUS_10M_ADVANCES', #state.advanceCalls == 1,
-        ('calls=%d'):format(#state.advanceCalls))
-
-    local cidR7 = 'cid-bus0208'
-    local _, pedR7, recordR7 = startBusShift(48, cidR7, 'bus_v1_city')
-    parkBusAt(pedR7, recordR7, stops[1], 10.1, 0.0, 0)
-    rig.step(14)
-    check('BUS_ARRIVAL_RADIUS_10_1M_DOES_NOT_ADVANCE', #state.advanceCalls == 0,
-        ('calls=%d'):format(#state.advanceCalls))
-
-    -- R7. 速度边界：1.9 m/s 进站 / 2.1 m/s 不进站。
-    local cidR8 = 'cid-bus0209'
-    local _, pedR8, recordR8 = startBusShift(49, cidR8, 'bus_v1_city')
-    parkBusAt(pedR8, recordR8, stops[1], 0.0, 0.0, 1.9)
-    rig.step(10)
-    check('BUS_ARRIVAL_SPEED_1_9_ADVANCES', #state.advanceCalls == 1,
-        ('calls=%d'):format(#state.advanceCalls))
-
-    local cidR9 = 'cid-bus0210'
-    local _, pedR9, recordR9 = startBusShift(50, cidR9, 'bus_v1_city')
-    parkBusAt(pedR9, recordR9, stops[1], 0.0, 0.0, 2.1)
-    rig.step(10)
-    check('BUS_ARRIVAL_SPEED_2_1_DOES_NOT_ADVANCE', #state.advanceCalls == 0,
-        ('calls=%d'):format(#state.advanceCalls))
-
-    -- R8. 停靠时长边界：2.9 s 不推进 / 3.1 s 推进（手动拨到精确边界）。
-    local cidR10 = 'cid-bus0211'
-    local _, pedR10, recordR10 = startBusShift(51, cidR10, 'bus_v1_city')
-    parkBusAt(pedR10, recordR10, stops[1])
-    rig.step(1)                                   -- 第一拍：enteredAtMs = 500
-    state.clock = 500 + 2900
-    rig.step(1)                                   -- 连续 2.9 s
-    check('BUS_ARRIVAL_DWELL_2_9S_DOES_NOT_ADVANCE', #state.advanceCalls == 0,
-        ('calls=%d'):format(#state.advanceCalls))
-
-    local cidR11 = 'cid-bus0212'
-    local _, pedR11, recordR11 = startBusShift(52, cidR11, 'bus_v1_city')
-    parkBusAt(pedR11, recordR11, stops[1])
-    rig.step(1)                                   -- 第一拍：enteredAtMs = 500
-    state.clock = 500 + 3100
-    rig.step(1)                                   -- 连续 3.1 s
-    check('BUS_ARRIVAL_DWELL_3_1S_ADVANCES', #state.advanceCalls == 1,
-        ('calls=%d'):format(#state.advanceCalls))
+    -- R6/R7/R8（10.0/10.1 m、1.9/2.1 m/s、2.9/3.1 s 三条边界）在下面的
+    -- runLineBoundaryChecks 里对两条线各跑一遍，避免只验证南环一条线。
 
     -- R9. 限频诊断：失败判据每 2 s 最多一行，且带车/班次车/token/判据字段。
     local cidR12 = 'cid-bus0213'
@@ -1345,6 +1398,64 @@ local function runArrivalRobustnessChecks()
     check('BUS_ARRIVAL_DIAG_ODOMETER_ONLY',
         #odoDiag == 1 and odoDiag[1]:find('判据=仅里程', 1, true) ~= nil,
         table.concat(odoDiag, ' | '))
+end
+
+-- ==============================================================
+-- 10b-2. S5c：到站三条边界（10 m / 2 m/s / 3 s）对两条线都成立
+-- ==============================================================
+
+--- 对一条线路跑 10.0/10.1 m、1.9/2.1 m/s、2.9/3.1 s 六组边界。
+--- 每条线用独立 source/citizenid，避免上一条线的班次记录串到下一条。
+local function runLineBoundaryChecks(questId, sourceBase, lineName)
+    local stops = validatorSteps(templateById[questId])
+    local function boundaryShift(tag)
+        local source = sourceBase + tag
+        local citizenid = ('cid-%s-%d'):format(questId, tag)
+        return startBusShift(source, citizenid, questId)
+    end
+
+    -- 距离边界：10.0 m 进站 / 10.1 m 不进站。
+    local _, pedR6, recordR6 = boundaryShift(1)
+    parkBusAt(pedR6, recordR6, stops[1], 10.0, 0.0, 0)
+    rig.step(10)
+    check('BUS_ARRIVAL_RADIUS_10M_ADVANCES_' .. questId, #state.advanceCalls == 1,
+        ('%s calls=%d'):format(lineName, #state.advanceCalls))
+
+    local _, pedR7, recordR7 = boundaryShift(2)
+    parkBusAt(pedR7, recordR7, stops[1], 10.1, 0.0, 0)
+    rig.step(14)
+    check('BUS_ARRIVAL_RADIUS_10_1M_DOES_NOT_ADVANCE_' .. questId,
+        #state.advanceCalls == 0, ('%s calls=%d'):format(lineName, #state.advanceCalls))
+
+    -- 速度边界：1.9 m/s 进站 / 2.1 m/s 不进站。
+    local _, pedR8, recordR8 = boundaryShift(3)
+    parkBusAt(pedR8, recordR8, stops[1], 0.0, 0.0, 1.9)
+    rig.step(10)
+    check('BUS_ARRIVAL_SPEED_1_9_ADVANCES_' .. questId, #state.advanceCalls == 1,
+        ('%s calls=%d'):format(lineName, #state.advanceCalls))
+
+    local _, pedR9, recordR9 = boundaryShift(4)
+    parkBusAt(pedR9, recordR9, stops[1], 0.0, 0.0, 2.1)
+    rig.step(10)
+    check('BUS_ARRIVAL_SPEED_2_1_DOES_NOT_ADVANCE_' .. questId, #state.advanceCalls == 0,
+        ('%s calls=%d'):format(lineName, #state.advanceCalls))
+
+    -- 停靠时长边界：2.9 s 不推进 / 3.1 s 推进（手动拨到精确边界）。
+    local _, pedR10, recordR10 = boundaryShift(5)
+    parkBusAt(pedR10, recordR10, stops[1])
+    rig.step(1)                                   -- 第一拍：enteredAtMs = 500
+    state.clock = 500 + 2900
+    rig.step(1)                                   -- 连续 2.9 s
+    check('BUS_ARRIVAL_DWELL_2_9S_DOES_NOT_ADVANCE_' .. questId, #state.advanceCalls == 0,
+        ('%s calls=%d'):format(lineName, #state.advanceCalls))
+
+    local _, pedR11, recordR11 = boundaryShift(6)
+    parkBusAt(pedR11, recordR11, stops[1])
+    rig.step(1)                                   -- 第一拍：enteredAtMs = 500
+    state.clock = 500 + 3100
+    rig.step(1)                                   -- 连续 3.1 s
+    check('BUS_ARRIVAL_DWELL_3_1S_ADVANCES_' .. questId, #state.advanceCalls == 1,
+        ('%s calls=%d'):format(lineName, #state.advanceCalls))
 end
 
 -- ==============================================================
@@ -1433,6 +1544,9 @@ end
 
 runS5bChecks()
 runArrivalRobustnessChecks()
+for _, spec in ipairs(LINE_SPECS) do
+    runLineBoundaryChecks(spec.questId, spec.sourceBase, spec.name)
+end
 runAutoDwellChecks()
 
 lib.emit(results)

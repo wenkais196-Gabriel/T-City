@@ -1,9 +1,10 @@
-"""公交班次（S5a / #554 基础设施 + S5b / #555 到站判定与结算）。
+"""公交班次（S5a / #554 基础设施 + S5b / #555 到站判定与结算 + S5c 双环线）。
 
 判据：
-1. 站点全部来自游戏原版公交站台表 ``config/quests/bus_stops.json``：每站 label/district 非空，
-   逐字段一致；6 / 8 站路线必须是 10 站线的前缀（低阶取前 N 个）；
-2. 三条路线都有 4 个带朝向的总站车位（DEPOT 30 m 内）、``deposit = 150``、
+1. 两条环线（南环 10 站 / 西线 21 站）：站表第 1 项是总站、末站回总站 ≤300 m，
+   每站 h 在 0–360 且步骤保留 heading/side/line，对向站与本向站 12–15 m，
+   任意两站相距 >3 m；
+2. 两条路线都有 4 个带朝向的总站车位（总站 60 m 内）、``deposit = 150``、
    ``conditions.max_minutes = 30``；每站走 ``validate_bus_stop``，带
    ``dwell_sec=3 / max_speed_mps=2 / radius=10 / require_vehicle``；
 3. 报到推进 → 复用既有 route stop 通道（``quest:client:nodeValidator`` / phase=spawn_bus）
@@ -15,8 +16,8 @@
 7. 发车失败（车位全满 / off_bay / net_sync_timeout / 押金不足）可见且退押金；
 8. **S5b 到站**：服务端每 500 ms 采样，车距 ≤ 10 m + 车速 < 2 m/s 连续 ≥ 3 s 才推进；
    2.5 s / 12 m / 3 m/s 都不推进；到站写 arrivedAt / dwellSec / onTime / passengers 并打日志；
-9. **S5b 结算**：起步 $30 + 站数 $40×N×系数 + 准点 $15×站 + 里程 $1/km − 抽成 10% − 税 0，
-   6 行相加 == 净额；三条路线 $/h 在 3,100–3,400；准点率 ≥80% rep 全额，否则减半；
+9. **S5b/S5c 结算**：起步 $30 + 站数 $21×N×系数 + 准点 $15×站 + 里程 $1/km − 抽成 10% − 税 0，
+   6 行相加 == 净额；两条环线 $/h 在 3,000–4,500；准点率 ≥80% rep 全额，否则减半；
    ``rewards.dynamic`` 防止 QuestRewards 再发一次固定金额；
 10. 0 新 net event：服务端不注册 net event，客户端只监听既有 ``quest:client:nodeValidator``，
     上行复用 ``quest:server:nodeComplete``（nodeType=BUS_SPAWN_RESULT）；
@@ -31,12 +32,12 @@
   nodeValidator 块与 client/quest_bus_client.lua 的停稳 HUD 块；
 * 反向注入：关掉押金收取 / 超时改退全款 / 去掉停靠时长 / 关掉 auto_advance /
   失败文案回退成原始 code / 失败提示永不过期 / 准点率不影响 rep /
+  把西线某站 h 改成 nil / 把南环末站挪到离总站 400 m+ /
   把 bus 从 quest_econ 受闸清单删掉，探针或闸门必须变红。
 """
 
 from __future__ import annotations
 
-import re
 import sys
 from functools import partial
 from pathlib import Path
@@ -67,7 +68,6 @@ VALIDATORS = QUEST / "server" / "quest_validators.lua"
 STEP_GATE = QUEST / "server" / "quest_step_gate.lua"
 CONFIG = QUEST / "config" / "quests" / "quest_bus.lua"
 PUBLIC_SERVICES = QUEST / "config" / "quests" / "quest_public_services.lua"
-BUS_STOPS_JSON = QUEST / "config" / "quests" / "bus_stops.json"
 CLIENT = QUEST / "client" / "quest_bus_client.lua"
 SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
 CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
@@ -76,10 +76,17 @@ CLIENT_PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_dwell_client_
 LOGISTICS_CLIENT = QUEST / "client" / "quest_logistics_client.lua"
 
 EXPECTED_CHECKS = {
-    "BUS_STOPS_FROM_CANONICAL_DATASET_bus_v1_city",
-    "BUS_STOPS_FROM_CANONICAL_DATASET_bus_v1_crosstown",
-    "BUS_STOPS_FROM_CANONICAL_DATASET_bus_v1_full",
-    "BUS_ROUTES_EXTEND_BY_PREFIX",
+    # ── S5c：双环线几何（每条线各一份）──
+    "BUS_LINE_STOP_COUNT_bus_v1_city",
+    "BUS_LINE_STOP_COUNT_bus_v2_west",
+    "BUS_LINE_DEPOT_AND_LOOP_bus_v1_city",
+    "BUS_LINE_DEPOT_AND_LOOP_bus_v2_west",
+    "BUS_LINE_HEADINGS_bus_v1_city",
+    "BUS_LINE_HEADINGS_bus_v2_west",
+    "BUS_LINE_OPPOSITE_STOPS_bus_v1_city",
+    "BUS_LINE_OPPOSITE_STOPS_bus_v2_west",
+    "BUS_LINE_STATION_SPACING_bus_v1_city",
+    "BUS_LINE_STATION_SPACING_bus_v2_west",
     "BUS_DEPOT_BAYS_DEPOSIT_AND_LIMIT",
     "BUS_CONFIG_DEPOSIT_IS_150",
     "BUS_REPORT_REQUESTS_CLIENT_SPAWN",
@@ -138,7 +145,7 @@ EXPECTED_CHECKS = {
     "BUS_REP_FULL_AT_7_OF_8",
     "BUS_REP_HALF_AT_3_OF_8",
     "BUS_REP_FULL_AT_EXACTLY_80_PERCENT",
-    "BUS_HOURLY_TARGET_2850_3800",
+    "BUS_HOURLY_TARGET_3000_4500",
     "BUS_SETTLEMENT_SIX_ROWS",
     "BUS_SETTLEMENT_PAYS_NET_AND_REFUNDS_DEPOSIT",
     "BUS_SETTLEMENT_FULL_REP",
@@ -152,12 +159,19 @@ EXPECTED_CHECKS = {
     "BUS_ARRIVAL_SPEED_VELOCITY_FALLBACK",
     "BUS_ARRIVAL_SPEED_DELTA_FALLBACK",
     "BUS_ARRIVAL_NUMERIC_EXISTS_FALLBACK",
-    "BUS_ARRIVAL_RADIUS_10M_ADVANCES",
-    "BUS_ARRIVAL_RADIUS_10_1M_DOES_NOT_ADVANCE",
-    "BUS_ARRIVAL_SPEED_1_9_ADVANCES",
-    "BUS_ARRIVAL_SPEED_2_1_DOES_NOT_ADVANCE",
-    "BUS_ARRIVAL_DWELL_2_9S_DOES_NOT_ADVANCE",
-    "BUS_ARRIVAL_DWELL_3_1S_ADVANCES",
+    # ── S5c：三条边界对两条线各跑一遍 ──
+    "BUS_ARRIVAL_RADIUS_10M_ADVANCES_bus_v1_city",
+    "BUS_ARRIVAL_RADIUS_10_1M_DOES_NOT_ADVANCE_bus_v1_city",
+    "BUS_ARRIVAL_SPEED_1_9_ADVANCES_bus_v1_city",
+    "BUS_ARRIVAL_SPEED_2_1_DOES_NOT_ADVANCE_bus_v1_city",
+    "BUS_ARRIVAL_DWELL_2_9S_DOES_NOT_ADVANCE_bus_v1_city",
+    "BUS_ARRIVAL_DWELL_3_1S_ADVANCES_bus_v1_city",
+    "BUS_ARRIVAL_RADIUS_10M_ADVANCES_bus_v2_west",
+    "BUS_ARRIVAL_RADIUS_10_1M_DOES_NOT_ADVANCE_bus_v2_west",
+    "BUS_ARRIVAL_SPEED_1_9_ADVANCES_bus_v2_west",
+    "BUS_ARRIVAL_SPEED_2_1_DOES_NOT_ADVANCE_bus_v2_west",
+    "BUS_ARRIVAL_DWELL_2_9S_DOES_NOT_ADVANCE_bus_v2_west",
+    "BUS_ARRIVAL_DWELL_3_1S_ADVANCES_bus_v2_west",
     "BUS_ARRIVAL_DIAG_MISMATCH",
     "BUS_ARRIVAL_DIAG_RATE_LIMITED",
     "BUS_ARRIVAL_DIAG_SPEED_UNAVAILABLE",
@@ -179,6 +193,7 @@ EXPECTED_CLIENT_CHECKS = {
     "MANUAL_STOP_STARTS_INTERACT_THREAD",
     "MANUAL_STOP_REPORTS_ONCE_ON_E",
     "HUD_WAITING_TEXT",
+    "HUD_LINE_AND_STOP_TEXT",
     "HUD_DWELL_PROGRESS",
     "HUD_RESET_TO_DWELL_TIMER",
     "HUD_FAILURE_TEXT_IS_HUMAN",
@@ -403,14 +418,14 @@ def test_reverse_rep_ignores_punctuality_makes_probe_red(tmp_path: Path):
 
 
 def test_bus_routes_are_registered_in_the_quest_econ_gate(monkeypatch):
-    """S5b：三条 bus 路线必须在中技能受闸清单里，且估算值在带内。
+    """S5c：两条 bus 环线必须在中技能受闸清单里，且估算值在带内。
 
     反向自证：把 bus 从清单里删掉后，「受闸集合 == 期望集合」立即不成立 ——
-    这就是 issue #555 要求的「受闸清单删掉 bus → 红」。
+    这是 issue #555 要求的「受闸清单删掉 bus → 红」。
     """
     import quest_econ  # noqa: PLC0415
 
-    bus_ids = {"bus_v1_city", "bus_v1_crosstown", "bus_v1_full"}
+    bus_ids = {"bus_v1_city", "bus_v2_west"}
     for quest_id in bus_ids:
         assert quest_econ.GATED_TIERS.get(quest_id) == "mid", (
             f"{quest_id}: 没有登记为中技能受闸（现在是 {quest_econ.GATED_TIERS.get(quest_id)}）"
@@ -428,7 +443,7 @@ def test_bus_routes_are_registered_in_the_quest_econ_gate(monkeypatch):
     def gated_ids() -> set[str]:
         return {row.name for row in quest_econ.all_quests() if quest_econ.is_gated(row)}
 
-    assert bus_ids <= gated_ids(), "三条 bus 没有全部进入受闸集合"
+    assert bus_ids <= gated_ids(), "两条 bus 没有全部进入受闸集合"
     monkeypatch.delitem(quest_econ.GATED_TIERS, "bus_v1_city")
     assert "bus_v1_city" not in gated_ids(), (
         "从受闸清单删掉 bus_v1_city 后它仍然被算作受闸 —— 闸门没有真的读清单"
@@ -528,50 +543,36 @@ def test_bus_spawn_delegates_to_module_and_bus_bay_command_is_always_available()
         assert forbidden not in server_src, f"bus_shift 里出现了 {forbidden}"
 
 
-def test_bus_stops_come_from_the_canonical_game_dataset():
-    """每条公交线的每个站点，都必须能在原版 49 个站台表里找到（误差 ≤ 0.05 m）。
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_west_heading_nil_makes_probe_red(tmp_path: Path):
+    """反向控制：把西线某站的 h 改成 nil → 探针的 HEADINGS 用例必须红。"""
+    config_root = mutant_dir(tmp_path, "mutant-config")
+    target = stage_file(CONFIG, config_root, "config/quests/quest_bus.lua")
+    text = target.read_text(encoding="utf-8")
+    old = ("{ x = -1408.38, y = -571.79, z = 29.91, h = 183.7, "
+           "label = 'Del Perro', side = '本向' }")
+    assert old in text, "西线第 9 站的站表形状变了，反向注入锚点需要同步"
+    target.write_text(text.replace(old, old.replace("h = 183.7", "h = nil")), encoding="utf-8")
+    proc = run_probe(QUEST, MODULE, config_root)
+    assert proc.returncode != 0, "把西线某站 h 改成 nil 后探针仍然通过"
+    failed = failed_names(parse_probe(proc))
+    assert "BUS_LINE_HEADINGS_bus_v2_west" in failed, failed
 
-    反向校验：把某个站点坐标挪 1 m，本用例必须红（见文件末尾的 mutant 用例）。
-    """
-    import json
 
-    data = json.loads(BUS_STOPS_JSON.read_text(encoding="utf-8"))
-    rows = data["stops"]
-    assert len(rows) == 49, f"原版站台表应为 49 条，实际 {len(rows)}"
-
-    source = CONFIG.read_text(encoding="utf-8")
-    stops = re.findall(
-        r"\{\s*x = ([-\d.]+),\s*y = ([-\d.]+),\s*z = ([-\d.]+),\s*h = ([-\d.]+),"
-        r"\s*label = '([^']+)'.*?district = '([^']+)'",
-        source,
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_south_last_stop_far_from_depot_makes_probe_red(tmp_path: Path):
+    """反向控制：南环末站挪到离总站 400 m+ → 闭环用例必须红。"""
+    config_root = mutant_dir(tmp_path, "mutant-config")
+    write_mutant_file(
+        CONFIG,
+        config_root / "config" / "quests" / "quest_bus.lua",
+        "{ x = 471.82, y = -826.59, z = 25.81, h = 14.1, label = 'Textile City', side = '本向' }",
+        "{ x = 871.82, y = -826.59, z = 25.81, h = 14.1, label = 'Textile City', side = '本向' }",
     )
-    assert len(stops) >= 10, f"quest_bus.lua 里应至少 10 个站点，解析到 {len(stops)}"
-
-    for x, y, z, h, label, district in stops:
-        px, py, pz = float(x), float(y), float(z)
-        matched = [
-            row for row in rows
-            if abs(row["x"] - px) <= 0.05 and abs(row["y"] - py) <= 0.05
-            and abs(row["z"] - pz) <= 0.5
-        ]
-        assert matched, f"{label} 的坐标 ({px},{py},{pz}) 不在原版站台表里"
-        assert matched[0]["district"] == district, (
-            f"{label} 的 district={district} 与站台表 {matched[0]['district']} 不一致"
-        )
-
-
-def test_bus_stop_dataset_mutation_is_detected():
-    """反向控制：把站点坐标挪开 1 m，数据集成员校验必须失败。"""
-    import json
-
-    rows = json.loads(BUS_STOPS_JSON.read_text(encoding="utf-8"))["stops"]
-    sample = rows[0]
-    mutated = dict(sample, x=sample["x"] + 1.0)
-    matched = [
-        row for row in rows
-        if abs(row["x"] - mutated["x"]) <= 0.05 and abs(row["y"] - mutated["y"]) <= 0.05
-    ]
-    assert not matched, "挪 1 m 之后仍能匹配上，说明容差写得太松"
+    proc = run_probe(QUEST, MODULE, config_root)
+    assert proc.returncode != 0, "把南环末站挪到 400 m+ 后探针仍然通过"
+    failed = failed_names(parse_probe(proc))
+    assert "BUS_LINE_DEPOT_AND_LOOP_bus_v1_city" in failed, failed
 
 
 def _legacy_shell_block(source: str, quest_id: str) -> str:

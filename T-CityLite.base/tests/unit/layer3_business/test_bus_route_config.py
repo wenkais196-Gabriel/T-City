@@ -1,15 +1,15 @@
-"""R1 · P3 / S5b：bus 的站点谱配置与到站校验器接线。
+"""R1 · P3 / S5b / S5c：bus 的双环线配置与到站校验器接线。
 
 与 garbage 同构（报到 → N 站 → 交回），所以这里钉的是 bus 自己的几件事：
 
-1. **三档站数与计划净额**：6/8/10 站，计划值 $342 / $449 / $555
+1. **两条环线的站数与计划净额**：南环 10 站 / $375，西线 21 站 / $757
    （2.5 人/站、全部准点时 6 行账单的净额；真实发放由 server/bus_shift.lua 动态结算，
    `rewards.dynamic = true` 保证 QuestRewards 不会按这个静态值再发一次）；
 2. **职业与声望键是 bus**：写错会让校验器判 `wrong_job`，或声望记到别的职业上；
 3. **到站校验器**：每站 `validator_id = validate_bus_stop`，并且 10 m / 2 m/s / 3 s
    三条件真的写进 validator_data（配置 → ValidatorPayload → 校验器整条链接得上）。
 
-S5b 的到站推进 / 结算 / rep 由 test_bus_shift.py 的 bus_shift_probe 覆盖。
+S5b/S5c 的到站推进 / 结算 / rep 由 test_bus_shift.py 的 bus_shift_probe 覆盖。
 """
 
 from __future__ import annotations
@@ -27,11 +27,10 @@ QUEST = BASE / "resources" / "[custom]" / "custom-quest"
 MODULE = BASE / "resources" / "[custom]" / "custom-vehicles"
 BUS_PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_shift_probe.lua"
 
-#: 站数 / 计划净额（S5b 6 行账单在 2.5 人/站、全部准点时的净额）
+#: 站数 / 计划净额（S5c 6 行账单在 2.5 人/站、全部准点时的净额）
 EXPECTED = {
-    "bus_v1_city": (6, 342),
-    "bus_v1_crosstown": (8, 449),
-    "bus_v1_full": (10, 555),
+    "bus_v1_city": (10, 375),   # 南环
+    "bus_v2_west": (21, 757),   # 西线
 }
 
 
@@ -41,10 +40,11 @@ def _tasks() -> dict[str, list[str]]:
     )
     assert data["LOAD_OK"] == "true", f"{CONFIG} 加载失败"
     assert data["TASK_COUNT"] == str(len(EXPECTED)), f"任务数不对：{data['TASK_COUNT']}"
-    return {f"TASK_{i}": data[f"TASK_{i}"].split("|") for i in (1, 2, 3)}
+    return {f"TASK_{i}": data[f"TASK_{i}"].split("|")
+            for i in range(1, len(EXPECTED) + 1)}
 
 
-def test_three_lines_with_expected_stops_and_planned_net():
+def test_two_lines_with_expected_stops_and_planned_net():
     seen = set()
     for key, row in _tasks().items():
         quest_id, stations = row[0], int(row[1])

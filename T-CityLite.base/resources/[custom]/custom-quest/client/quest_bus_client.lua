@@ -55,6 +55,13 @@ local function BusDwellNew(nowMs)
         active = false,
         questId = nil,
         stepId = nil,
+        -- S5c：线路名 / 站号 / 站名只从服务端下发的 payload 读（data.line 等），
+        -- 客户端不按坐标重算「下一站」。
+        line = nil,
+        index = nil,
+        indexTotal = nil,
+        label = nil,
+        heading = nil,
         dwell = 0,
         target = BUS_DWELL_DEFAULT_SEC,
         inZone = false,
@@ -62,6 +69,22 @@ local function BusDwellNew(nowMs)
         failureUntilMs = 0,
         updatedAtMs = tonumber(nowMs) or 0,
     }
+end
+
+--- 从节点/采样 payload 更新线路与站号（缺字段时保留上一份）。
+local function BusDwellStation(hud, data, validatorData)
+    validatorData = type(validatorData) == 'table' and validatorData or {}
+    local line = data.line or data.lineName or validatorData.line
+    if type(line) == 'string' and line ~= '' then hud.line = line end
+    local index = tonumber(data.index) or tonumber(validatorData.index)
+    if index then hud.index = index end
+    local indexTotal = tonumber(data.index_total) or tonumber(validatorData.index_total)
+    if indexTotal then hud.indexTotal = indexTotal end
+    local label = data.label or validatorData.label
+    if type(label) == 'string' and label ~= '' then hud.label = label end
+    local heading = tonumber(data.heading) or tonumber(validatorData.heading)
+    if not heading and type(data.coords) == 'table' then heading = tonumber(data.coords.h) end
+    if heading then hud.heading = heading end
 end
 
 --- 新站点节点（auto_advance 步骤）：重置停稳计时与上一次失败。
@@ -74,6 +97,7 @@ local function BusDwellNode(hud, data, nowMs)
     local validatorData = type(data.validator_data) == 'table' and data.validator_data or {}
     hud.target = math.max(1, math.floor(BusDwellNumber(
         data.dwell_sec or validatorData.dwell_sec, BUS_DWELL_DEFAULT_SEC) + 0.5))
+    BusDwellStation(hud, data, validatorData)
     hud.dwell = 0
     hud.inZone = false
     hud.failureText = nil
@@ -95,6 +119,7 @@ local function BusDwellSample(hud, data, nowMs)
     if data.stepId then hud.stepId = data.stepId end
     hud.target = math.max(1, math.floor(BusDwellNumber(
         data.dwell_sec, hud.target or BUS_DWELL_DEFAULT_SEC) + 0.5))
+    BusDwellStation(hud, data, nil)
     hud.dwell = BusDwellClamp(BusDwellNumber(data.dwell_s, 0), 0, hud.target)
     hud.inZone = data.in_zone == true
     hud.updatedAtMs = tonumber(nowMs) or 0
@@ -139,6 +164,17 @@ local function BusDwellTick(hud, nowMs)
     return hud
 end
 
+--- 线路/站号前缀：`线=南环 站 3/10 · Textile City`（缺字段时返回空串）。
+local function BusDwellPrefix(hud)
+    local line = hud.line
+    local index = tonumber(hud.index)
+    local total = tonumber(hud.indexTotal)
+    if type(line) ~= 'string' or line == '' or not index or not total then return '' end
+    local label = type(hud.label) == 'string' and hud.label ~= ''
+        and (' · ' .. hud.label) or ''
+    return ('线=%s 站 %d/%d%s'):format(line, index, total, label)
+end
+
 --- 渲染视图：kind = hidden / waiting / dwelling / error。
 local function BusDwellView(hud, nowMs)
     if type(hud) ~= 'table' then
@@ -154,15 +190,19 @@ local function BusDwellView(hud, nowMs)
     local target = math.max(1, math.floor(
         BusDwellNumber(hud.target, BUS_DWELL_DEFAULT_SEC) + 0.5))
     local dwell = BusDwellClamp(math.floor(BusDwellNumber(hud.dwell, 0) + 0.001), 0, target)
+    local prefix = BusDwellPrefix(hud)
+    local function text(body)
+        return prefix ~= '' and (prefix .. ' · ' .. body) or body
+    end
     if hud.inZone then
         return {
             kind = 'dwelling',
-            text = ('停稳 %d 秒自动发车（%d/%d s）'):format(target, dwell, target),
+            text = text(('停稳 %d 秒自动发车（%d/%d s）'):format(target, dwell, target)),
         }
     end
     return {
         kind = 'waiting',
-        text = ('停稳计时：驶入站台 10 米内自动验站（0/%d s）'):format(target),
+        text = text(('停稳计时：驶入站台 10 米内自动验站（0/%d s）'):format(target)),
     }
 end
 -- [bus-dwell-hud] end

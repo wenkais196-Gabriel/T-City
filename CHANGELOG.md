@@ -32,6 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   诊断限频）+ 1 条反向注入（去掉车牌判定必须红）。
 
 ### Added
+- **公交双环线 S5c（epic #473，承接 #568）**：`bus_v1_city` 换成南环 10 站闭环
+  （总站 Textile City Bus Depot `465.98,-632.11,28.5`），新增 `bus_v2_west` 西线 21 站；
+  站表带 `h`（行驶朝向，不是 prop 旋转）与 `side`（本向/对向），返程对向站按同路口
+  法线偏移 13 m 生成。服务端到站日志带 `线=南环 站=3/10`、结算日志带线路名与站数，
+  HUD 同步显示 `线=… 站 n/N · 站名`。单站票价 $40 → $21，两条环线估算 $/h
+  3,803 / 4,314（中技能带内），`quest_econ` 受闸总数 21 → 20；
+  `bus_v1_crosstown` / `bus_v1_full` 退场。站表/规则/与 M4、qb-busjob 的差异见
+  `docs/plan/jobs-content/19-bus-route-design.md`。
 - **公交班次 S5b（epic #473 / #555）**：服务端到站判定（车距 ≤10 m + 车速 <2 m/s 连续 ≥3 s，
   500 ms `SetTimeout` 步进；2.5 s / 12 m / 3 m/s 都不推进）、准点率（目标 = 上一站 +
   站距 × 1.4 / 15 m/s，±25%；提前 >40% 记 early 但仍算准点）、每站按权重 roll 1–4 乘客
