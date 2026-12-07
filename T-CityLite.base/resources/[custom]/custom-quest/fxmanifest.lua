@@ -96,7 +96,9 @@ server_scripts {
     'server/quest_vendor.lua',             -- S4：顾客会话（NPC 报价 / 玩家购买 / Tick 推进）
     'server/quest_vendor_bridge.lua',      -- S4 接线：开卖/Tick/动作事件（只开一条 vendorAction）
     'server/quest_settle.lua',              -- S5：结算账单（六行 + 幂等回执）
+    'server/quest_shift_common.lua',        -- S5a：班次押金/四结局/回收/孤儿清扫共用段（必须先于 taxi/bus）
     'server/taxi_trip.lua',                 -- S4 #480：玩家乘客行程状态机 + 里程采样 + 结算
+    'server/bus_shift.lua',                 -- S5a #554：公交班次（押金/30 分钟时限/四结局回收）
     'server/quest_logistics_validators.lua',
     'server/quest_entity_tracker.lua',       -- v0.9: 实体追踪（脱钩/下车倒计时）
     'server/quest_entity_registry.lua',       -- v0.10: 实体注册表 + 延迟回收策略
@@ -127,6 +129,7 @@ client_scripts {
     'client/quest_hotdog_client.lua',        -- S2: 热狗推车生成/推车/摆放预览（服务端 quest_booth.lua 裁决）
     'client/quest_hotdog_vendor_client.lua', -- S4: 顾客报价 / 玩家购买 / 摊位状态条（原生 DrawText）
     'client/quest_taxi_client.lua',          -- S4 #480：出租车行程 HUD（CEF，中文走 NUI）
+    'client/quest_bus_client.lua',           -- S5a #554：公交发车（复用 route stop 通道，0 新 net event）
     'client/quest_cargo_damage.lua',
 }
 

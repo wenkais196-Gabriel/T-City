@@ -177,6 +177,19 @@ end)
 
 RegisterNetEvent('quest:server:nodeComplete', function(questId, stepId, nodeType, clientData)
     local src = source
+
+    -- S5a（#554）公交发车结果：复用既有 route stop 上行通道，不新增 net event。
+    -- 鉴权与实体复验在 BusShift.HandleClientSpawnResult → custom-vehicles 的
+    -- HandleSpawnResult 里：requestId 必须命中该 caller 自己 pending 的发车请求，
+    -- 实体还要过载具类型 / 模型 / 车位 8 m 的复验。
+    if nodeType == 'BUS_SPAWN_RESULT' then
+        if type(BusShift) == 'table'
+            and type(BusShift.HandleClientSpawnResult) == 'function' then
+            BusShift.HandleClientSpawnResult(src, clientData)
+        end
+        return
+    end
+
     print(('[custom-quest] 📥 nodeComplete: src=%d, quest=%s, step=%s, nodeType=%s'):format(
         src, questId, stepId, nodeType))
 

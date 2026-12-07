@@ -15,6 +15,7 @@ local captured = lib.stub(lib.taxi_stubs(state))
 local results = {}
 local function check(name, ok, detail) lib.check(results, name, ok, detail) end
 
+assert(loadfile(RES .. '/server/quest_shift_common.lua'))()
 assert(loadfile(RES .. '/server/taxi_trip.lua'))()
 
 -- ── 1. 里程采样（隐含速度 ≤ 80 m/s 才累加；speed 0 只累计等待） ──────

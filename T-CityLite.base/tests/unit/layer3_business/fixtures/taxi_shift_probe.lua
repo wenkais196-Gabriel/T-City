@@ -23,6 +23,7 @@ local lib = dofile(here .. '/probe_lib.lua')
 local RES = arg[1] or error('用法: lua5.4 taxi_shift_probe.lua <custom-quest资源目录> [custom-vehicles] [config资源目录]')
 local MODULE_DIR = arg[2] or (RES .. '/../custom-vehicles')
 local CONFIG_RES = arg[3] or RES
+local commonSource = lib.load_source(RES .. '/server/quest_shift_common.lua')
 local taxiSource = lib.load_source(RES .. '/server/taxi_trip.lua')
 local moduleSource = lib.load_source(MODULE_DIR .. '/server/spawn_at_spots.lua')
 -- #531/#532：客户端纯函数块（状态机 + HUD 数字格式），不执行客户端文件、不碰 native。
@@ -49,186 +50,78 @@ assert(type(CAB_SPAWNS) == 'table' and #CAB_SPAWNS == 4, 'taxi_shift 应有 4 �
 
 local results = {}
 
-local state = lib.taxi_state()
-state.clock = 0
-state.owners = {}
-state.failCalls = {}
-state.abandonCalls = {}
+local state = lib.shift_state()
 local newVehicleEntity = lib.taxi_vehicle_factory(state)
+local rig = lib.shift_timer_rig(state)
 
 --- 班次司机：cash 默认给足押金（#533 $200）；单个用例可以再改 player.money.cash。
 local SHIFT_CASH = 1000
 local function shiftPlayer(stateArg, source, citizenid, jobName)
-    local player, ped = lib.taxi_player(stateArg or state, source, citizenid, jobName, 0)
-    player.money.cash = SHIFT_CASH
-    return player, ped
+    return lib.shift_player(stateArg or state, source, citizenid, jobName, SHIFT_CASH)
 end
 
---- 服务端可见载具（探针里就是已创建且未删除的 900+ 实体）。
-local function currentVehicles()
-    local list = {}
-    for entity, exists in pairs(state.exists) do
-        if exists ~= false and type(entity) == 'number' and entity >= 900 then
-            list[#list + 1] = entity
-        end
-    end
-    return list
-end
-
---- #533 的长定时器（班次交班时限，默认 20 分钟）不能跟着短超时一起被 stepTimers
---- 拖到未来 —— 那会把别的用例里还活着的班次一起判超时。> 60 s 的定时器单独排队，
---- 由 drainDeferred 显式触发（模拟「放着不管到时限」）。
-local DeferredTimers = {}
-local function schedule(ms, fn)
-    local timer = { ms = ms, due = (state.clock or 0) + (ms or 0), fn = fn }
-    if (ms or 0) > 60 * 1000 then
-        DeferredTimers[#DeferredTimers + 1] = timer
-    else
-        state.timers[#state.timers + 1] = timer
-    end
-end
-
-local function stepTimers(limit)
-    local count = 0
-    while #state.timers > 0 and count < (limit or 2000) do
-        local bestIndex, best = nil, nil
-        for index, timer in ipairs(state.timers) do
-            if not best or timer.due < best.due then bestIndex, best = index, timer end
-        end
-        table.remove(state.timers, bestIndex)
-        if best.due > state.clock then state.clock = best.due end
-        count = count + 1
-        best.fn()
-    end
-    return count
-end
-
---- 显式触发长定时器（班次交班时限）。按 due 排序，推进假时钟。
-local function drainDeferred(limit)
-    local count = 0
-    while #DeferredTimers > 0 and count < (limit or 2000) do
-        local bestIndex, best = nil, nil
-        for index, timer in ipairs(DeferredTimers) do
-            if not best or timer.due < best.due then bestIndex, best = index, timer end
-        end
-        table.remove(DeferredTimers, bestIndex)
-        if best.due > state.clock then state.clock = best.due end
-        count = count + 1
-        best.fn()
-    end
-    return count
-end
-
---- custom-vehicles 服务端模块把自己导出到 ['custom-vehicles']，taxi_trip 再跨资源调用。
-local moduleExports = {}
-local resources = {
-    ['qb-core'] = lib.qb_core_stub(state),
-    ['custom-vehicles'] = moduleExports,
-}
-exports = lib.exports_registry_stub(resources, 'custom-vehicles')
-
-KeyManager = {
-    GiveTempKeys = function(plate, citizenid)
-        state.keys[#state.keys + 1] = {
-            plate = plate, citizenid = citizenid, keyType = 'temp',
-        }
-        return true
-    end,
-}
-
--- custom-vehicles/server/main.lua 的 GiveTempKeys export。
--- 生成模块必须走 export（它内部会把钥匙推给客户端缓存，直接调 KeyManager 只会写服务端，
--- 真机表现就是「钥匙=ok 但车门打不开」）。
-exports('GiveTempKeys', function(plate, citizenid)
-    state.keys[#state.keys + 1] = {
-        plate = plate, citizenid = citizenid, keyType = 'temp', via = 'export',
-    }
-    return true
-end)
-
-QuestEntityRegistry = lib.taxi_shift_registry(state)
-QuestRegistry = {
-    GetTemplate = function(questId)
+local captured = lib.shift_environment(state, {
+    common_source = commonSource,
+    module_source = moduleSource,
+    server_source = taxiSource,
+    server_name = 'taxi_trip.lua',
+    template = function(questId)
         if questId ~= 'taxi_shift' then return nil end
         return shiftTemplate
     end,
-}
-
-local captured = lib.stub(lib.taxi_stubs(state, {
-    GetGameTimer = function() return state.clock or 0 end,
-    SetTimeout = schedule,
-    GetAllVehicles = currentVehicles,
-    GetVehicleNumberPlateText = function(entity) return state.plates[entity] or '' end,
-    NetworkGetEntityOwner = function(entity) return state.owners[entity] or 0 end,
-    -- #533 超时要走 QuestManager.FailQuest（真实实现会再触发 onQuestFailed）。
-    QuestManager = {
-        FailQuest = function(source, questId, reason)
-            state.failCalls[#state.failCalls + 1] = {
-                source = source, questId = questId, reason = reason,
-            }
-            return true
-        end,
-        AbandonQuest = function(source, questId)
-            state.abandonCalls[#state.abandonCalls + 1] = {
-                source = source, questId = questId,
-            }
-            return true
-        end,
+    model = 'taxi',
+    model_hash = 1938957379,
+    schedule = rig.schedule,
+    extra_globals = {
+        -- 旧接口保留：模块关键路径走 export，但真机上 KeyManager 也参与客户端缓存。
+        KeyManager = {
+            GiveTempKeys = function(plate, citizenid)
+                state.keys[#state.keys + 1] = {
+                    plate = plate, citizenid = citizenid, keyType = 'temp',
+                }
+                return true
+            end,
+        },
     },
-    GetCurrentResourceName = function() return 'custom-quest' end,
-}))
-
-assert(load(moduleSource, 'spawn_at_spots.lua'))()
-assert(load(taxiSource, 'taxi_trip.lua'))()
+})
 
 local function check(name, ok, detail) lib.check(results, name, ok, detail) end
 
+local SPAWN_EVENT = 'taxi:client:state'
+local ENTITY_QUEST_ID = 'taxi_shift'
+
 local function spawnRequests()
-    local list = {}
-    for _, event in ipairs(state.clientEvents) do
-        if event.name == 'taxi:client:state' and type(event.payload) == 'table'
-            and event.payload.phase == 'spawn_taxi' then
-            list[#list + 1] = event
-        end
-    end
-    return list
+    return lib.shift_requests(state, SPAWN_EVENT, 'spawn_taxi')
 end
 
 local function lastSpawnRequest()
-    local list = spawnRequests()
-    return list[#list]
+    return lib.last_shift_request(state, SPAWN_EVENT, 'spawn_taxi')
 end
 
 local function cleanupRequests()
-    local list = {}
-    for _, event in ipairs(state.clientEvents) do
-        if event.name == 'taxi:client:state' and type(event.payload) == 'table'
-            and event.payload.phase == 'spawn_taxi_cleanup' then
-            list[#list + 1] = event
-        end
-    end
-    return list
+    return lib.shift_requests(state, SPAWN_EVENT, 'spawn_taxi_cleanup')
+end
+
+local function cleanupFor(source)
+    return lib.cleanup_for(state, SPAWN_EVENT, 'spawn_taxi_cleanup', source)
+end
+
+local function recycleCount(citizenid)
+    return lib.shift_recycle_count(state, citizenid, ENTITY_QUEST_ID)
 end
 
 --- 模拟客户端成功生成：在请求里的车位（可偏移）造实体并回报 netId。
 --- netIdOverride ~= nil 时故意不建立服务端映射（复现「客户端拿到 netId、服务端解析不到」）。
 local function simulateClientSpawn(src, request, dx, dy, dz, plateOverride, netIdOverride)
-    assert(type(request) == 'table', '缺少 spawn 请求')
-    local payload = request.payload
-    local spot = payload.spot
-    assert(type(spot) == 'table', 'spawn 请求没带车位')
-    local entity = newVehicleEntity(spot.x + (dx or 0), spot.y + (dy or 0), spot.z + (dz or 0))
-    state.plates[entity] = plateOverride or payload.plate
-    state.owners[entity] = src
-    local netId = netIdOverride
-    if netId == nil then netId = lib.taxi_netid(state, entity) end
-    if netIdOverride ~= nil and netIdOverride > 0 then
-        state.netToEntity[netId] = nil
-    end
-    local handled, code = TaxiTrip.HandleShiftSpawnResult(
-        src, payload.request_id, true, netId, nil)
-    return handled, entity, netId, code
+    return lib.shift_client_spawn(state, newVehicleEntity, src, request,
+        function(srcArg, requestId, netId)
+            return TaxiTrip.HandleShiftSpawnResult(srcArg, requestId, true, netId, nil)
+        end, dx, dy, dz, plateOverride, netIdOverride)
 end
+
+-- 模板缺失时的兜底也必须钉住：把 Config.shift.deposit 改成 0 不能悄悄变成免押金发车。
+check('SHIFT_CONFIG_DEPOSIT_IS_200', TaxiTrip.Config.shift.deposit == 200,
+    ('config.deposit=%s'):format(tostring(TaxiTrip.Config.shift.deposit)))
 
 -- ── 1. 报到 → 服务端选位并下发请求 → 客户端回报成功 ──────────────────
 local cidA = 'cid-miner0001'
@@ -347,14 +240,14 @@ check('SHIFT_ACTIVE_NO_VEHICLE_REASON',
 
 -- ── 3. StartNpcShift 失败可见 ────────────────────────────────────────
 TaxiTrip.Reset()
-state.timers = {}
+rig.reset()
 
 local cidD = 'cid-notshift0004'
 shiftPlayer(state,6, cidD, 'miner')
 lib.taxi_quest(state, cidD, nil)
 local dStart = #captured.output
 TaxiTrip.StartNpcShift(cidD)
-stepTimers(200)
+rig.step(200)
 local dLogs = lib.logs(captured, '[taxi] 班次未启动', dStart)
 check('SHIFT_START_FAILURE_LOG',
     #dLogs == 1 and dLogs[1]:find('cid=**0004', 1, true) ~= nil
@@ -369,7 +262,7 @@ lib.taxi_quest(state, cidE, 'step_serve_trips')
 state.vehicles[pedE] = 0
 local eStart = #captured.output
 TaxiTrip.StartNpcShift(cidE)
-stepTimers(200)
+rig.step(200)
 local eLogs = lib.logs(captured, '[taxi] 班次未启动', eStart)
 check('SHIFT_START_FAILURE_NO_VEHICLE_LOG',
     #eLogs == 1 and eLogs[1]:find('cid=**0005', 1, true) ~= nil
@@ -378,7 +271,7 @@ check('SHIFT_START_FAILURE_NO_VEHICLE_LOG',
 
 local fStart = #captured.output
 TaxiTrip.StartNpcShift('cid-offline0006')
-stepTimers(200)
+rig.step(200)
 local fLogs = lib.logs(captured, '[taxi] 班次未启动', fStart)
 check('SHIFT_START_FAILURE_NO_PLAYER_LOG',
     #fLogs == 1 and fLogs[1]:find('cid=**0006', 1, true) ~= nil
@@ -415,7 +308,7 @@ local kRequested = TaxiTrip.SpawnShiftTaxi(cidK)
 local kRequest = lastSpawnRequest()
 local kRegisteredBefore = #state.registerCalls
 local kHandled, kEntity = simulateClientSpawn(12, kRequest, 12.0, 0.0, 0.0)   -- 12 m
-stepTimers(300)
+rig.step(300)
 local kLogs = lib.logs(captured, '[taxi] 发车失败', kStart)
 check('SHIFT_SPAWN_FAR_BAY_REJECTED',
     kRequested == true and kHandled == true
@@ -491,7 +384,7 @@ shiftPlayer(state,10, cidI, 'miner')
 lib.taxi_quest(state, cidI, 'step_serve_trips')
 local iStart = #captured.output
 local iRequested = TaxiTrip.SpawnShiftTaxi(cidI)
-stepTimers(500)
+rig.step(500)
 local iLogs = lib.logs(captured, '[taxi] 发车失败', iStart)
 check('SHIFT_CLIENT_TIMEOUT_LOG',
     iRequested == true and #iLogs == 1
@@ -513,7 +406,7 @@ local nSpot = nRequest.payload.spot
 local nEntity = newVehicleEntity(nSpot.x, nSpot.y, nSpot.z)
 state.plates[nEntity] = 'NOT-THIS-PLATE'   -- 车牌也不命中，服务端只能等
 local nHandled = TaxiTrip.HandleShiftSpawnResult(14, nRequest.payload.request_id, true, 987654, nil)
-stepTimers(400)
+rig.step(400)
 local nLogs = lib.logs(captured, '[taxi] 发车失败', nStart)
 local nCleanup = cleanupRequests()[#cleanupRequests()]
 check('SHIFT_SPAWN_NET_SYNC_TIMEOUT',
@@ -634,27 +527,9 @@ check('TAXI_FORMAT_DISTANCE',
 -- 9. #533 车辆生命周期：押金 / 交班时限 / 双侧回收 / 孤儿清扫
 -- ==============================================================
 
---- 每个 cid 的回收次数（前面的用例也 release 过，不能用全局计数）。
-local function recycleCount(citizenid)
-    local count = 0
-    for _, call in ipairs(state.recycleCalls) do
-        if call.citizenid == citizenid and call.questId == 'taxi_shift' then count = count + 1 end
-    end
-    return count
-end
-
-local function cleanupFor(source)
-    local list = cleanupRequests()
-    for index = #list, 1, -1 do
-        if list[index].source == source then return list[index] end
-    end
-    return nil
-end
-
 -- 前面的用例还有活着的班次记录；先清内存 + 作废旧定时器，避免超时串台。
 TaxiTrip.Reset()
-state.timers = {}
-DeferredTimers = {}
+rig.reset()
 
 -- 9.1 报到发车收押金（$200 现金）→ 正常收班全额退 + 双侧回收
 local cidDep = 'cid-deposit2001'
@@ -739,7 +614,7 @@ local lateRecord = TaxiTrip.GetShiftVehicle(cidLate)
 local lateSpawnOk, lateEntity = simulateClientSpawn(22, lateRequest)
 local failBefore = #state.failCalls
 local lateLogStart = #captured.output
-local drained = drainDeferred()
+local drained = rig.drain()
 local lateRecordAfter = TaxiTrip.GetShiftVehicle(cidLate)
 local lateForfeitLogs = lib.logs(captured, '[taxi] 押金没收', lateLogStart)
 local lateRecycleLogs = lib.logs(captured, '[taxi] 回收', lateLogStart)

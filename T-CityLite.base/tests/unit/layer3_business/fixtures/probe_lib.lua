@@ -570,6 +570,262 @@ function M.emit_legacy(results, pairs)
 end
 
 -- ---------------------------------------------------------------------------
+-- 班次探针共用运行时（taxi_shift_probe / bus_shift_probe；S5a 抽取）
+--
+-- 两个探针原本各抄一份「exports 桩 + entity-registry + QuestRegistry + native 桩 +
+-- 加载被测文件 + 定时器骨架」。事件名 / 模型 / 模板 / 断言表仍留在各自探针。
+-- ---------------------------------------------------------------------------
+
+--- 班次探针共用状态表：taxi_state + 班次发车/回收桩需要的字段。
+---@return table
+function M.shift_state()
+    local state = M.taxi_state()
+    state.clock = 0
+    state.owners = {}
+    state.failCalls = {}
+    state.abandonCalls = {}
+    return state
+end
+
+--- 交班时限是长定时器（20 / 30 分钟），不能跟 20 s 超时一起被 step 掉。
+--- > threshold_ms 的定时器进 deferred，由 drain 显式触发（模拟「放着不管到时限」）。
+---@param state table
+---@param threshold_ms number|nil 默认 60 s
+---@return table rig { schedule, step, drain, reset, deferred }
+function M.shift_timer_rig(state, threshold_ms)
+    local rig = { deferred = {}, threshold_ms = threshold_ms or 60 * 1000 }
+
+    local function next_due(list)
+        local index, best = nil, nil
+        for i, timer in ipairs(list) do
+            if not best or timer.due < best.due then index, best = i, timer end
+        end
+        return index, best
+    end
+
+    function rig.schedule(ms, fn)
+        local timer = { ms = ms, due = (state.clock or 0) + (ms or 0), fn = fn }
+        if (ms or 0) > rig.threshold_ms then
+            rig.deferred[#rig.deferred + 1] = timer
+        else
+            state.timers[#state.timers + 1] = timer
+        end
+    end
+
+    function rig.step(limit)
+        local count = 0
+        while #state.timers > 0 and count < (limit or 2000) do
+            local index, timer = next_due(state.timers)
+            table.remove(state.timers, index)
+            if timer.due > state.clock then state.clock = timer.due end
+            count = count + 1
+            timer.fn()
+        end
+        return count
+    end
+
+    function rig.drain(limit)
+        local count = 0
+        while #rig.deferred > 0 and count < (limit or 2000) do
+            local index, timer = next_due(rig.deferred)
+            table.remove(rig.deferred, index)
+            if timer.due > state.clock then state.clock = timer.due end
+            count = count + 1
+            timer.fn()
+        end
+        return count
+    end
+
+    function rig.reset()
+        state.timers = {}
+        rig.deferred = {}
+    end
+
+    return rig
+end
+
+--- 服务端可见载具（探针里就是已创建且未删除的 900+ 实体）。
+---@param state table
+---@param min_entity number|nil
+---@return number[]
+function M.shift_visible_vehicles(state, min_entity)
+    local list = {}
+    local floor = min_entity or 900
+    for entity, exists in pairs(state.exists) do
+        if exists ~= false and type(entity) == 'number' and entity >= floor then
+            list[#list + 1] = entity
+        end
+    end
+    return list
+end
+
+--- 按事件名 + phase 过滤下行请求（spawn / cleanup）。
+---@param state table
+---@param event_name string
+---@param phase string
+---@return table[]
+function M.shift_requests(state, event_name, phase)
+    local list = {}
+    for _, event in ipairs(state.clientEvents) do
+        if event.name == event_name and type(event.payload) == 'table'
+            and event.payload.phase == phase then
+            list[#list + 1] = event
+        end
+    end
+    return list
+end
+
+---@param state table
+---@param event_name string
+---@param phase string
+---@return table|nil
+function M.last_shift_request(state, event_name, phase)
+    local list = M.shift_requests(state, event_name, phase)
+    return list[#list]
+end
+
+--- 最后一个发给 source 的 cleanup 请求。
+---@param state table
+---@param event_name string
+---@param phase string
+---@param source number
+---@return table|nil
+function M.cleanup_for(state, event_name, phase, source)
+    local list = M.shift_requests(state, event_name, phase)
+    for index = #list, 1, -1 do
+        if list[index].source == source then return list[index] end
+    end
+    return nil
+end
+
+--- 模拟客户端成功生成：在请求里的车位（可偏移）造实体并回报 netId。
+--- handler(src, request_id, net_id) 由各探针传入（bus / taxi 的 Handle* 签名不同）。
+--- net_id_override ~= nil 时故意不建立服务端映射（复现「客户端拿到 netId、服务端解析不到」）。
+---@param state table
+---@param factory fun(x:number, y:number, z:number):number
+---@param src number
+---@param request table
+---@param handler fun(src:number, request_id:string, net_id:number):boolean, string|nil
+---@param dx number|nil
+---@param dy number|nil
+---@param dz number|nil
+---@param plate_override string|nil
+---@param net_id_override number|nil
+---@return boolean handled
+---@return number entity
+---@return number net_id
+---@return string|nil code
+function M.shift_client_spawn(state, factory, src, request, handler, dx, dy, dz,
+    plate_override, net_id_override)
+    assert(type(request) == 'table', '缺少 spawn 请求')
+    local payload = request.payload
+    local spot = payload.spot
+    assert(type(spot) == 'table', 'spawn 请求没带车位')
+    local entity = factory(spot.x + (dx or 0), spot.y + (dy or 0), spot.z + (dz or 0))
+    state.plates[entity] = plate_override or payload.plate
+    state.owners[entity] = src
+    local net_id = net_id_override
+    if net_id == nil then net_id = M.taxi_netid(state, entity) end
+    if net_id_override ~= nil and net_id_override > 0 then
+        state.netToEntity[net_id] = nil
+    end
+    local handled, code = handler(src, payload.request_id, net_id)
+    return handled, entity, net_id, code
+end
+
+--- 某个 cid 在某个 questId 上的回收次数（前面的用例也会 release，不能用全局计数）。
+---@param state table
+---@param citizenid string
+---@param quest_id string
+---@return number
+function M.shift_recycle_count(state, citizenid, quest_id)
+    local count = 0
+    for _, call in ipairs(state.recycleCalls) do
+        if call.citizenid == citizenid and call.questId == quest_id then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+--- 班次玩家：ped + cash + 可选坐标（taxi 用默认车行坐标，bus 传总站坐标）。
+---@param state table
+---@param source number
+---@param citizenid string
+---@param job_name string|nil
+---@param cash number|nil
+---@param coords table|nil
+---@return table player
+---@return number ped
+function M.shift_player(state, source, citizenid, job_name, cash, coords)
+    local player, ped = M.taxi_player(state, source, citizenid, job_name, 0)
+    player.money.cash = cash or 0
+    if coords then state.coords[ped] = coords end
+    return player, ped
+end
+
+--- 班次探针共用运行时：exports / entity-registry / QuestRegistry / native 桩 / 加载被测文件。
+--- opts:
+---   common_source / common_name   quest_shift_common.lua
+---   module_source / module_name   custom-vehicles 的 spawn_at_spots.lua
+---   server_source / server_name   被测班次模块
+---   template(questId) -> table|nil
+---   model / model_hash
+---   schedule(ms, fn)              shift_timer_rig 的 schedule
+---   extra_globals table|nil       加载前写进 _G（如 KeyManager）
+---   extra_stubs table|nil         追加 native 桩
+---@return table captured lib.stub 的返回值
+function M.shift_environment(state, opts)
+    local resources = {
+        ['qb-core'] = M.qb_core_stub(state),
+        ['custom-vehicles'] = {},
+    }
+    exports = M.exports_registry_stub(resources, 'custom-vehicles')
+    exports('GiveTempKeys', function(plate, citizenid)
+        state.keys[#state.keys + 1] = {
+            plate = plate, citizenid = citizenid, keyType = 'temp', via = 'export',
+        }
+        return true
+    end)
+    QuestEntityRegistry = M.taxi_shift_registry(state)
+    QuestRegistry = { GetTemplate = opts.template }
+    for key, value in pairs(opts.extra_globals or {}) do _G[key] = value end
+
+    local stubs = {
+        GetGameTimer = function() return state.clock or 0 end,
+        SetTimeout = opts.schedule,
+        GetAllVehicles = function() return M.shift_visible_vehicles(state) end,
+        GetVehicleNumberPlateText = function(entity) return state.plates[entity] or '' end,
+        NetworkGetEntityOwner = function(entity) return state.owners[entity] or 0 end,
+        GetHashKey = function(name) return name == opts.model and opts.model_hash or 0 end,
+        joaat = function(name) return name == opts.model and opts.model_hash or 0 end,
+        GetEntityModel = function() return opts.model_hash end,
+        QuestManager = {
+            FailQuest = function(source, questId, reason)
+                state.failCalls[#state.failCalls + 1] = {
+                    source = source, questId = questId, reason = reason,
+                }
+                return true
+            end,
+            AbandonQuest = function(source, questId)
+                state.abandonCalls[#state.abandonCalls + 1] = {
+                    source = source, questId = questId,
+                }
+                return true
+            end,
+        },
+        GetCurrentResourceName = function() return 'custom-quest' end,
+    }
+    for key, value in pairs(opts.extra_stubs or {}) do stubs[key] = value end
+
+    local captured = M.stub(M.taxi_stubs(state, stubs))
+    assert(load(opts.common_source, opts.common_name or 'quest_shift_common.lua'))()
+    assert(load(opts.module_source, opts.module_name or 'spawn_at_spots.lua'))()
+    assert(load(opts.server_source, opts.server_name or 'server.lua'))()
+    return captured
+end
+
+-- ---------------------------------------------------------------------------
 -- JSON 输出
 -- ---------------------------------------------------------------------------
 

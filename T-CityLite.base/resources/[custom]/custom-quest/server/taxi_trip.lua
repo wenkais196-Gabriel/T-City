@@ -228,11 +228,8 @@ end
 -- 一次行程的每个节点只打一行，绝不放在循环里。
 -- ==============================================================
 
-local function maskCitizenid(citizenid)
-    local text = tostring(citizenid or '')
-    if #text <= 4 then return '**' .. text end
-    return '**' .. text:sub(-4)
-end
+-- 班次押金/回收/孤儿清扫与 bus_shift.lua 共用 quest_shift_common.lua。
+local maskCitizenid = QuestShiftCommon.MaskCitizenid
 
 local function taxiDistance(value)
     local num = tonumber(value)
@@ -316,26 +313,11 @@ local function cancelReasonTag(reason)
     return 'abandoned'
 end
 
-local function getPlayer(source, citizenid)
-    if source then
-        local ok, Player = pcall(function() return exports['qb-core']:GetPlayer(source) end)
-        if ok and Player then return Player end
-    end
-    if citizenid then
-        local ok, Player = pcall(function() return exports['qb-core']:GetPlayerByCitizenId(citizenid) end)
-        if ok and Player then return Player end
-    end
-    return nil
-end
+local getPlayer = QuestShiftCommon.GetPlayer
 
 --- 调 Player.Functions.*。本 build 的 Functions 是可调用表，所以只判 nil + pcall，
 --- 不用 `type(x.Functions.Y) == 'function'`（那会把可调用表判成不存在，见 #444/#455）。
-local function callPlayer(Player, method, ...)
-    if type(Player) ~= 'table' or Player.Functions == nil then return false, 'no_player' end
-    local ok, result = pcall(Player.Functions[method], ...)
-    if not ok then return false, tostring(result) end
-    return result == true, result
-end
+local callPlayer = QuestShiftCommon.CallPlayer
 
 -- ==============================================================
 -- 班次出租车（#522 / #526）：报到发车 / 收车
@@ -355,17 +337,7 @@ local function shiftDepot()
     if type(QuestRegistry) ~= 'table' or type(QuestRegistry.GetTemplate) ~= 'function' then
         return nil
     end
-    local template = QuestRegistry.GetTemplate(SHIFT_QUEST_ID)
-    if type(template) ~= 'table' or type(template.steps) ~= 'table' then return nil end
-    for _, step in ipairs(template.steps) do
-        if type(step) == 'table' and step.id == 'step_report_in'
-            and type(step.data) == 'table' and type(step.data.coords) == 'table' then
-            local coords = step.data.coords
-            local x, y, z = tonumber(coords.x), tonumber(coords.y), tonumber(coords.z)
-            if x and y then return { x = x, y = y, z = z or 0.0 } end
-        end
-    end
-    return nil
+    return QuestShiftCommon.StepCoords(QuestRegistry.GetTemplate(SHIFT_QUEST_ID), 'step_report_in')
 end
 
 --- 固定车位表只从模板读（config/quests/taxi_shift.lua 的 cabSpawns）。
@@ -375,17 +347,7 @@ local function shiftCabSpawns()
         return {}
     end
     local template = QuestRegistry.GetTemplate(SHIFT_QUEST_ID)
-    local raw = type(template) == 'table' and template.cabSpawns or nil
-    local bays = {}
-    for _, bay in ipairs(type(raw) == 'table' and raw or {}) do
-        if type(bay) == 'table' then
-            local x, y, z = tonumber(bay.x), tonumber(bay.y), tonumber(bay.z)
-            if x and y and z then
-                bays[#bays + 1] = { x = x, y = y, z = z, h = tonumber(bay.h) or 0.0 }
-            end
-        end
-    end
-    return bays
+    return QuestShiftCommon.ReadSpawnPoints(template and template.cabSpawns)
 end
 
 --- 两点距离（不依赖 vector3；探针没有 vector3 也能跑）。
@@ -464,110 +426,12 @@ local function shiftDeposit()
     return math.max(0, math.floor(tonumber(TaxiTrip.Config.shift.deposit) or 0))
 end
 
---- 收押金（现金）。不足时不扣钱，给玩家可读的差额提示。
----@param citizenid string
----@param amount number
----@return boolean ok
----@return number shortfall
----@return string|nil reason
-local function takeShiftDeposit(citizenid, amount)
-    local value = math.max(0, math.floor(tonumber(amount) or 0))
-    if value <= 0 then return true, 0, nil end
-    local Player = getPlayer(nil, citizenid)
-    if not Player or type(Player.PlayerData) ~= 'table' then
-        return false, value, 'no_player'
-    end
-    local cash = tonumber(Player.PlayerData.money and Player.PlayerData.money.cash) or 0
-    local shortfall = math.max(0, value - cash)
-    if shortfall > 0 then
-        print(('[taxi] 押金不足 cid=%s 需要=$%s 现金=$%s 差额=$%s'):format(
-            maskCitizenid(citizenid), tostring(value), tostring(cash), tostring(shortfall)))
-        local source = Player.PlayerData.source
-        if source and source > 0 then
-            TriggerClientEvent('QBCore:Notify', source,
-                ('现金不足：出租车押金 $%s，还差 $%s'):format(
-                    tostring(value), tostring(shortfall)), 'error')
-        end
-        return false, shortfall, 'deposit_missing'
-    end
-    local ok = callPlayer(Player, 'RemoveMoney', 'cash', value, 'taxi-deposit')
-    if ok ~= true then
-        -- 余额检查与扣款之间被并发花掉：按当前现金重新算差额，不静默失败。
-        local cashNow = tonumber(Player.PlayerData.money and Player.PlayerData.money.cash) or 0
-        local missing = math.max(1, value - cashNow)
-        print(('[taxi] 押金不足 cid=%s 需要=$%s 现金=$%s 差额=$%s（扣款被拒）'):format(
-            maskCitizenid(citizenid), tostring(value), tostring(cashNow), tostring(missing)))
-        local source = Player.PlayerData.source
-        if source and source > 0 then
-            TriggerClientEvent('QBCore:Notify', source,
-                ('现金不足：出租车押金 $%s，还差 $%s'):format(
-                    tostring(value), tostring(missing)), 'error')
-        end
-        return false, missing, 'deposit_missing'
-    end
-    print(('[taxi] 押金收取 cid=%s 金额=$%s 现金余额=$%s'):format(
-        maskCitizenid(citizenid), tostring(value),
-        tostring(tonumber(Player.PlayerData.money and Player.PlayerData.money.cash) or 0)))
-    return true, 0, nil
-end
-
---- 退押金（现金）。玩家已离线时由 qb-core 的 Player 对象兜底（掉线事件里仍可调用）。
----@param citizenid string
----@param amount number
----@param reason string
----@return boolean ok
-local function giveShiftDeposit(citizenid, amount, reason)
-    local value = math.max(0, math.floor(tonumber(amount) or 0))
-    if value <= 0 then return true end
-    local Player = getPlayer(nil, citizenid)
-    local ok = Player ~= nil and callPlayer(Player, 'AddMoney', 'cash', value, reason) == true
-    if ok then
-        print(('[taxi] 押金退回 cid=%s 金额=$%s 原因=%s'):format(
-            maskCitizenid(citizenid), tostring(value), tostring(reason)))
-        local source = Player and Player.PlayerData and Player.PlayerData.source
-        if source and source > 0 then
-            TriggerClientEvent('QBCore:Notify', source,
-                ('出租车押金已退：$%s'):format(tostring(value)), 'success')
-        end
-    else
-        print(('[taxi] 押金退回失败 cid=%s 金额=$%s 原因=%s（玩家不在线或入账被拒）'):format(
-            maskCitizenid(citizenid), tostring(value), tostring(reason)))
-    end
-    return ok
-end
-
---- 按结局结算押金。幂等：depositState 不是 held 时直接返回，绝不重复扣/退。
----@param citizenid string
----@param record table
----@param reason string shift_complete / shift_abandoned / shift_timeout_forfeit / …
-local function settleShiftDeposit(citizenid, record, reason)
-    if type(record) ~= 'table' or record.depositState ~= 'held' then return end
-    local amount = math.max(0, math.floor(tonumber(record.deposit) or 0))
-    record.depositState = 'settled'
-    local refund = amount
-    if reason == 'shift_timeout_forfeit' then
-        -- 超时是违约：押金全额没收。
-        refund = 0
-    elseif reason == 'shift_abandoned' then
-        -- 主动放弃不是违约：退一半。
-        refund = math.floor(amount / 2)
-    end
-    if refund > 0 then
-        record.depositRefunded = refund
-        giveShiftDeposit(citizenid, refund,
-            reason == 'shift_abandoned' and 'taxi-deposit-abandon' or 'taxi-deposit-refund')
-    else
-        record.depositForfeited = amount
-        print(('[taxi] 押金没收 cid=%s 金额=$%s 原因=%s'):format(
-            maskCitizenid(citizenid), tostring(amount), tostring(reason)))
-        local Player = getPlayer(nil, citizenid)
-        local source = Player and Player.PlayerData and Player.PlayerData.source
-        if source and source > 0 then
-            TriggerClientEvent('QBCore:Notify', source,
-                ('出租车班次超时：押金 $%s 已没收'):format(tostring(amount)), 'error')
-        end
-    end
-end
+-- 收 / 退 / 四结局结算在 quest_shift_common.lua；这里只保留金额口径与 ctx。
+local SHIFT_DEPOSIT_CTX = {
+    job = 'taxi',
+    label = '出租车',
+    timeoutLabel = '出租车班次',
+}
 
 --- 发车失败一律留痕（#526）：客户端回报失败、等待超时、实体复验不过都走这里。
 --- 失败必须让玩家看见，否则又回到「接了任务没反应」。
@@ -578,7 +442,7 @@ end
 local function failShiftSpawn(citizenid, reason)
     local record = ShiftVehicles[citizenid]
     if type(record) == 'table' then
-        settleShiftDeposit(citizenid, record, 'spawn_failed')
+        QuestShiftCommon.SettleDeposit(SHIFT_DEPOSIT_CTX, citizenid, record, 'spawn_failed')
     end
     ShiftVehicles[citizenid] = nil
     local depot = shiftDepot() or { x = 0.0, y = 0.0, z = 0.0 }
@@ -603,17 +467,7 @@ local function failShiftSpawn(citizenid, reason)
 end
 
 --- 同一玩家的班次车还在不在（pending 用实体 handle；已发车用 netId 反查）。
----@param record table|nil
----@return boolean
-local function shiftVehicleAlive(record)
-    if type(record) ~= 'table' then return false end
-    local entity = record.entity
-    if type(entity) ~= 'number' then
-        if type(record.netId) ~= 'number' then return false end
-        entity = NetworkGetEntityFromNetworkId(record.netId)
-    end
-    return type(entity) == 'number' and entity ~= 0 and DoesEntityExist(entity) == true
-end
+local shiftVehicleAlive = QuestShiftCommon.VehicleAlive
 
 --- 客户端生成结果回报（由 net event handler 转进 custom-vehicles 的模块）。
 --- 鉴权：只按调用方 `source` 解析 citizenid；requestId 必须命中该玩家自己 pending 的请求；
@@ -658,10 +512,7 @@ function TaxiTrip.SpawnShiftTaxi(citizenid)
 
     local existing = ShiftVehicles[citizenid]
     -- 僵尸/重建发车时押金已经收过：沿用，不能重复扣。
-    local carriedDeposit = 0
-    if type(existing) == 'table' and existing.depositState == 'held' then
-        carriedDeposit = math.max(0, math.floor(tonumber(existing.deposit) or 0))
-    end
+    local carriedDeposit = QuestShiftCommon.CarriedDeposit(existing)
     if type(existing) == 'table' and (existing.pending == true or shiftVehicleAlive(existing)) then
         -- 2026-12-06 真机：这条早退是静默的，玩家看到的是「车没出来、也没日志」。
         -- pending 超过模块窗口（25 s）视为僵尸记录：清掉重发，而不是让玩家干等。
@@ -700,7 +551,8 @@ function TaxiTrip.SpawnShiftTaxi(citizenid)
     -- #533 押金：报到发车时收现金。已有班次（carriedDeposit > 0）不重复收。
     if carriedDeposit <= 0 then
         local deposit = shiftDeposit()
-        local paid, shortfall = takeShiftDeposit(citizenid, deposit)
+        local paid, shortfall = QuestShiftCommon.ChargeDeposit(
+            SHIFT_DEPOSIT_CTX, citizenid, deposit)
         if not paid then
             return false, 'deposit_missing', shortfall
         end
@@ -809,29 +661,10 @@ function TaxiTrip.ReleaseShiftTaxi(citizenid, reason)
     local releaseReason = tostring(reason or 'shift_end')
 
     -- 押金先结算：退/没收都只发生一次（记录已从表里摘掉）。
-    settleShiftDeposit(citizenid, record, releaseReason)
+    QuestShiftCommon.SettleDeposit(SHIFT_DEPOSIT_CTX, citizenid, record, releaseReason)
 
-    local sourceKind = 'fallback'
-    local recycled = false
-    if record.registered == true and QuestEntityRegistry ~= nil
-        and QuestEntityRegistry.ForceRecycleAll ~= nil then
-        recycled = pcall(QuestEntityRegistry.ForceRecycleAll, citizenid, SHIFT_QUEST_ID)
-        if recycled then sourceKind = 'registry' end
-    end
-
-    -- 注册表不可用，或它根本没登记过这辆车（Register 曾失败 / 还在 pending）时兜底直删。
-    local entity = record.entity
-    if type(entity) ~= 'number' and type(record.netId) == 'number' then
-        entity = NetworkGetEntityFromNetworkId(record.netId)
-    end
-    local alive = type(entity) == 'number' and entity ~= 0 and DoesEntityExist(entity) == true
-    if not recycled or alive then
-        if alive then pcall(DeleteEntity, entity) end
-        -- 按车牌再扫一遍：pending 记录没有 netId/entity，车可能已经在世界里。
-        if type(record.plate) == 'string' and record.plate ~= '' then
-            pcall(function() exports['custom-vehicles']:DeleteVehicleByPlate(record.plate) end)
-        end
-    end
+    -- 实体回收：registry 优先，pending / 登记失败时按 entity/netId + 车牌兜底。
+    local sourceKind = QuestShiftCommon.RecycleEntity(citizenid, SHIFT_QUEST_ID, record)
 
     -- 客户端清本地引用：复用既有下行事件 taxi:client:state（不新增 net event）。
     -- 客户端收到 spawn_taxi_cleanup 会调 custom-vehicles:DespawnSpawned(plate, request_id)。
@@ -848,9 +681,7 @@ function TaxiTrip.ReleaseShiftTaxi(citizenid, reason)
         request_id = record.requestId,
     })
 
-    print(('[taxi] 回收 cid=%s 原因=%s 车牌=%s netId=%s 来源=%s'):format(
-        maskCitizenid(citizenid), releaseReason, tostring(record.plate),
-        tostring(record.netId or 0), sourceKind))
+    QuestShiftCommon.LogRecycle(SHIFT_DEPOSIT_CTX, citizenid, releaseReason, record, sourceKind)
     return true, nil
 end
 
@@ -3074,14 +2905,7 @@ end)
 ---@param reason string|nil
 ---@return number refunded 处理的班次记录数
 function TaxiTrip.RefundAllShiftDeposits(reason)
-    local tag = tostring(reason or 'resource_stop')
-    local count = 0
-    for citizenid, record in pairs(ShiftVehicles) do
-        if type(record) == 'table' then
-            settleShiftDeposit(citizenid, record, tag)
-            count = count + 1
-        end
-    end
+    local count = QuestShiftCommon.RefundAllDeposits(SHIFT_DEPOSIT_CTX, ShiftVehicles, reason)
     ShiftVehicles = {}
     return count
 end
@@ -3090,21 +2914,7 @@ end
 --- 按车牌前缀（默认 TX）删一次；不轮询、不循环。
 ---@return number deleted
 function TaxiTrip.SweepOrphanShiftTaxis()
-    local prefix = tostring(TaxiTrip.Config.shift.platePrefix or 'TX'):upper()
-    local vehicles = type(GetAllVehicles) == 'function' and GetAllVehicles() or {}
-    local deleted = 0
-    for _, vehicle in pairs(vehicles) do
-        local okText, text = pcall(GetVehicleNumberPlateText, vehicle)
-        local plate = (okText and type(text) == 'string') and text:match('^%s*(.-)%s*$') or ''
-        if plate ~= '' and plate:upper():sub(1, #prefix) == prefix then
-            pcall(DeleteEntity, vehicle)
-            deleted = deleted + 1
-        end
-    end
-    if deleted > 0 then
-        print(('[taxi] 孤儿清扫 车牌前缀=%s 删除=%d'):format(prefix, deleted))
-    end
-    return deleted
+    return QuestShiftCommon.SweepOrphans('taxi', TaxiTrip.Config.shift.platePrefix or 'TX')
 end
 
 AddEventHandler('onResourceStart', function(resourceName)
