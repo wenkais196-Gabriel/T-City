@@ -326,6 +326,20 @@ end
 check('BUS_STOP_ARRIVAL_CONFIG', #arrivalProblems == 0,
     table.concat(arrivalProblems, '; '))
 
+-- S5b：站点步骤必须标 auto_advance —— 客户端见到它就只画进度、不显示按 E、也不上报。
+-- 反向控制：把 quest_bus.lua 里的 auto_advance 关掉，这条必须红。
+local autoAdvanceProblems = {}
+for _, questId in ipairs({ 'bus_v1_city', 'bus_v1_crosstown', 'bus_v1_full' }) do
+    for index, step in ipairs(validatorSteps(templateById[questId])) do
+        if (step.data or {}).auto_advance ~= true then
+            autoAdvanceProblems[#autoAdvanceProblems + 1] = ('%s 第 %d 站缺 auto_advance'):format(
+                questId, index)
+        end
+    end
+end
+check('BUS_STOP_AUTO_ADVANCE_CONFIG', #autoAdvanceProblems == 0,
+    table.concat(autoAdvanceProblems, '; '))
+
 -- 低阶取前 N 个：6 / 8 站路线必须是 10 站线的前缀。
 local function prefixMatches(shortQuestId, count)
     local short = validatorSteps(templateById[shortQuestId])
@@ -1333,7 +1347,92 @@ local function runArrivalRobustnessChecks()
         table.concat(odoDiag, ' | '))
 end
 
+-- ==============================================================
+-- 10c. S5b：站内自动识别 —— 停稳进度下行 / 推进 / 失败人话
+-- ==============================================================
+
+local function runAutoDwellChecks()
+    local stops = validatorSteps(templateById.bus_v1_city)
+
+    -- A1. 站内慢速：每 500 ms 心跳下发 dwell_s（< 3 s 只报进度，不推进）。
+    local cidA1 = 'cid-bus0301'
+    local _, pedA1, recordA1 = startBusShift(61, cidA1, 'bus_v1_city')
+    parkBusAt(pedA1, recordA1, stops[1])
+    local dwellBeforeA1 = #lib.shift_requests(state, SPAWN_EVENT, 'bus_dwell')
+    rig.step(6)   -- 500 ms/拍；中间会夹一拍 custom-vehicles 的复验定时器
+    local dwellA1 = lib.shift_requests(state, SPAWN_EVENT, 'bus_dwell')
+    local lastA1 = dwellA1[#dwellA1]
+    check('BUS_DWELL_PROGRESS_DOWNLINK',
+        #dwellA1 - dwellBeforeA1 >= 2 and lastA1 ~= nil and lastA1.source == 61
+            and lastA1.payload.stepId == 'step_stop_01'
+            and lastA1.payload.questId == 'bus_v1_city'
+            and lastA1.payload.in_zone == true
+            and tonumber(lastA1.payload.dwell_s) >= 1.0
+            and tonumber(lastA1.payload.dwell_s) < 3.0
+            and tonumber(lastA1.payload.dwell_sec) == 3.0,
+        ('messages=%d last=%s'):format(#dwellA1 - dwellBeforeA1,
+            lastA1 and ('%.1fs'):format(tonumber(lastA1.payload.dwell_s) or -1) or 'nil'))
+    check('BUS_DWELL_PROGRESS_DOES_NOT_ADVANCE', #state.advanceCalls == 0,
+        ('calls=%d'):format(#state.advanceCalls))
+
+    -- A2. 停稳 3 s：服务端 ArrivalTick 推进，同时下发 bus_arrived 清提示。
+    rig.step(10)
+    local arrived = lib.shift_requests(state, SPAWN_EVENT, 'bus_arrived')
+    local lastArrived = arrived[#arrived]
+    check('BUS_ARRIVAL_SENDS_ARRIVED',
+        #state.advanceCalls == 1 and lastArrived ~= nil and lastArrived.source == 61
+            and lastArrived.payload.stepId == 'step_stop_01'
+            and lastArrived.payload.questId == 'bus_v1_city',
+        ('calls=%d arrived=%d step=%s'):format(#state.advanceCalls, #arrived,
+            tostring(lastArrived and lastArrived.payload.stepId)))
+
+    -- A3. 已停稳后又开走：服务端清零连续计时，客户端进度归零。
+    local cidA3 = 'cid-bus0302'
+    local _, pedA3, recordA3 = startBusShift(62, cidA3, 'bus_v1_city')
+    parkBusAt(pedA3, recordA3, stops[1])
+    rig.step(2)
+    local away = stops[2].data.coords
+    state.coords[recordA3.entity] = lib.vector3(away.x, away.y, away.z)
+    local resetBeforeA3 = #lib.shift_requests(state, SPAWN_EVENT, 'bus_dwell')
+    rig.step(2)   -- 其中一拍是 custom-vehicles 复验定时器，不产生进度消息
+    local resets = lib.shift_requests(state, SPAWN_EVENT, 'bus_dwell')
+    local reset = resets[#resets]
+    check('BUS_DWELL_RESETS_WHEN_LEAVING',
+        #resets == resetBeforeA3 + 1 and reset ~= nil
+            and tonumber(reset.payload.dwell_s) == 0
+            and reset.payload.in_zone == false
+            and #state.advanceCalls == 0,
+        ('messages=%d dwell=%s in_zone=%s calls=%d'):format(#resets - resetBeforeA3,
+            tostring(reset and reset.payload.dwell_s),
+            tostring(reset and reset.payload.in_zone), #state.advanceCalls))
+
+    -- A4. 失败返回码只给日志/测试：玩家文案必须是人话。
+    local dwellText = BusShift.StopFailureText('dwell_not_met')
+    local noShiftText = BusShift.StopFailureText('no_shift')
+    check('BUS_STOP_FAILURE_TEXT_IS_HUMAN',
+        dwellText ~= 'dwell_not_met' and dwellText:find('停稳', 1, true) ~= nil
+            and noShiftText ~= 'no_shift' and noShiftText:find('班次', 1, true) ~= nil,
+        ('dwell=%s no_shift=%s'):format(dwellText, noShiftText))
+
+    -- A5. 失败提示走既有下行通道，带 3 s 时长，不把 code 当文案。
+    local errorBeforeA5 = #lib.shift_requests(state, SPAWN_EVENT, 'bus_stop_error')
+    local handledError = BusShift.NotifyStopFailure(63, 'dwell_not_met')
+    local errorRequest = lib.last_shift_request(state, SPAWN_EVENT, 'bus_stop_error')
+    check('BUS_STOP_FAILURE_USES_EXISTING_CHANNEL',
+        handledError == true
+            and #lib.shift_requests(state, SPAWN_EVENT, 'bus_stop_error') == errorBeforeA5 + 1
+            and errorRequest ~= nil and errorRequest.source == 63
+            and errorRequest.payload.text == BusShift.StopFailureText('dwell_not_met')
+            and errorRequest.payload.text ~= 'dwell_not_met'
+            and tonumber(errorRequest.payload.duration_ms) == 3000
+            and errorRequest.payload.code == 'dwell_not_met',
+        ('handled=%s text=%s duration=%s'):format(tostring(handledError),
+            tostring(errorRequest and errorRequest.payload.text),
+            tostring(errorRequest and errorRequest.payload.duration_ms)))
+end
+
 runS5bChecks()
 runArrivalRobustnessChecks()
+runAutoDwellChecks()
 
 lib.emit(results)

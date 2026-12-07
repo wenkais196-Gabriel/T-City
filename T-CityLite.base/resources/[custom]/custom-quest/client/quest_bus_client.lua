@@ -1,14 +1,21 @@
--- client/quest_bus_client.lua — 公交班次发车（S5a / #554）
+-- client/quest_bus_client.lua — 公交班次发车 + 站内自动识别（S5a / #554 / S5b）
 --
 -- 复用既有 route stop 通道，**0 新 net event**：
 --   下行 quest:client:nodeValidator
 --     phase = spawn_bus          → 调 custom-vehicles 的 SpawnAtSpots 在服务端选中的车位生成
 --     phase = spawn_bus_cleanup  → 按 request_id / 车牌删掉本地创建的那辆
+--     phase = bus_dwell          → 停稳进度（dwell_s = 服务端已连续停稳秒数）
+--     phase = bus_arrived        → 本站已被服务端推进；立即清掉进度与失败提示
+--     phase = bus_stop_error     → 校验失败的人话文案（3 s 自动消失）
 --   上行 quest:server:nodeComplete
 --     nodeType = BUS_SPAWN_RESULT，由服务端 server/bus_shift.lua 消费。
 --
+-- 站内自动识别（S5b）：`auto_advance = true` 的站点步骤由服务端 ArrivalTick 推进，
+-- 客户端**不显示按 E、也不上报**；本文件只把 dwell_s 画成「停稳 3 秒自动发车（n/3 s）」。
+-- 停车采样每 500 ms 下行一次，提示走 custom-prompt（NUI，中文不会变方块）。
+--
 -- 为什么下行 payload 不带 coords：quest_logistics_client.lua 的 validator 处理器见到
--- 没有 coords 会直接 return；本文件只处理 phase 前缀为 spawn_bus 的两条消息。
+-- 没有 coords 会直接 return；本文件只处理 phase 前缀为 spawn_bus / bus_ 的消息。
 -- 生成序列本身在 custom-vehicles（CreateVehicle / SetNetworkIdCanMigrate / 回报 netId），
 -- 这里只是把回调转成既有的上行事件，不复制一套生成逻辑。
 
@@ -17,6 +24,196 @@ local function busNumber(value, default)
     if not number or number ~= number then return default or 0 end
     return number
 end
+
+-- ==============================================================
+-- 停稳进度 HUD（纯状态机）
+--
+-- 与 native 无关：探针把 [bus-dwell-hud] 块抽出来直接跑，验证
+--   * dwell_s 归零 → 文案回到「停稳计时」；
+--   * 失败文案 3 s 后自动消失；
+--   * 到站推进（bus_arrived）立即清掉失败提示，且迟到消息不会误清下一站。
+-- ==============================================================
+
+-- [bus-dwell-hud] begin
+local BUS_DWELL_DEFAULT_SEC = 3
+local BUS_DWELL_ERROR_MS = 3000
+
+local function BusDwellNumber(value, default)
+    local number = tonumber(value)
+    if not number or number ~= number then return default end
+    return number
+end
+
+local function BusDwellClamp(value, low, high)
+    if value < low then return low end
+    if value > high then return high end
+    return value
+end
+
+local function BusDwellNew(nowMs)
+    return {
+        active = false,
+        questId = nil,
+        stepId = nil,
+        dwell = 0,
+        target = BUS_DWELL_DEFAULT_SEC,
+        inZone = false,
+        failureText = nil,
+        failureUntilMs = 0,
+        updatedAtMs = tonumber(nowMs) or 0,
+    }
+end
+
+--- 新站点节点（auto_advance 步骤）：重置停稳计时与上一次失败。
+local function BusDwellNode(hud, data, nowMs)
+    if type(hud) ~= 'table' then return hud end
+    data = type(data) == 'table' and data or {}
+    hud.active = true
+    hud.questId = data.questId
+    hud.stepId = data.stepId
+    local validatorData = type(data.validator_data) == 'table' and data.validator_data or {}
+    hud.target = math.max(1, math.floor(BusDwellNumber(
+        data.dwell_sec or validatorData.dwell_sec, BUS_DWELL_DEFAULT_SEC) + 0.5))
+    hud.dwell = 0
+    hud.inZone = false
+    hud.failureText = nil
+    hud.failureUntilMs = 0
+    hud.updatedAtMs = tonumber(nowMs) or 0
+    return hud
+end
+
+--- 服务端到站采样：dwell_s 是已连续停稳秒数（0 = 服务端刚清零计时）。
+local function BusDwellSample(hud, data, nowMs)
+    if type(hud) ~= 'table' then return hud end
+    data = type(data) == 'table' and data or {}
+    -- 迟到的上一站采样不能把下一站的提示改回去。
+    if hud.active and data.stepId and hud.stepId and data.stepId ~= hud.stepId then
+        return hud
+    end
+    hud.active = true
+    if data.questId then hud.questId = data.questId end
+    if data.stepId then hud.stepId = data.stepId end
+    hud.target = math.max(1, math.floor(BusDwellNumber(
+        data.dwell_sec, hud.target or BUS_DWELL_DEFAULT_SEC) + 0.5))
+    hud.dwell = BusDwellClamp(BusDwellNumber(data.dwell_s, 0), 0, hud.target)
+    hud.inZone = data.in_zone == true
+    hud.updatedAtMs = tonumber(nowMs) or 0
+    return hud
+end
+
+--- 到站推进成功：立即清掉进度与失败提示（只清当前这一站）。
+local function BusDwellArrived(hud, data, nowMs)
+    if type(hud) ~= 'table' then return hud end
+    data = type(data) == 'table' and data or {}
+    if data.stepId and hud.stepId and data.stepId ~= hud.stepId then
+        return hud   -- 迟到的上一站消息：不能把下一站的提示清掉
+    end
+    hud.active = false
+    hud.stepId = nil
+    hud.dwell = 0
+    hud.inZone = false
+    hud.failureText = nil
+    hud.failureUntilMs = 0
+    hud.updatedAtMs = tonumber(nowMs) or 0
+    return hud
+end
+
+--- 校验失败：3 s 后自动清除（成功推进会提前调 BusDwellArrived）。
+local function BusDwellFailure(hud, data, nowMs)
+    if type(hud) ~= 'table' then return hud end
+    data = type(data) == 'table' and data or {}
+    hud.failureText = type(data.text) == 'string' and data.text
+        or '到站校验未通过，请稍后再试'
+    hud.failureUntilMs = (tonumber(nowMs) or 0)
+        + math.max(500, BusDwellNumber(data.duration_ms, BUS_DWELL_ERROR_MS))
+    return hud
+end
+
+--- 清除过期失败（渲染层在到期时再调一次 View 即可）。
+local function BusDwellTick(hud, nowMs)
+    if type(hud) ~= 'table' then return hud end
+    if hud.failureText and (tonumber(nowMs) or 0) >= (tonumber(hud.failureUntilMs) or 0) then
+        hud.failureText = nil
+        hud.failureUntilMs = 0
+    end
+    return hud
+end
+
+--- 渲染视图：kind = hidden / waiting / dwelling / error。
+local function BusDwellView(hud, nowMs)
+    if type(hud) ~= 'table' then
+        return { kind = 'hidden', text = '' }
+    end
+    BusDwellTick(hud, nowMs)
+    if hud.failureText then
+        return { kind = 'error', text = hud.failureText }
+    end
+    if hud.active ~= true then
+        return { kind = 'hidden', text = '' }
+    end
+    local target = math.max(1, math.floor(
+        BusDwellNumber(hud.target, BUS_DWELL_DEFAULT_SEC) + 0.5))
+    local dwell = BusDwellClamp(math.floor(BusDwellNumber(hud.dwell, 0) + 0.001), 0, target)
+    if hud.inZone then
+        return {
+            kind = 'dwelling',
+            text = ('停稳 %d 秒自动发车（%d/%d s）'):format(target, dwell, target),
+        }
+    end
+    return {
+        kind = 'waiting',
+        text = ('停稳计时：驶入站台 10 米内自动验站（0/%d s）'):format(target),
+    }
+end
+-- [bus-dwell-hud] end
+
+local busDwellHud = nil
+local busDwellRenderToken = 0
+
+local function busDwellNowMs()
+    if type(GetGameTimer) == 'function' then
+        local ok, value = pcall(GetGameTimer)
+        if ok and type(value) == 'number' then return value end
+    end
+    return 0
+end
+
+local function busDwellRender(nowMs)
+    if not busDwellHud then return end
+    local view = BusDwellView(busDwellHud, nowMs)
+    if view.kind == 'hidden' then
+        pcall(function() exports['custom-prompt']:Hide() end)
+        return
+    end
+    pcall(function()
+        exports['custom-prompt']:Show({
+            key = view.kind == 'error' and '!' or '⏱',
+            label = view.text,
+        })
+    end)
+end
+
+--- 失败提示 3 s 到期后重绘一次；否则没有后续采样时那行字会一直挂着。
+local function busDwellScheduleExpiry()
+    if not busDwellHud or not busDwellHud.failureText then return end
+    busDwellRenderToken = busDwellRenderToken + 1
+    local token = busDwellRenderToken
+    local delay = math.max(0,
+        (tonumber(busDwellHud.failureUntilMs) or 0) - busDwellNowMs())
+    SetTimeout(delay + 20, function()
+        if token ~= busDwellRenderToken then return end
+        busDwellRender(busDwellNowMs())
+    end)
+end
+
+--- 任务完成 / 失败 / 放弃：client/main.lua 会触发这个本地事件；站内提示必须一起清掉。
+AddEventHandler('quest:client:clearAllNodes', function()
+    if not busDwellHud then return end
+    busDwellHud.active = false
+    busDwellHud.failureText = nil
+    busDwellHud.failureUntilMs = 0
+    busDwellRender(busDwellNowMs())
+end)
 
 --- 把生成结果转成既有 route stop 上行事件（不新增 net event）。
 ---@param requestId string
@@ -55,6 +252,31 @@ RegisterNetEvent('quest:client:nodeValidator', function(data)
         pcall(function()
             exports['custom-vehicles']:DespawnSpawned(data.plate, data.request_id)
         end)
+        -- 班次结束：站内提示不能留在屏幕上。
+        if busDwellHud then
+            busDwellHud.active = false
+            busDwellHud.failureText = nil
+            busDwellHud.failureUntilMs = 0
+            busDwellRender(busDwellNowMs())
+        end
+    elseif phase == 'bus_dwell' or phase == 'bus_arrived' or phase == 'bus_stop_error' then
+        local nowMs = busDwellNowMs()
+        if not busDwellHud then busDwellHud = BusDwellNew(nowMs) end
+        if phase == 'bus_dwell' then
+            BusDwellSample(busDwellHud, data, nowMs)
+        elseif phase == 'bus_arrived' then
+            BusDwellArrived(busDwellHud, data, nowMs)
+        else
+            BusDwellFailure(busDwellHud, data, nowMs)
+        end
+        busDwellRender(nowMs)
+        if phase == 'bus_stop_error' then busDwellScheduleExpiry() end
+    elseif data.auto_advance == true then
+        -- 站点节点：客户端不显示按 E、不上报；推进由服务端 ArrivalTick 完成。
+        local nowMs = busDwellNowMs()
+        if not busDwellHud then busDwellHud = BusDwellNew(nowMs) end
+        BusDwellNode(busDwellHud, data, nowMs)
+        busDwellRender(nowMs)
     end
 end)
 

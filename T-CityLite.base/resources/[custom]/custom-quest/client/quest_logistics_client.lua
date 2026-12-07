@@ -166,6 +166,7 @@ end)
 -- 支持 in_vehicle 模式（不下车操作）
 -- ==============================================================
 
+-- [node-validator] begin
 RegisterNetEvent('quest:client:nodeValidator', function(data)
     if not data or not data.coords then return end
 
@@ -173,6 +174,11 @@ RegisterNetEvent('quest:client:nodeValidator', function(data)
     activeNode = { type = 'VALIDATOR', questId = data.questId, stepId = data.stepId, data = data }
 
     SetNewBlip(data.coords, data.label or 'Validate')
+
+    -- S5b：auto_advance 步骤（公交站点）由服务端到站监视器推进。
+    -- 客户端既不显示「按 E」，也不上报 —— 只保留 blip；停稳进度由
+    -- quest_bus_client.lua 消费服务端下发的 phase=bus_dwell 渲染。
+    if data.auto_advance == true then return end
 
     local radius = data.radius or 10.0
     local targetVec = vector3(data.coords.x, data.coords.y, data.coords.z)
@@ -272,6 +278,7 @@ RegisterNetEvent('quest:client:nodeValidator', function(data)
         if zone then activeZone = zone end
     end
 end)
+-- [node-validator] end
 
 -- ==============================================================
 -- 挂车物理检测 + 安全生成 (v0.9 — 多生成点 + NPC避让 + blip + 归属校验)

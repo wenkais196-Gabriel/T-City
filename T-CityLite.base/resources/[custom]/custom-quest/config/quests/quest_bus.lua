@@ -9,6 +9,8 @@
 --   4. 到站判定（S5b）：服务端每 500 ms 采样「车距 ≤ 10 m + 车速 < 2 m/s」，
 --      连续 3 s 才推进该站；`validator_id = validate_bus_stop` 只是防客户端抢跑的闸，
 --      真正的推进由 server/bus_shift.lua 的到站监视器做；
+--      `auto_advance = true` 告诉客户端：站点步骤不显示「按 E」、也不上报，
+--      只渲染服务端下发的停稳进度（phase=bus_dwell），推进完全由服务端完成；
 --   5. 结算（S5b）：固定金额已废弃，改为 6 行账单动态结算（起步 / 站数 / 准点 /
 --      里程 / 抽成 / 税），rep 按准点率发。`rewards.dynamic = true` 告诉
 --      QuestRewards 不要按下面的静态值再发一次；静态 money 只是
@@ -98,6 +100,9 @@ local function buildSteps(stops)
                 label = point.label,
                 -- 玩家坐在公交里完成（服务端按车/车速判定，不要求下车）。
                 in_vehicle = true,
+                -- S5b：站内自动识别。客户端不显示「按 E」、也不上报；
+                -- 停稳进度由服务端 ArrivalTick 走 bus_dwell 下行，推进只由服务端做。
+                auto_advance = true,
                 validator_id = 'validate_bus_stop',
                 validator_data = {
                     index = index,
