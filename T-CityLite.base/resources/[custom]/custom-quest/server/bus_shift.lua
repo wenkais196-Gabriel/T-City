@@ -623,6 +623,9 @@ function BusShift.SpawnShiftBus(citizenid, questId)
             timeoutMs = cfg.spawnTimeoutMs,
             verifyTimeoutMs = cfg.verifyTimeoutMs,
             pollMs = cfg.entityPollMs,
+            -- 公交的上行回报（nodeComplete/BUS_SPAWN_RESULT）真机不落地，不能等它：
+            -- 请求一发出就让 custom-vehicles 自己按车牌找车，1–2 拍就能发钥匙。
+            eagerVerify = true,
         }, onSpawnResult)
     end)
     if not called then
