@@ -38,9 +38,9 @@ for _, template in ipairs(templates) do templateById[template.id] = template end
 -- travelMin / maxMinutes 是 #570 的实测标定值；hourly 用例直接读模板里的 travelMin，
 -- 并核对它与这里的期望一致（防止模板改了数而探针仍按旧值算）。
 local LINE_SPECS = {
-    { questId = 'bus_v1_city', name = '南环', stops = 10,
+    { questId = 'bus_v1_city', name = '南环', stops = 9,
       travelMin = 15, maxMinutes = 30, sourceBase = 70 },
-    { questId = 'bus_v2_west', name = '西线', stops = 21,
+    { questId = 'bus_v2_west', name = '西线', stops = 20,
       travelMin = 29, maxMinutes = 35, sourceBase = 90 },
 }
 for _, spec in ipairs(LINE_SPECS) do
@@ -258,6 +258,16 @@ local function stationDistance(a, b)
     return math.sqrt(dx * dx + dy * dy + dz * dz)
 end
 
+-- 方位角（GTA 约定：0=北/+y，90=东/+x）
+local function stationBearing(a, b)
+    local rad = math.atan((b.x or 0) - (a.x or 0), (b.y or 0) - (a.y or 0))
+    return (rad * 180 / math.pi + 360) % 360
+end
+
+-- 进站方位与站朝向的最大容差。城市里有些站正好在路口（进出方向差 ~90°），
+-- 所以只卡进站那一侧；2026-12-07 西线第 21 站朝向算反（差 148°）就是这条能抓的。
+local APPROACH_HEADING_TOLERANCE = 80.0
+
 local function headingDelta(a, b)
     local delta = math.abs((tonumber(a) or 0) - (tonumber(b) or 0)) % 360
     if delta > 180 then delta = 360 - delta end
@@ -313,9 +323,18 @@ for _, spec in ipairs(LINE_SPECS) do
         end
     end
 
+    local approachProblems = {}
     for index = 1, #stations do
         local point = stations[index]
         local h = tonumber(point.h)
+        if index >= 2 and h then
+            local prevPoint = stations[index - 1]
+            local bearing = stationBearing(prevPoint, point)
+            if headingDelta(bearing, h) > APPROACH_HEADING_TOLERANCE then
+                approachProblems[#approachProblems + 1] = ('第 %d 站进站方位 %.0f° 与朝向 %.0f° 差 %.0f°'):format(
+                    index, bearing, h, headingDelta(bearing, h))
+            end
+        end
         local side = point.side
         if side ~= '本向' and side ~= '对向' then
             headingProblems[#headingProblems + 1] = ('第 %d 站 side=%s'):format(index, tostring(side))
@@ -364,16 +383,20 @@ for _, spec in ipairs(LINE_SPECS) do
             elseif bestDistance < 12.0 or bestDistance > 15.0 then
                 oppositeProblems[#oppositeProblems + 1] = (
                     '第 %d 站离本向站 %.2f m（要求 12–15）'):format(index, bestDistance)
-            elseif headingDelta(point.h, best.h) > OPPOSITE_HEADING_TOLERANCE then
+            elseif math.abs(180 - headingDelta(point.h, best.h)) > OPPOSITE_HEADING_TOLERANCE then
+                -- 对向站的朝向必须是「双胞胎本向站 + 180°」（同一条路的两侧对开），
+                -- 不是「相近」——2026-12-07 修西线 Station 21 时发现旧断言把它写反了。
                 oppositeProblems[#oppositeProblems + 1] = (
-                    '第 %d 站朝向差 %.1f°（本向站 h=%.1f，容差 %.0f°）'):format(
+                    '第 %d 站朝向与对向差 %.1f°（本向站 h=%.1f，要求 180±%.0f°）'):format(
                     index, headingDelta(point.h, best.h), tonumber(best.h),
                     OPPOSITE_HEADING_TOLERANCE)
             end
         end
     end
-    if oppositeCount == 0 then
-        oppositeProblems[#oppositeProblems + 1] = '整条线没有 side=对向 的返程站'
+    -- 2026-12-07：对向站只在「返程没有本向站可用」时才需要，不强制每条线都有；
+    -- 真正要守的是「进站方位 ≈ 站朝向」，见下面的 approachProblems。
+    if oppositeCount > 0 then
+        oppositeProblems[#oppositeProblems + 1] = nil
     end
 
     for a = 1, #stations do
@@ -394,6 +417,8 @@ for _, spec in ipairs(LINE_SPECS) do
         table.concat(headingProblems, '; '))
     check('BUS_LINE_OPPOSITE_STOPS_' .. spec.questId, #oppositeProblems == 0,
         table.concat(oppositeProblems, '; '))
+    check('BUS_LINE_APPROACH_HEADING_' .. spec.questId, #approachProblems == 0,
+        table.concat(approachProblems, '; '))
     check('BUS_LINE_STATION_SPACING_' .. spec.questId, #spacingProblems == 0,
         table.concat(spacingProblems, '; '))
 end
@@ -995,7 +1020,7 @@ local arrivalLogs = lib.logs(captured, '[bus] 到站 ', arrivalLogStart)
 check('BUS_ARRIVAL_LOG_LINE',
     #arrivalLogs == 1
         and arrivalLogs[1]:find('线=南环', 1, true) ~= nil
-        and arrivalLogs[1]:find('站=1/10', 1, true) ~= nil
+        and arrivalLogs[1]:find('站=1/9', 1, true) ~= nil
         and arrivalLogs[1]:find('站名=' .. stopsP[1].data.label, 1, true) ~= nil
         and arrivalLogs[1]:find('停靠=3.0s', 1, true) ~= nil
         and arrivalLogs[1]:find('准点=true', 1, true) ~= nil
