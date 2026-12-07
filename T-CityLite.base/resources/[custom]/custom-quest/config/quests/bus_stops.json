@@ -1,0 +1,399 @@
+{
+  "_source": "DurtyFree/gta-v-data-dumps objectslocations/worldBusStops.json (GTA V 原版 49 个公交站台 prop_busstop_*) + district/heading 解析自 fivem-minimaps.com/data/bus-stops.json",
+  "_note": "跑图实测别改这里的坐标；要换线路只改 quest_bus.lua 的 STOPS 引用哪个 district 的点。",
+  "count": 49,
+  "stops": [
+    {
+      "district": "Banning",
+      "x": -138.92,
+      "y": -2048.65,
+      "z": 21.96,
+      "heading": 255,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Banning",
+      "x": -137.32,
+      "y": -2042.69,
+      "z": 21.96,
+      "heading": 255,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Banning",
+      "x": -135.75,
+      "y": -2036.83,
+      "z": 21.96,
+      "heading": 255,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Banning",
+      "x": -134.15,
+      "y": -2030.87,
+      "z": 21.96,
+      "heading": 255,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Vespucci Beach",
+      "x": -1170.84,
+      "y": -1474.19,
+      "z": 3.38,
+      "heading": 125,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Burton",
+      "x": -525.77,
+      "y": -264.72,
+      "z": 34.44,
+      "heading": 202.4,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Chamberlain Hills",
+      "x": -110.47,
+      "y": -1685.67,
+      "z": 28.23,
+      "heading": 49.7,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "Cypress Flats",
+      "x": 774.57,
+      "y": -1755.21,
+      "z": 28.44,
+      "heading": 174.9,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "Cypress Flats",
+      "x": 879.02,
+      "y": -1769.79,
+      "z": 28.92,
+      "heading": 174.9,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "Davis",
+      "x": -130.26,
+      "y": -1970.4,
+      "z": 21.8,
+      "heading": 272,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Davis",
+      "x": -130.04,
+      "y": -1976.55,
+      "z": 21.8,
+      "heading": 272,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Davis",
+      "x": -129.82,
+      "y": -1982.59,
+      "z": 21.8,
+      "heading": 272,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Davis",
+      "x": -129.61,
+      "y": -1988.71,
+      "z": 21.8,
+      "heading": 272,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Del Perro",
+      "x": -1528.03,
+      "y": -463.92,
+      "z": 34.4,
+      "heading": 31.6,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Del Perro",
+      "x": -1475.59,
+      "y": -634.9,
+      "z": 29.61,
+      "heading": 216.3,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Del Perro",
+      "x": -1413.17,
+      "y": -566.96,
+      "z": 29.38,
+      "heading": 29.2,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Little Seoul",
+      "x": -558.06,
+      "y": -849.26,
+      "z": 26.6,
+      "heading": 179,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Little Seoul",
+      "x": -737.64,
+      "y": -750.79,
+      "z": 25.8,
+      "heading": 270,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "Little Seoul",
+      "x": -712.46,
+      "y": -824.15,
+      "z": 22.48,
+      "heading": 360,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "Little Seoul",
+      "x": -691.86,
+      "y": -670.9,
+      "z": 29.82,
+      "heading": 180,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "Little Seoul",
+      "x": -504.99,
+      "y": -671.29,
+      "z": 32.02,
+      "heading": 180.2,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "La Mesa",
+      "x": 767.88,
+      "y": -941.63,
+      "z": 24.63,
+      "heading": 95,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "La Mesa",
+      "x": 785.19,
+      "y": -1369.46,
+      "z": 25.55,
+      "heading": 90,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "La Mesa",
+      "x": 788.6,
+      "y": -776.34,
+      "z": 25.35,
+      "heading": 270,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "La Mesa",
+      "x": 810.36,
+      "y": -1352.39,
+      "z": 25.26,
+      "heading": 270,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "La Mesa",
+      "x": 822.17,
+      "y": -1638.78,
+      "z": 29.3,
+      "heading": 85,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "La Mesa",
+      "x": 932.2,
+      "y": -1749.25,
+      "z": 30.07,
+      "heading": 357,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "Paleto Bay",
+      "x": -218.27,
+      "y": 6175.22,
+      "z": 30.27,
+      "heading": 224.8,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Paleto Bay",
+      "x": -148.13,
+      "y": 6211.1,
+      "z": 30.31,
+      "heading": 53,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Paleto Bay",
+      "x": -330.5,
+      "y": 6190.08,
+      "z": 30.33,
+      "heading": 47.4,
+      "model": "prop_bus_stop_sign"
+    },
+    {
+      "district": "Pillbox Hill",
+      "x": -267.94,
+      "y": -824.38,
+      "z": 30.84,
+      "heading": 249.5,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Pillbox Hill",
+      "x": -250.17,
+      "y": -887.08,
+      "z": 29.63,
+      "heading": 160.1,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Pillbox Hill",
+      "x": -176.15,
+      "y": -818.5,
+      "z": 30.12,
+      "heading": 69.5,
+      "model": "prop_busstop_04"
+    },
+    {
+      "district": "Pillbox Hill",
+      "x": -248.33,
+      "y": -713.43,
+      "z": 32.55,
+      "heading": 69.5,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Pillbox Hill",
+      "x": 115.48,
+      "y": -781.34,
+      "z": 30.42,
+      "heading": 340,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Rancho",
+      "x": 366.82,
+      "y": -1786.57,
+      "z": 28.2,
+      "heading": 230,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Rancho",
+      "x": 438.58,
+      "y": -2032.65,
+      "z": 22.48,
+      "heading": 134.3,
+      "model": "prop_busstop_05"
+    },
+    {
+      "district": "Richman",
+      "x": -1419.58,
+      "y": -89.64,
+      "z": 51.53,
+      "heading": 21.7,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Rockford Hills",
+      "x": -1168.85,
+      "y": -398.02,
+      "z": 34.55,
+      "heading": 188.6,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Rockford Hills",
+      "x": -931.68,
+      "y": -119.69,
+      "z": 36.75,
+      "heading": 26.8,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Rockford Hills",
+      "x": -697.1,
+      "y": -1.26,
+      "z": 37.22,
+      "heading": 21.8,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Rockford Hills",
+      "x": -680.81,
+      "y": -379.7,
+      "z": 33.31,
+      "heading": 336.5,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Rockford Hills",
+      "x": -643.51,
+      "y": -137.53,
+      "z": 36.9,
+      "heading": 118.5,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Mission Row",
+      "x": 257.09,
+      "y": -1118.58,
+      "z": 28.34,
+      "heading": 359.7,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Mission Row",
+      "x": 356.26,
+      "y": -1067.56,
+      "z": 28.58,
+      "heading": 180,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Strawberry",
+      "x": 57.49,
+      "y": -1540.31,
+      "z": 28.34,
+      "heading": 230,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Textile City",
+      "x": 303.93,
+      "y": -765.24,
+      "z": 28.32,
+      "heading": 71.7,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "Vespucci Canals",
+      "x": -1215.27,
+      "y": -1219.59,
+      "z": 6.62,
+      "heading": 99.9,
+      "model": "prop_busstop_02"
+    },
+    {
+      "district": "West Vinewood",
+      "x": -504.9,
+      "y": 23.78,
+      "z": 43.77,
+      "heading": 4.3,
+      "model": "prop_busstop_04"
+    }
+  ]
+}
