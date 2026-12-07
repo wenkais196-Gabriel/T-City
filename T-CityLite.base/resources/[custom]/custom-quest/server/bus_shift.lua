@@ -474,6 +474,44 @@ function BusShift.ScheduleShiftDeadline(citizenid, record)
     end)
 end
 
+--- 按车牌在车位半径内找班次车。
+--- 2026-12-07 真机：`SpawnAtSpots` 的 cb 以 Lua 函数作参数传给 export 时会丢
+--- （模块收到 nil，日志里能看到 `发车成功` 但业务侧回调一次都不执行），
+--- 车位/钥匙都由模块自己办好了，业务侧只剩「认领这辆车」——所以自己按车牌扫。
+---@param record table
+---@return number entity, number|nil spotIndex
+local function busShiftNormalizePlate(text)
+    if type(text) ~= 'string' then return nil end
+    local trimmed = text:match('^%s*(.-)%s*$')
+    if not trimmed or trimmed == '' then return nil end
+    return trimmed:upper()
+end
+
+local function busShiftFindShiftBus(record)
+    local plate = busShiftNormalizePlate(record and record.plate)
+    if not plate then return 0, nil end
+    local bays = type(record.bays) == 'table' and record.bays or {}
+    local radius = (BusShift.Config.bayRadiusM or 8.0) + 2.0
+    local okScan, vehicles = pcall(GetAllVehicles)
+    if not okScan or type(vehicles) ~= 'table' then return 0, nil end
+    for _, vehicle in pairs(vehicles) do
+        local okPlate, text = pcall(GetVehicleNumberPlateText, vehicle)
+        if okPlate and busShiftNormalizePlate(text) == plate then
+            local okCoords, coords = pcall(GetEntityCoords, vehicle)
+            if okCoords and coords then
+                for index, bay in ipairs(bays or {}) do
+                    local dx, dy = coords.x - bay.x, coords.y - bay.y
+                    if (dx * dx + dy * dy) ^ 0.5 <= radius then
+                        return vehicle, index
+                    end
+                end
+                return vehicle, nil
+            end
+        end
+    end
+    return 0, nil
+end
+
 --- 报到发车：调用 custom-vehicles 的可复用生成模块，在固定车位里挑第一个空的。
 ---@param citizenid string
 ---@param questId string
@@ -560,6 +598,9 @@ function BusShift.SpawnShiftBus(citizenid, questId)
 
     local function onSpawnResult(spawnOk, plateOrReason, netId, info)
         local current = Shifts[key]
+        print(('[bus-diag] 发车回调 ok=%s plate=%s netId=%s 记录在=%s'):format(
+            tostring(spawnOk), tostring(plateOrReason), tostring(netId),
+            tostring(current == record)))
         if current ~= record then
             -- 旧请求被 superseded / 玩家已经收车：车若已生成，按牌删掉，不留孤儿。
             if spawnOk == true then
@@ -571,6 +612,8 @@ function BusShift.SpawnShiftBus(citizenid, questId)
             busShiftFailSpawn(citizenid, record, tostring(plateOrReason or 'spawn_failed'))
             return
         end
+        if record.spawned == true then return end
+        record.spawned = true
 
         record.pending = false
         record.netId = tonumber(netId) or 0
@@ -628,6 +671,29 @@ function BusShift.SpawnShiftBus(citizenid, questId)
             eagerVerify = true,
         }, onSpawnResult)
     end)
+    -- 真机复验：export 的函数参数会丢，模块 `发车成功` 后业务侧收不到回调。
+    -- 车和钥匙模块都办好了，这里自己按车牌认领，认到就往正常流程走。
+    local resolveAttempt = 0
+    local function busShiftResolveLoop()
+        if Shifts[key] ~= record or record.spawned == true then return end
+        resolveAttempt = resolveAttempt + 1
+        local entity, spotIndex = busShiftFindShiftBus(record)
+        if entity ~= 0 then
+            local okNet, netId = pcall(NetworkGetNetworkIdFromEntity, entity)
+            onSpawnResult(true, record.plate, okNet and netId or 0,
+                { entity = entity, spotIndex = spotIndex, keyOk = true, via = 'plate_claim' })
+            return
+        end
+        if resolveAttempt < 40 then
+            SetTimeout(500, busShiftResolveLoop)
+        else
+            onSpawnResult(false, 'plate_claim_timeout', 0, {})
+        end
+    end
+    -- 回调若同步生效（同源/探针），spawned 已经是 true，不必再起认领轮询。
+    local claimDelay = tonumber(BusShift.Config.claimDelayMs) or 700
+    if record.spawned ~= true then SetTimeout(claimDelay, busShiftResolveLoop) end
+
     if not called then
         busShiftFailSpawn(citizenid, record, 'spawn_module_unavailable')
         return false, 'spawn_module_unavailable'
@@ -1163,6 +1229,8 @@ function BusShift.ArmArrivalWatch(record, index)
     record.stopSteps = stops
     local stop = stops[tonumber(index) or 0]
     if not stop then
+        print(('[bus-diag] 到站监视未挂 站=%s 模板站数=%d quest=%s'):format(
+            tostring(index), #stops, tostring(record.questId)))
         record.watch = nil
         record.watchToken = (tonumber(record.watchToken) or 0) + 1
         return false
@@ -1181,6 +1249,10 @@ function BusShift.ArmArrivalWatch(record, index)
     record.speedCoords = nil
     record.speedAtMs = nil
     busShiftScheduleWatch(record, record.watchToken)
+    print(('[bus-diag] 到站监视已挂 站=%s 坐标=%s token=%s'):format(
+        tostring(index), tostring(stop.coords and ('%.1f,%.1f,%.1f'):format(
+            stop.coords.x, stop.coords.y, stop.coords.z) or 'nil'),
+        tostring(record.watchToken)))
     return true
 end
 

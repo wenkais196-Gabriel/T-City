@@ -193,6 +193,9 @@ end
 local function startBusShift(source, citizenid, questId, cash)
     BusShift.Reset()
     rig.reset()
+    -- 「按车牌认领」轮询（生产路径里 export 会丢 cb，靠它对账；探针里 cb 是同步的）。
+    -- 探针把它推到 rig 的 deferred 桶（>60 s），免得它抢走到站采样的拍子。
+    BusShift.Config.claimDelayMs = 61000
     -- 2026-12-07：总站现在只有 1 个实测车位（原来是 4 个估的），上一个场景停在车位上的
     -- 测试车会被判成「车位被占」→ all_spots_busy。场景之间本来就该清场。
     state.vehicles = {}
