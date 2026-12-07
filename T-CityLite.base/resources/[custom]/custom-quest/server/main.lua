@@ -48,6 +48,12 @@ local function runStepValidator(src, questId, step, questData, opts)
     print(('[custom-quest] ⚠️ validator failed: %s | quest=%s | %s')
         :format(tostring(validatorId), tostring(questId), tostring(msg)))
     if opts.force or QuestStepGate.Enforced() then
+        -- 返回码只进上面那行服务端日志；业务注册了失败处理器时，玩家侧文案由业务发
+        -- （公交：停稳提示 3 s 自动消失），不再把 dwell_not_met 这类内部词推给玩家。
+        if type(QuestValidators.HandleFailure) == 'function'
+            and QuestValidators.HandleFailure(validatorId, src, msg) then
+            return false
+        end
         -- 完整原因同时进聊天框：toast 会截断，玩家根本没法转达。
         -- 必须只在这条分支里发 —— enforce=0 时校验失败会被放行，此时给玩家红字是误报。
         pcall(function()

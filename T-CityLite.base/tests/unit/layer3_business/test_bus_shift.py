@@ -19,12 +19,18 @@
    6 行相加 == 净额；三条路线 $/h 在 3,100–3,400；准点率 ≥80% rep 全额，否则减半；
    ``rewards.dynamic`` 防止 QuestRewards 再发一次固定金额；
 10. 0 新 net event：服务端不注册 net event，客户端只监听既有 ``quest:client:nodeValidator``，
-    上行复用 ``quest:server:nodeComplete``（nodeType=BUS_SPAWN_RESULT）。
+    上行复用 ``quest:server:nodeComplete``（nodeType=BUS_SPAWN_RESULT）；
+11. **S5b 站内自动识别**：站点步骤 ``auto_advance = true`` → 客户端不显示按 E、也不上报；
+    服务端到站采样每 500 ms 用既有下行通道带 ``phase=bus_dwell`` 的 ``dwell_s``，
+    推进成功发 ``phase=bus_arrived`` 立即清提示；失败文案 3 s 自动消失。
 
 探针：
 * fixtures/bus_shift_probe.lua **真加载** server/bus_shift.lua +
   custom-vehicles/server/spawn_at_spots.lua + 真配置，只桩 FiveM 原生与 entity-registry；
-* 反向注入：关掉押金收取 / 超时改退全款 / 去掉停靠时长 / 准点率不影响 rep /
+* fixtures/bus_dwell_client_probe.lua **真加载** client/quest_logistics_client.lua 的
+  nodeValidator 块与 client/quest_bus_client.lua 的停稳 HUD 块；
+* 反向注入：关掉押金收取 / 超时改退全款 / 去掉停靠时长 / 关掉 auto_advance /
+  失败文案回退成原始 code / 失败提示永不过期 / 准点率不影响 rep /
   把 bus 从 quest_econ 受闸清单删掉，探针或闸门必须变红。
 """
 
@@ -66,6 +72,8 @@ CLIENT = QUEST / "client" / "quest_bus_client.lua"
 SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
 CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
 PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_shift_probe.lua"
+CLIENT_PROBE = Path(__file__).resolve().parent / "fixtures" / "bus_dwell_client_probe.lua"
+LOGISTICS_CLIENT = QUEST / "client" / "quest_logistics_client.lua"
 
 EXPECTED_CHECKS = {
     "BUS_STOPS_FROM_CANONICAL_DATASET_bus_v1_city",
@@ -111,6 +119,7 @@ EXPECTED_CHECKS = {
     "BUS_ORPHAN_SWEEP_ONCE_ON_START",
     # ── S5b：到站判定 / 准点 / 乘客 / 6 行账单 / rep ──
     "BUS_STOP_ARRIVAL_CONFIG",
+    "BUS_STOP_AUTO_ADVANCE_CONFIG",
     "BUS_STOP_PAYLOAD_HAS_DWELL",
     "BUS_VALIDATOR_REJECTS_BEFORE_DWELL",
     "BUS_ARRIVAL_DWELL_3S_ADVANCES",
@@ -153,10 +162,35 @@ EXPECTED_CHECKS = {
     "BUS_ARRIVAL_DIAG_RATE_LIMITED",
     "BUS_ARRIVAL_DIAG_SPEED_UNAVAILABLE",
     "BUS_ARRIVAL_DIAG_ODOMETER_ONLY",
+    # ── S5b 站内自动识别：停稳进度 / arrived / 失败人话（0 新 net event）──
+    "BUS_DWELL_PROGRESS_DOWNLINK",
+    "BUS_DWELL_PROGRESS_DOES_NOT_ADVANCE",
+    "BUS_ARRIVAL_SENDS_ARRIVED",
+    "BUS_DWELL_RESETS_WHEN_LEAVING",
+    "BUS_STOP_FAILURE_TEXT_IS_HUMAN",
+    "BUS_STOP_FAILURE_USES_EXISTING_CHANNEL",
+}
+
+EXPECTED_CLIENT_CHECKS = {
+    "AUTO_ADVANCE_NO_INTERACT_THREAD",
+    "AUTO_ADVANCE_NO_PRESS_PROMPT",
+    "AUTO_ADVANCE_NO_REPORT",
+    "AUTO_ADVANCE_KEEPS_BLIP",
+    "MANUAL_STOP_STARTS_INTERACT_THREAD",
+    "MANUAL_STOP_REPORTS_ONCE_ON_E",
+    "HUD_WAITING_TEXT",
+    "HUD_DWELL_PROGRESS",
+    "HUD_RESET_TO_DWELL_TIMER",
+    "HUD_FAILURE_TEXT_IS_HUMAN",
+    "HUD_FAILURE_STILL_VISIBLE_BEFORE_3S",
+    "HUD_FAILURE_AUTO_CLEARS_AT_3S",
+    "HUD_ARRIVED_CLEARS_FAILURE_IMMEDIATELY",
+    "HUD_LATE_ARRIVED_KEEPS_NEXT_STOP_HINT",
 }
 
 
 run_probe = partial(run_probe_process, PROBE)
+run_client_probe = partial(run_probe_process, CLIENT_PROBE)
 
 
 def write_mutant(
@@ -187,6 +221,90 @@ def test_bus_shift_probe_invariants_hold():
         f"断言集合变了：多 {sorted(names - EXPECTED_CHECKS)}，"
         f"少 {sorted(EXPECTED_CHECKS - names)}"
     )
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_bus_dwell_client_probe_invariants_hold():
+    """客户端真跑：auto_advance 不上报；HUD 进度归零 / 失败 3 s 清除 / 到站立即清。"""
+    data = assert_probe_ok(run_client_probe(QUEST), "bus_dwell_client_probe")
+    names = {row["name"] for row in data["results"]}
+    assert names == EXPECTED_CLIENT_CHECKS, (
+        f"断言集合变了：多 {sorted(names - EXPECTED_CLIENT_CHECKS)}，"
+        f"少 {sorted(EXPECTED_CLIENT_CHECKS - names)}"
+    )
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_auto_advance_off_makes_probe_red(tmp_path: Path):
+    """反向控制：把站点步骤的 auto_advance 关掉 → 服务端探针必须红。"""
+    config_root = mutant_dir(tmp_path, "mutant-config")
+    write_mutant_file(
+        CONFIG,
+        config_root / "config" / "quests" / "quest_bus.lua",
+        "                auto_advance = true,",
+        "                auto_advance = false,",
+    )
+    proc = run_probe(QUEST, MODULE, config_root)
+    assert proc.returncode != 0, (
+        "关掉 auto_advance 后探针仍然通过 —— 客户端的免交互形状没有被验证"
+    )
+    failed = failed_names(parse_probe(proc))
+    assert "BUS_STOP_AUTO_ADVANCE_CONFIG" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_client_auto_advance_guard_removed_makes_probe_red(tmp_path: Path):
+    """反向控制：删掉客户端的 auto_advance 早退 → 客户端探针必须红（会按 E、会上报）。"""
+    resource = mutant_dir(tmp_path)
+    write_mutant_file(
+        LOGISTICS_CLIENT,
+        resource / "client" / "quest_logistics_client.lua",
+        "if data.auto_advance == true then return end",
+        "if false then return end   -- 反向控制：auto_advance 也走按 E 流程",
+    )
+    stage_file(CLIENT, resource, "client/quest_bus_client.lua")
+    proc = run_client_probe(resource)
+    assert proc.returncode != 0, (
+        "删掉客户端的 auto_advance 早退后探针仍然通过 —— 客户端仍会上报"
+    )
+    failed = failed_names(parse_probe(proc))
+    assert "AUTO_ADVANCE_NO_INTERACT_THREAD" in failed, failed
+    assert "AUTO_ADVANCE_NO_REPORT" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_failure_text_raw_code_makes_probe_red(tmp_path: Path):
+    """反向控制：把 dwell_not_met 原样返回给玩家 → 人话映射用例必须红。"""
+    resource = write_mutant(
+        tmp_path,
+        "    if text == 'dwell_not_met' then return '还没停稳 3 秒（或车速过快）' end",
+        "    if text == 'dwell_not_met' then return text end",
+    )
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, (
+        "把内部返回码当玩家文案后探针仍然通过 —— 返回码泄漏没有被验证"
+    )
+    failed = failed_names(parse_probe(proc))
+    assert "BUS_STOP_FAILURE_TEXT_IS_HUMAN" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_failure_never_expires_makes_client_probe_red(tmp_path: Path):
+    """反向控制：失败提示永不过期 → 3 s 自动清除用例必须红。"""
+    resource = mutant_dir(tmp_path)
+    stage_file(LOGISTICS_CLIENT, resource, "client/quest_logistics_client.lua")
+    write_mutant_file(
+        CLIENT,
+        resource / "client" / "quest_bus_client.lua",
+        "    if hud.failureText and (tonumber(nowMs) or 0) >= (tonumber(hud.failureUntilMs) or 0) then",
+        "    if false then   -- 反向控制：失败提示永不过期",
+    )
+    proc = run_client_probe(resource)
+    assert proc.returncode != 0, (
+        "失败提示永不过期后探针仍然通过 —— 3 s 自动清除没有被验证"
+    )
+    failed = failed_names(parse_probe(proc))
+    assert "HUD_FAILURE_AUTO_CLEARS_AT_3S" in failed, failed
 
 
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
@@ -239,7 +357,7 @@ def test_reverse_dwell_removed_makes_probe_red(tmp_path: Path):
     """反向控制：不等连续 3 s 就推进 → 2.5 s 停靠用例必须红。"""
     resource = write_mutant(
         tmp_path,
-        "        if nowMs - watch.enteredAtMs >= cfg.dwellSec * 1000 then",
+        "        if elapsedSec >= cfg.dwellSec then",
         "        if true then   -- 反向控制：不等停靠时长",
     )
     proc = run_probe(resource, MODULE, QUEST)

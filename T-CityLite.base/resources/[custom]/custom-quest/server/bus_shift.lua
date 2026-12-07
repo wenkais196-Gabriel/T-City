@@ -11,8 +11,11 @@
 --   句柄稳定性都不能当唯一事实源；车速同样有 GetEntityVelocity 与位移两档降级。
 --   满足后由服务端自己调 QuestManager.AdvanceStep 推进该站，并把
 --   arrivedAt / dwellSec / onTime / passengers 写进任务进度（progress_data）。
---   客户端既有的 validator 节点只保留视觉指引；`validate_bus_stop` 是防抢跑的闸：
---   没有服务端到站记录时，客户端按 E 上报会被拒（dwell_not_met）。
+--   客户端既有的 validator 节点只保留视觉指引；站点的 `auto_advance = true`
+--   让客户端既不显示按 E、也不上报。`validate_bus_stop` 只作为防抢跑闸保留：
+--   没有服务端到站记录时，任何客户端上报都会被拒（dwell_not_met）。
+--   采样心跳每 500 ms 通过**既有** nodeValidator 通道下发 phase=bus_dwell 的
+--   dwell_s 供客户端渲染进度；推进成功再下发 phase=bus_arrived 立即清提示。
 --
 -- 与 server/taxi_trip.lua 的班次段**同口径**（押金 / 交班时限 / 四结局 / 双侧回收 /
 -- 启动孤儿清扫），其中真正同构的押金 / 四结局 / 回收日志 / 孤儿清扫走
@@ -23,6 +26,9 @@
 --   下行 quest:client:nodeValidator（既有 route stop 通道）
 --     phase = spawn_bus          → 客户端在服务端选中的车位生成并回报 netId
 --     phase = spawn_bus_cleanup  → 客户端清掉本地创建的那辆
+--     phase = bus_dwell          → 停稳进度（dwell_s = 已连续停稳秒数）
+--     phase = bus_arrived        → 本站已推进，客户端立即清进度/失败提示
+--     phase = bus_stop_error     → 到站失败的人话文案（3 s 自动消失）
 --   上行 quest:server:nodeComplete（既有 route stop 通道）
 --     nodeType = BUS_SPAWN_RESULT，clientData = { request_id, ok, net_id, reason }
 --
@@ -1011,13 +1017,58 @@ local function busShiftScheduleWatch(record, token)
     end)
 end
 
+--- 到站进度下行（复用既有 quest:client:nodeValidator，0 新 net event）。
+--- 客户端只负责画文案，不据此推进；dwell_s 是服务端连续停稳秒数。
+---@param source number|nil
+---@param record table
+---@param watch table
+---@param dwellSec number
+---@param inZone boolean
+---@param reason string|nil
+local function busShiftSendDwell(source, record, watch, dwellSec, inZone, reason)
+    local src = tonumber(source)
+    if not src or src <= 0 or type(record) ~= 'table' or type(watch) ~= 'table' then
+        return
+    end
+    TriggerClientEvent('quest:client:nodeValidator', src, {
+        phase = 'bus_dwell',
+        questId = record.questId,
+        stepId = watch.stepId,
+        index = watch.index,
+        dwell_s = math.max(0, tonumber(dwellSec) or 0),
+        dwell_sec = BusShift.Config.dwellSec,
+        in_zone = inZone == true,
+        reason = reason,
+    })
+end
+
+--- 本站推进成功：客户端立即清掉停稳进度与上一次的失败提示。
+---@param source number|nil
+---@param record table
+---@param watch table
+---@param dwellSec number
+local function busShiftSendArrived(source, record, watch, dwellSec)
+    local src = tonumber(source)
+    if not src or src <= 0 or type(record) ~= 'table' or type(watch) ~= 'table' then
+        return
+    end
+    TriggerClientEvent('quest:client:nodeValidator', src, {
+        phase = 'bus_arrived',
+        questId = record.questId,
+        stepId = watch.stepId,
+        index = watch.index,
+        dwell_s = tonumber(dwellSec) or BusShift.Config.dwellSec,
+    })
+end
+
 --- 到达成立：写进任务进度 + 日志 + 账单数据，然后由服务端推进该站。
 --- 客户端不会收到新的 net event —— 推进走 quest_manager 既有的 step advanced 广播。
 ---@param record table
 ---@param watch table
 ---@param nowMs number
+---@param source number|nil
 ---@return boolean
-local function busShiftCompleteArrival(record, watch, nowMs)
+local function busShiftCompleteArrival(record, watch, nowMs, source)
     local cfg = BusShift.Config
     local stops = record.stopSteps or busShiftStopSteps(record.questId)
     record.stopSteps = stops
@@ -1064,15 +1115,20 @@ local function busShiftCompleteArrival(record, watch, nowMs)
         timingClass = timingClass,
         passengers = passengers,
     }
+    local advancedOk = false
     if type(QuestManager) == 'table' and type(QuestManager.AdvanceStep) == 'function' then
         local ok, advanced, reason = pcall(QuestManager.AdvanceStep,
             record.citizenid, record.questId, watch.stepId, progress)
         if not ok or advanced ~= true then
-            -- 推进失败时保留 arrivedIndex：客户端按 E 走 validator 仍可兜底推进。
+            -- 推进失败时保留 arrivedIndex：validator 闸仍会放行（防御性兜底）。
             busShiftLog('到站推进失败', record.citizenid, ('站=%d 原因=%s'):format(
                 watch.index, tostring(ok and reason or advanced)))
+        else
+            advancedOk = true
         end
     end
+    -- 成功推进 → 客户端立即清掉停稳进度和上一次的失败提示（3 s 计时不用等）。
+    if advancedOk then busShiftSendArrived(source, record, watch, dwellSec) end
     return true
 end
 
@@ -1131,12 +1187,19 @@ function BusShift.ArrivalTick(record, token)
         return
     end
 
+    --- 连续计时被清零时，把客户端进度也归零（只在之前确实在计时时发一次）。
+    local function resetDwell(reason, inZone)
+        if not watch.enteredAtMs then return end
+        watch.enteredAtMs = nil
+        busShiftSendDwell(source, record, watch, 0, inZone, reason)
+    end
+
     -- 先解析班次车：所有「玩家在不在车里」的判据都要拿它做比对。
     local shiftVehicle = busShiftShiftVehicle(record)
     local sameVehicle, vehicle = busShiftPlayerInShiftVehicle(source, ped, shiftVehicle)
     if not sameVehicle then
         -- 下车 / 换车 / 班次车实体暂时不可见：清空连续计时，下一拍再看。
-        watch.enteredAtMs = nil
+        resetDwell('vehicle_lost', false)
         record.odoVehicle = nil
         record.odoCoords = nil
         local pedCoords = busShiftReadCoords(ped)
@@ -1153,6 +1216,7 @@ function BusShift.ArrivalTick(record, token)
     local observed = vehicle > 0 and vehicle or shiftVehicle
     local here = busShiftReadCoords(observed)
     if not here then
+        resetDwell('coords_unavailable', false)
         rescheduleWith('坐标不可用', {
             vehicle = observed,
             shiftVehicle = shiftVehicle,
@@ -1167,7 +1231,7 @@ function BusShift.ArrivalTick(record, token)
     record.speedAtMs = nowMs
     if not speed then
         -- 三种来源都取不到车速就不判「停稳」：宁可晚一站，也不把移动中的车算成到站。
-        watch.enteredAtMs = nil
+        resetDwell('speed_unavailable', false)
         rescheduleWith('速度不可用', {
             vehicle = observed,
             shiftVehicle = shiftVehicle,
@@ -1206,16 +1270,19 @@ function BusShift.ArrivalTick(record, token)
     }
     if inZone and slow then
         if not watch.enteredAtMs then watch.enteredAtMs = nowMs end
-        if nowMs - watch.enteredAtMs >= cfg.dwellSec * 1000 then
-            busShiftCompleteArrival(record, watch, nowMs)
+        local elapsedSec = math.max(0, (nowMs - watch.enteredAtMs) / 1000)
+        if elapsedSec >= cfg.dwellSec then
+            busShiftCompleteArrival(record, watch, nowMs, source)
             return
         end
+        -- 500 ms 心跳带一次已连续停稳秒数；客户端只画文案，不据此推进。
+        busShiftSendDwell(source, record, watch, elapsedSec, true, 'dwelling')
         -- 正常情况下会先打出连续计时，再到 [bus] 到站；失败时这行停在这里/反复清零。
         rescheduleWith('停靠计时', sample, false)
         return
     end
-    -- 掉出条件（离开 10 m 或速度回到 2 m/s 以上）→ 清零重计。
-    watch.enteredAtMs = nil
+    -- 掉出条件（离开 10 m 或速度回到 2 m/s 以上）→ 清零重计，客户端回到「停稳计时」。
+    resetDwell(inZone and 'too_fast' or 'left_zone', false)
     rescheduleWith(inZone and '车速过快' or '未进站', sample, true)
 end
 
@@ -1412,6 +1479,52 @@ function BusShift.SettleShiftFare(citizenid, questId)
     return receipt
 end
 
+-- ==============================================================
+-- 到站失败文案（返回码只进日志，玩家只看人话）
+-- ==============================================================
+
+--- ValidateStop 的内部返回码 → 玩家可读文案。
+--- 返回码本身保留给日志/测试（dwell_not_met / no_shift / wrong_stop …），
+--- 不允许直接推到玩家屏幕上。
+---@param code string|nil
+---@return string
+function BusShift.StopFailureText(code)
+    local text = tostring(code or '')
+    if text == 'dwell_not_met' then return '还没停稳 3 秒（或车速过快）' end
+    if text == 'wrong_stop' then return '这不是当前要停靠的站点' end
+    if text == 'no_shift' then return '班次还没出发或已经结束' end
+    if text == 'wrong_quest' then return '当前任务不是公交班次' end
+    if text == 'wrong_job' or text == 'off_duty' then return '请先以公交司机身份上班' end
+    if text == 'no_vehicle' then return '请坐在班次公交里到站' end
+    if text:find('too_far', 1, true) == 1 then return '离站台太远，请再靠近一点' end
+    if text:find('too_fast', 1, true) == 1 then return '车速太快，请停稳后再试' end
+    if text == 'invalid_step' or text == 'invalid_index' or text == 'no_coords' then
+        return '站点配置异常，请联系管理员'
+    end
+    if text == 'no_player' or text == 'no_ped' or text == 'no_player_coords' then
+        return '玩家状态异常，请稍后再试'
+    end
+    return '到站校验未通过，请靠近站台停稳后重试'
+end
+
+--- 把失败文案推到玩家 HUD（复用 nodeValidator；客户端 3 s 后自动清除）。
+--- 注册为 validate_bus_stop 的失败处理器：返回 true 表示玩家侧已收到提示，
+--- server/main.lua 不再把内部返回码当通知发出去。
+---@param source number
+---@param code string|nil
+---@return boolean
+function BusShift.NotifyStopFailure(source, code)
+    local src = tonumber(source)
+    if not src or src <= 0 then return false end
+    TriggerClientEvent('quest:client:nodeValidator', src, {
+        phase = 'bus_stop_error',
+        text = BusShift.StopFailureText(code),
+        code = tostring(code or ''),
+        duration_ms = 3000,
+    })
+    return true
+end
+
 --- 防抢跑闸：只有服务端到站监视器已经判定本站在成时，客户端上报才可能通过。
 --- 到站监视器会先把 arrivedIndex 写进 record 再推进；正常情况下这一步已经过去了。
 ---@param source number
@@ -1478,6 +1591,13 @@ end
 -- 防抢跑闸必须真的注册；离线探针没有 QuestValidators 时跳过（生产由资源加载顺序保证）。
 if type(QuestValidators) == 'table' and type(QuestValidators.Register) == 'function' then
     QuestValidators.Register('validate_bus_stop', BusShift.ValidateStop)
+    -- 失败时由业务自己发人话文案（3 s 自动消失），main.lua 不再推内部返回码。
+    if type(QuestValidators.RegisterFailureHandler) == 'function' then
+        QuestValidators.RegisterFailureHandler('validate_bus_stop',
+            function(source, code)
+                return BusShift.NotifyStopFailure(source, code)
+            end)
+    end
 end
 
 -- ==============================================================
