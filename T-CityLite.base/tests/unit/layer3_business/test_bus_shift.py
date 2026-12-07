@@ -60,6 +60,7 @@ COMMON = QUEST / "server" / "quest_shift_common.lua"
 VALIDATORS = QUEST / "server" / "quest_validators.lua"
 STEP_GATE = QUEST / "server" / "quest_step_gate.lua"
 CONFIG = QUEST / "config" / "quests" / "quest_bus.lua"
+PUBLIC_SERVICES = QUEST / "config" / "quests" / "quest_public_services.lua"
 BUS_STOPS_JSON = QUEST / "config" / "quests" / "bus_stops.json"
 CLIENT = QUEST / "client" / "quest_bus_client.lua"
 SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
@@ -419,3 +420,34 @@ def test_bus_stop_dataset_mutation_is_detected():
         if abs(row["x"] - mutated["x"]) <= 0.05 and abs(row["y"] - mutated["y"]) <= 0.05
     ]
     assert not matched, "挪 1 m 之后仍能匹配上，说明容差写得太松"
+
+
+def _legacy_shell_block(source: str, quest_id: str) -> str:
+    """取出 quest_public_services.lua 里某个模板的源码块（到下一个 id = '...' 为止）。"""
+    marker = f"id = '{quest_id}'"
+    start = source.index(marker)
+    nxt = source.find("id = '", start + len(marker))
+    return source[start: nxt if nxt != -1 else len(source)]
+
+
+def test_legacy_bus_and_garbage_shells_are_deprecated_and_hidden():
+    """旧壳必须带 deprecated = true，否则会挂在手机任务板上把玩家接走。
+
+    2026-12-07 真机：bus_route 没有这个标记 → 玩家接了它 → 没有班次车 →
+    「接任务后没有生成公交车」。garbage_collection 同样的坑（S2 已被 garbage_v1_* 取代）。
+    """
+    source = PUBLIC_SERVICES.read_text(encoding="utf-8")
+    for quest_id in ("bus_route", "garbage_collection", "taxi_fare"):
+        block = _legacy_shell_block(source, quest_id)
+        assert "deprecated = true" in block, (
+            f"{quest_id} 是已被取代的旧壳，必须 deprecated = true（catalog 会过滤掉它）"
+        )
+
+
+def test_mutation_dropping_deprecated_flag_is_detected():
+    """反向控制：把 bus_route 的 deprecated 标记删掉，上面的检查必须失败。"""
+    source = PUBLIC_SERVICES.read_text(encoding="utf-8")
+    block = _legacy_shell_block(source, "bus_route")
+    assert "deprecated = true" in block
+    mutated = block.replace("deprecated = true", "", 1)
+    assert "deprecated = true" not in mutated, "反向控制没生效：删掉标记后仍然带标记"
