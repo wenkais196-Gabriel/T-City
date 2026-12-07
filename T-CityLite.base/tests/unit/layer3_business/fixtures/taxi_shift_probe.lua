@@ -27,8 +27,10 @@ local commonSource = lib.load_source(RES .. '/server/quest_shift_common.lua')
 local taxiSource = lib.load_source(RES .. '/server/taxi_trip.lua')
 local moduleSource = lib.load_source(MODULE_DIR .. '/server/spawn_at_spots.lua')
 -- #531/#532：客户端纯函数块（状态机 + HUD 数字格式），不执行客户端文件、不碰 native。
+-- #573：状态机已抽到 client/quest_npc_fsm.lua，出租车 / 公交共用同一份实现。
 local clientSource = lib.load_source(RES .. '/client/quest_taxi_client.lua')
-local npcFsm = lib.load_block(clientSource, 'quest-taxi-npc-fsm', {
+local fsmSource = lib.load_source(RES .. '/client/quest_npc_fsm.lua')
+local npcFsm = lib.load_block(fsmSource, 'quest-npc-fsm', {
     'NewNpcFsm', 'NpcFsmStep', 'NewNpcAlight', 'NpcAlightStep',
     'NPC_FSM_WALK_TIMEOUT_MS', 'NPC_FSM_BOARD_TIMEOUT_MS',
     'NPC_ALIGHT_TIMEOUT_MS', 'NPC_ALIGHT_WANDER_MS',

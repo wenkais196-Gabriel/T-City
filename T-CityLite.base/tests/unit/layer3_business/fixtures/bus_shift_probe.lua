@@ -117,12 +117,17 @@ local captured = lib.shift_environment(state, {
         end,
         GetPedInVehicleSeat = function(entity, seat)
             if state.noSeatLookup then return 0 end
+            -- #573：NPC 乘客座位表（[entity] = { [seat] = ped }），司机仍在 -1。
+            local seated = state.busSeats and state.busSeats[entity]
+            if seated and seated[seat] ~= nil then return seated[seat] end
             if seat ~= -1 then return 0 end
             for ped, vehicle in pairs(state.vehicles) do
                 if vehicle == entity then return ped end
             end
             return 0
         end,
+        -- 公交最多 8 个采样座位就够探针用（生产用真实 native 的返回值）。
+        GetVehicleMaxNumberOfPassengers = function(_entity) return 8 end,
         -- 部分构建的 BOOL native 返回 1/0：state.numericExists 时按数字形态模拟。
         DoesEntityExist = function(entity)
             local exists = state.exists[entity] ~= false
@@ -208,6 +213,7 @@ local function startBusShift(source, citizenid, questId, cash)
     -- 2026-12-07：总站现在只有 1 个实测车位（原来是 4 个估的），上一个场景停在车位上的
     -- 测试车会被判成「车位被占」→ all_spots_busy。场景之间本来就该清场。
     state.vehicles = {}
+    state.busSeats = {}
     state.advanceCalls = {}
     state.clock = 0
     local player, ped = busPlayer(source, citizenid, cash or 500)
@@ -228,6 +234,16 @@ local function parkBusAt(ped, record, stopStep, dx, dy, speed)
         coords.x + (dx or 0), coords.y + (dy or 0), coords.z)
     state.speeds[entity] = speed or 0
     return entity
+end
+
+--- #573：在班次车里放 count 个 NPC（只写座位表，服务端用 GetPedInVehicleSeat 取证）。
+local function seatPassengers(record, count, basePed)
+    local seats = {}
+    for seat = 0, count - 1 do
+        seats[seat] = (basePed or 900000) + seat + 1
+    end
+    state.busSeats[record.entity] = seats
+    return seats
 end
 
 --- 直线站距之和 × roadFactor（与 quest_econ 同口径），用于估算实际里程。
@@ -1011,11 +1027,12 @@ check('BUS_ARRIVAL_DWELL_3S_PROGRESS_DATA',
     tonumber(arrivalData.dwellSec) and arrivalData.dwellSec >= 3.0
         and type(arrivalData.arrivedAt) == 'number'
         and arrivalData.onTime == true
-        and tonumber(arrivalData.passengers)
-        and arrivalData.passengers >= 1 and arrivalData.passengers <= 4,
-    ('dwell=%s arrivedAt=%s onTime=%s passengers=%s'):format(
+        and arrivalData.passengers == 0
+        and arrivalData.boarded == 0 and arrivalData.alighted == 0,
+    ('dwell=%s arrivedAt=%s onTime=%s passengers=%s boarded=%s alighted=%s'):format(
         tostring(arrivalData.dwellSec), tostring(arrivalData.arrivedAt),
-        tostring(arrivalData.onTime), tostring(arrivalData.passengers)))
+        tostring(arrivalData.onTime), tostring(arrivalData.passengers),
+        tostring(arrivalData.boarded), tostring(arrivalData.alighted)))
 local arrivalLogs = lib.logs(captured, '[bus] 到站 ', arrivalLogStart)
 check('BUS_ARRIVAL_LOG_LINE',
     #arrivalLogs == 1
@@ -1024,7 +1041,8 @@ check('BUS_ARRIVAL_LOG_LINE',
         and arrivalLogs[1]:find('站名=' .. stopsP[1].data.label, 1, true) ~= nil
         and arrivalLogs[1]:find('停靠=3.0s', 1, true) ~= nil
         and arrivalLogs[1]:find('准点=true', 1, true) ~= nil
-        and arrivalLogs[1]:find('乘客=', 1, true) ~= nil,
+        and arrivalLogs[1]:find('站=1/9 乘客=+0/-0', 1, true) ~= nil
+        and arrivalLogs[1]:find('车内=0', 1, true) ~= nil,
     ('lines=%d: %s'):format(#arrivalLogs, table.concat(arrivalLogs, ' | ')))
 
 -- 到站记录之后，validator 才允许客户端上报（防抢跑闸的放行侧）。
@@ -1090,28 +1108,24 @@ check('BUS_FARE_COEFFICIENT_EXTREMES',
         BusShift.FareCoefficient(0, 8), BusShift.FareCoefficient(32, 8),
         BusShift.FareCoefficient(16, 8)))
 
-local rollOk = true
-for _ = 1, 100 do
-    local rolled = BusShift.RollPassengers()
-    if rolled < 1 or rolled > 4 or rolled ~= math.floor(rolled) then rollOk = false end
-end
-check('BUS_PASSENGER_ROLL_RANGE', rollOk, 'RollPassengers 必须稳定返回 1..4')
-
--- 计划里的样例（#570 perStop=75 / base=40）：8 站 / 7 站准点 / 16 人 / 6.9 km
--- 系数 = 0.9+16/(8×4)×0.2 = 1.0 → 6 行 40+600+105+7-65+0 = 687。
+-- #573 票据样例（perStop=45 / base=40 / 票款 3+2×平均乘坐站数）：
+-- 8 站 / 7 站准点 / 16 人 / 6.9 km；系数 = 0.9+16/(8×4)×0.2 = 1.0；
+-- 平均乘坐站数回退 (8−1)/2 = 3.5 → 票款 16×(3+7)=160；
+-- 7 行 40+360+105+160+7−57+0 = 615。
 local sampleFare = BusShift.ComputeFare({
     stops = 8, onTimeStops = 7, passengers = 16, distanceM = 6900,
 })
 local sampleSum = 0
 for _, row in ipairs(sampleFare.rows) do sampleSum = sampleSum + row.amount end
-check('BUS_FARE_SIX_ROWS_SUM',
-    #sampleFare.rows == 6 and sampleSum == sampleFare.net and sampleFare.net == 687
+check('BUS_FARE_SEVEN_ROWS_SUM',
+    #sampleFare.rows == 7 and sampleSum == sampleFare.net and sampleFare.net == 615
         and sampleFare.rows[1].amount == 40
-        and sampleFare.rows[2].amount == 600
+        and sampleFare.rows[2].amount == 360
         and sampleFare.rows[3].amount == 105
-        and sampleFare.rows[4].amount == 7
-        and sampleFare.rows[5].amount == -65
-        and sampleFare.rows[6].amount == 0,
+        and sampleFare.rows[4].amount == 160
+        and sampleFare.rows[5].amount == 7
+        and sampleFare.rows[6].amount == -57
+        and sampleFare.rows[7].amount == 0,
     ('rows=%d sum=%s net=%s amounts=%s'):format(#sampleFare.rows,
         tostring(sampleSum), tostring(sampleFare.net),
         table.concat((function()
@@ -1122,14 +1136,29 @@ check('BUS_FARE_SIX_ROWS_SUM',
 check('BUS_FARE_ROW_IDS',
     sampleFare.rows[1].id == 'base' and sampleFare.rows[2].id == 'stops'
         and sampleFare.rows[3].id == 'punctuality'
-        and sampleFare.rows[4].id == 'distance'
-        and sampleFare.rows[5].id == 'commission'
-        and sampleFare.rows[6].id == 'tax',
+        and sampleFare.rows[4].id == 'ticket'
+        and sampleFare.rows[5].id == 'distance'
+        and sampleFare.rows[6].id == 'commission'
+        and sampleFare.rows[7].id == 'tax',
     table.concat((function()
         local ids = {}
         for _, row in ipairs(sampleFare.rows) do ids[#ids + 1] = row.id end
         return ids
     end)(), ','))
+
+-- 票款必须用**实测客位·站**：3 人、客位·站 19 → 平均乘坐 19/3 站 → 3×(3+2×19/3)=47。
+-- 反向控制：把票款写成固定金额（或退回按站数拍脑袋）时这条会红。
+local measuredFare = BusShift.ComputeFare({
+    stops = 8, onTimeStops = 8, passengers = 3, passengerStops = 19, distanceM = 0,
+})
+check('BUS_TICKET_FARE_USES_MEASURED_RIDE',
+    measuredFare.passengers == 3
+        and math.abs(measuredFare.averageRideStops - 19 / 3) < 1e-9
+        and measuredFare.ticketFare == 47
+        and measuredFare.rows[4].amount == 47,
+    ('passengers=%s avg=%.3f ticket=%s'):format(
+        tostring(measuredFare.passengers), measuredFare.averageRideStops,
+        tostring(measuredFare.ticketFare)))
 
 check('BUS_REP_FULL_AT_7_OF_8', BusShift.ComputeRep(7, 8, 25) == 25,
     tostring(BusShift.ComputeRep(7, 8, 25)))
@@ -1169,13 +1198,16 @@ check('BUS_HOURLY_TARGET_3000_4500',
     #hourlyProblems == 2, table.concat(hourlyProblems, ' '))
 
 -- ==============================================================
--- 12. S5b：完整线路结算（6 行 + rep + 日志可复算）
+-- 12. S5b/S5c/#573：完整线路结算（7 行 + rep + 日志可复算）
 -- ==============================================================
 
 local cidT = 'cid-bus0105'
 local playerT, pedT, recordT = startBusShift(25, cidT, 'bus_v1_city')
 local templateT = templateById.bus_v1_city
 local stopsT = validatorSteps(templateT)
+-- 车上先坐 3 个 NPC：每一站采样都是 3；客位·站只算站间段（末站回场不算），
+-- 即 3×8 = 24 → 平均乘坐 8 站 → 票款 3×(3+2×8) = 57。
+seatPassengers(recordT, 3, 900100)
 local settleLogStart = #captured.output
 for index = 1, #stopsT do
     local current = BusShift.GetShiftBus(cidT, 'bus_v1_city')
@@ -1185,15 +1217,22 @@ end
 local recordAfterT = BusShift.GetShiftBus(cidT, 'bus_v1_city')
 recordAfterT.odometerM = routeDistanceM(templateT)
 
-local onTimeT, passengersT = 0, 0
+local onTimeT, passengersT, passengerStopsT = 0, 0, 0
 for index = 1, #stopsT do
     local arrival = recordAfterT.arrivals and recordAfterT.arrivals[index]
     if arrival and arrival.onTime then onTimeT = onTimeT + 1 end
-    if arrival then passengersT = passengersT + (tonumber(arrival.passengers) or 0) end
+    if arrival then
+        passengersT = passengersT + (tonumber(arrival.boarded) or 0)
+        -- 与服务端结算同口径：末站之后的回场段不算「乘坐站数」。
+        if index < #stopsT then
+            passengerStopsT = passengerStopsT + (tonumber(arrival.passengers) or 0)
+        end
+    end
 end
 local expectedT = BusShift.ComputeFare({
     stops = #stopsT, onTimeStops = onTimeT,
-    passengers = passengersT, distanceM = recordAfterT.odometerM,
+    passengers = passengersT, passengerStops = passengerStopsT,
+    distanceM = recordAfterT.odometerM,
 })
 local bankBeforeT = playerT.money.bank
 lib.fire(state, 'quest:server:onQuestCompleted', cidT, 'bus_v1_city')
@@ -1202,14 +1241,21 @@ local settledSumT = 0
 if settledT then
     for _, row in ipairs(settledT.receipt.rows) do settledSumT = settledSumT + row.amount end
 end
-check('BUS_SETTLEMENT_SIX_ROWS',
-    settledT ~= nil and #settledT.receipt.rows == 6
+check('BUS_SETTLEMENT_SEVEN_ROWS',
+    settledT ~= nil and #settledT.receipt.rows == 7
         and settledSumT == settledT.receipt.net
         and settledT.receipt.net == expectedT.net,
     ('receipt=%s rows=%s sum=%s net=%s expected=%s'):format(
         tostring(settledT ~= nil), tostring(settledT and #settledT.receipt.rows),
         tostring(settledSumT), tostring(settledT and settledT.receipt.net),
         tostring(expectedT.net)))
+check('BUS_TICKET_FARE_FROM_PASSENGERS',
+    passengersT == 3 and passengerStopsT == 24
+        and settledT ~= nil and settledT.receipt.rows[4].id == 'ticket'
+        and settledT.receipt.rows[4].amount == 57,
+    ('passengers=%s passengerStops=%s ticket=%s'):format(
+        tostring(passengersT), tostring(passengerStopsT),
+        tostring(settledT and settledT.receipt.rows[4] and settledT.receipt.rows[4].amount)))
 check('BUS_SETTLEMENT_PAYS_NET_AND_REFUNDS_DEPOSIT',
     playerT.money.bank == bankBeforeT + expectedT.net
         and playerT.money.cash == 500,
@@ -1220,21 +1266,107 @@ check('BUS_SETTLEMENT_FULL_REP',
     onTimeT == #stopsT and playerT.rep.bus == 25,
     ('onTime=%d/%d rep=%s'):format(onTimeT, #stopsT, tostring(playerT.rep.bus)))
 local settleLogsT = lib.logs(captured, '[bus] 结算', settleLogStart)
-local logBase, logStops, logBonus, logDistance, logCommission, logTax, logNet =
+local logBase, logStops, logBonus, logTicket, logDistance, logCommission, logTax, logNet =
     (settleLogsT[1] or ''):match(
-        '起步=%$(%d+) 站数=%$(%d+) 准点=%$(%d+) 里程=%$(%d+) '
+        '起步=%$(%d+) 站数=%$(%d+) 准点=%$(%d+) 票款=%$(%d+) 里程=%$(%d+) '
         .. '抽成=%$(%d+) 税=%$(%d+) 净=%$(%d+)')
 local logSum = tonumber(logBase or 0) + tonumber(logStops or 0)
-    + tonumber(logBonus or 0) + tonumber(logDistance or 0)
+    + tonumber(logBonus or 0) + tonumber(logTicket or 0) + tonumber(logDistance or 0)
     - tonumber(logCommission or 0) - tonumber(logTax or 0)
 check('BUS_SETTLEMENT_LOG_RECOMPUTABLE',
     #settleLogsT == 1 and tonumber(logNet) == expectedT.net and logSum == tonumber(logNet)
+        and tonumber(logTicket) == 57
         and settleLogsT[1]:find(('准点率=%d/%d'):format(onTimeT, #stopsT), 1, true) ~= nil
         and settleLogsT[1]:find(('乘客=%d'):format(passengersT), 1, true) ~= nil
+        and settleLogsT[1]:find('均乘=8.0站', 1, true) ~= nil
         and settleLogsT[1]:find('里程=', 1, true) ~= nil,
     ('lines=%d net=%s logNet=%s sum=%s: %s'):format(#settleLogsT,
         tostring(expectedT.net), tostring(logNet), tostring(logSum),
         table.concat(settleLogsT, ' | ')))
+
+-- 12a. #573 服务端座位取证 / 相邻两站差值：
+--      3 个 NPC 在车 → 第 1 站 boarded=3；第 2 站少 1 人 → alighted=1、车内 2。
+--      recordN.clientPassengerReport 是客户端谎报值（9），服务端必须完全不看它；
+--      反向控制把 CountPassengers 换成读这个字段后，本组用例必须红。
+local cidN = 'cid-bus0107'
+local playerN, pedN, recordN = startBusShift(27, cidN, 'bus_v1_city')
+local stopsN = validatorSteps(templateById.bus_v1_city)
+seatPassengers(recordN, 3, 900200)
+recordN.clientPassengerReport = 9
+local busLogStartN = #captured.output
+parkBusAt(pedN, recordN, stopsN[1])
+rig.step(10)
+local arrivalN1 = recordN.arrivals and recordN.arrivals[1]
+check('BUS_PASSENGER_COUNT_FROM_SERVER_SEATS',
+    arrivalN1 ~= nil and arrivalN1.passengers == 3
+        and arrivalN1.boarded == 3 and arrivalN1.alighted == 0,
+    ('passengers=%s boarded=%s alighted=%s clientReport=%s'):format(
+        tostring(arrivalN1 and arrivalN1.passengers),
+        tostring(arrivalN1 and arrivalN1.boarded),
+        tostring(arrivalN1 and arrivalN1.alighted),
+        tostring(recordN.clientPassengerReport)))
+local arrivalLogsN = lib.logs(captured, '[bus] 到站 ', busLogStartN)
+check('BUS_ARRIVAL_LOG_PASSENGER_DELTA',
+    #arrivalLogsN == 1
+        and arrivalLogsN[1]:find('站=1/9 乘客=+3/-0', 1, true) ~= nil
+        and arrivalLogsN[1]:find('车内=3', 1, true) ~= nil,
+    ('lines=%d: %s'):format(#arrivalLogsN, table.concat(arrivalLogsN, ' | ')))
+
+-- 下一站：座位 0 的人下车（服务端只看到车内 2 人，差值 = alighted 1）。
+state.busSeats[recordN.entity][0] = nil
+local currentN = BusShift.GetShiftBus(cidN, 'bus_v1_city')
+busLogStartN = #captured.output
+parkBusAt(pedN, currentN, stopsN[2])
+rig.step(10)
+local arrivalN2 = currentN.arrivals and currentN.arrivals[2]
+check('BUS_PASSENGER_ALIGHT_DELTA',
+    arrivalN2 ~= nil and arrivalN2.passengers == 2
+        and arrivalN2.boarded == 0 and arrivalN2.alighted == 1,
+    ('passengers=%s boarded=%s alighted=%s'):format(
+        tostring(arrivalN2 and arrivalN2.passengers),
+        tostring(arrivalN2 and arrivalN2.boarded),
+        tostring(arrivalN2 and arrivalN2.alighted)))
+arrivalLogsN = lib.logs(captured, '[bus] 到站 ', busLogStartN)
+check('BUS_ARRIVAL_LOG_ALIGHT_DELTA',
+    #arrivalLogsN == 1
+        and arrivalLogsN[1]:find('站=2/9 乘客=+0/-1', 1, true) ~= nil
+        and arrivalLogsN[1]:find('车内=2', 1, true) ~= nil,
+    ('lines=%d: %s'):format(#arrivalLogsN, table.concat(arrivalLogsN, ' | ')))
+
+-- 12c. 车内 0 人：票款 0，结算仍然成功（不因为没乘客而失败）。
+local cidZ = 'cid-bus0108'
+local playerZ, pedZ = startBusShift(28, cidZ, 'bus_v1_city')
+local templateZ = templateById.bus_v1_city
+local stopsZ = validatorSteps(templateZ)
+for index = 1, #stopsZ do
+    local current = BusShift.GetShiftBus(cidZ, 'bus_v1_city')
+    parkBusAt(pedZ, current, stopsZ[index])
+    rig.step(10)
+end
+local recordAfterZ = BusShift.GetShiftBus(cidZ, 'bus_v1_city')
+recordAfterZ.odometerM = routeDistanceM(templateZ)
+local onTimeZ = 0
+for index = 1, #stopsZ do
+    local arrival = recordAfterZ.arrivals and recordAfterZ.arrivals[index]
+    if arrival and arrival.onTime then onTimeZ = onTimeZ + 1 end
+end
+local expectedZ = BusShift.ComputeFare({
+    stops = #stopsZ, onTimeStops = onTimeZ,
+    passengers = 0, passengerStops = 0, distanceM = recordAfterZ.odometerM,
+})
+local bankBeforeZ = playerZ.money.bank
+lib.fire(state, 'quest:server:onQuestCompleted', cidZ, 'bus_v1_city')
+local settledZ = state.settled[#state.settled]
+check('BUS_SETTLEMENT_ZERO_PASSENGERS_TICKET',
+    settledZ ~= nil and settledZ.receipt.rows[4].id == 'ticket'
+        and settledZ.receipt.rows[4].amount == 0
+        and settledZ.receipt.net == expectedZ.net
+        and playerZ.money.bank == bankBeforeZ + expectedZ.net,
+    ('rows=%s ticket=%s net=%s expected=%s bank=%s'):format(
+        tostring(settledZ and #settledZ.receipt.rows),
+        tostring(settledZ and settledZ.receipt.rows[4] and settledZ.receipt.rows[4].amount),
+        tostring(settledZ and settledZ.receipt.net), tostring(expectedZ.net),
+        tostring(playerZ.money.bank)))
 
 -- 12b. 准点率 < 80% → rep 减半（西线 21 站里只前 3 站准时 → 12）。
 local cidU = 'cid-bus0106'

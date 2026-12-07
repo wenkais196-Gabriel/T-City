@@ -574,8 +574,729 @@ local function busDwellScheduleExpiry()
     end)
 end
 
+-- ==============================================================
+-- NPC 乘客（#573）：候车 0–3 人 / 停稳后上客 / 到站先下客 / 车走即清
+--
+-- 纯表现层：本文件只决定「站台上有几个人、什么时候走向前门、坐哪个座」。
+-- 票款由服务端在 ArrivalTick 里按**座位取证**（GetVehicleMaxNumberOfPassengers +
+-- GetPedInVehicleSeat），客户端**不上报人数**，也不新增 net event；
+-- 上下车四段 FSM 走 client/quest_npc_fsm.lua 的共享实现（#573 从出租车抽出）。
+-- ==============================================================
+
+-- [bus-npc-pure] begin
+local BUS_NPC_MAX_WAITING = 3
+local BUS_NPC_BOARD_INTERVAL_MS = 800   -- 每人间隔 ≥0.8 s
+local BUS_NPC_SPAWN_RADIUS_M = 60.0     -- 进入 60 m 就生成候车人
+local BUS_NPC_SPAWN_ETA_SEC = 30.0      -- 或预计 30 s 内到站
+local BUS_NPC_WALK_DOOR_M = 1.8         -- 走到前门这么近就开始上车
+local BUS_NPC_DOOR_RIGHT = 1.3          -- 前门相对车身：右 1.3 m
+local BUS_NPC_DOOR_FORWARD = 4.0        --                       前 4.0 m
+local BUS_NPC_SPAWN_RIGHT_M = 2.6       -- 站台候车点：站台右侧 2.6 m
+local BUS_NPC_ALIGHT_WALK_M = 2.5       -- 下车后走向站台 2–3 m
+local BUS_NPC_TICK_MS = 250
+local BUS_NPC_MODELS = { 'a_m_y_business_01', 'a_f_y_tourist_01', 'a_m_m_farmer_01' }
+-- 站台权重：市中心站更热闹；未知站名按中等处理。
+local BUS_NPC_STATION_WEIGHTS = {
+    ['Textile City'] = 3, ['Mission Row'] = 3, ['Pillbox Hill'] = 3,
+    ['Little Seoul'] = 3, ['Rockford Hills'] = 3, ['Del Perro'] = 3,
+    ['Chamberlain Hills'] = 2, ['La Mesa'] = 2, ['Vespucci Canals'] = 2,
+    ['Davis'] = 1, ['Rancho'] = 1, ['Vespucci Beach'] = 1,
+}
+-- 权重 → 10 档 0..3 人（下标 1 对应 roll=0.0；每档等宽）。
+local BUS_NPC_COUNT_ROWS = {
+    [3] = { 0, 1, 1, 2, 2, 2, 3, 3, 3, 3 },   -- 期望 2.0 人
+    [2] = { 0, 0, 1, 1, 2, 2, 2, 3, 3, 3 },   -- 期望 1.7 人
+    [1] = { 0, 0, 0, 0, 1, 1, 1, 2, 2, 3 },   -- 期望 1.0 人
+}
+
+local function BusNpcNumber(value, default)
+    local number = tonumber(value)
+    if not number or number ~= number then return default end
+    return number
+end
+
+--- 站名 → 权重（1 低 / 2 中 / 3 市中心高）。
+local function BusNpcStationWeight(label)
+    if type(label) ~= 'string' then return 2 end
+    return BUS_NPC_STATION_WEIGHTS[label] or 2
+end
+
+--- 按站权重滚 0..3 人；roll ∈ [0,1)，缺省用 math.random。
+local function BusNpcRollCount(label, roll)
+    local value = roll
+    if type(value) ~= 'number' then value = math.random() end
+    if value < 0 then value = 0 end
+    if value >= 1 then value = 0.999999 end
+    local row = BUS_NPC_COUNT_ROWS[BusNpcStationWeight(label)] or BUS_NPC_COUNT_ROWS[2]
+    return row[math.floor(value * #row) + 1] or 0
+end
+
+--- 本站下车人数：0..inBus 均匀；roll ∈ [0,1)。
+local function BusNpcAlightCount(inBus, roll)
+    local total = math.max(0, math.floor(BusNpcNumber(inBus, 0)))
+    if total == 0 then return 0 end
+    local value = tonumber(roll)
+    if not value then value = math.random() end
+    value = math.max(0, math.min(0.999999, value))
+    return math.min(total, math.floor(value * (total + 1)))
+end
+
+--- 是否需要提前生成候车人：进入 60 m，或按当前车速预计 30 s 内到站。
+--- 车停着（速度 ≤0.5 m/s）时不按 ETA 猜，只认 60 m 硬半径。
+local function BusNpcShouldSpawn(distM, speedMps)
+    local distance = tonumber(distM)
+    if not distance or distance < 0 then return false end
+    if distance <= BUS_NPC_SPAWN_RADIUS_M then return true end
+    local speed = tonumber(speedMps) or 0
+    if speed <= 0.5 then return false end
+    return distance / speed <= BUS_NPC_SPAWN_ETA_SEC
+end
+-- [bus-npc-pure] end
+
+local busNpcSession = nil
+local busNpcRetiring = {}      -- 上一站还在走向车门的人（车没开走前不删）
+local busNpcPassengers = {}    -- [ped] = { seat = n, sinceIndex = 站号 }
+local busNpcLeaving = {}       -- [ped] = { fsm, exit, ... }
+local busNpcTickArmed = false
+local busNpcSessionSeq = 0
+local BusNpcTick
+local BusNpcEnsureTick
+
+local function BusNpcExists(entity)
+    if not entity or entity == 0 or type(DoesEntityExist) ~= 'function' then return false end
+    local ok, value = pcall(DoesEntityExist, entity)
+    return ok and (value == true or value == 1)
+end
+
+local function BusNpcCoords(entity)
+    if not BusNpcExists(entity) then return nil end
+    local ok, coords = pcall(GetEntityCoords, entity)
+    if not ok or not coords then return nil end
+    local x, y, z = tonumber(coords.x), tonumber(coords.y), tonumber(coords.z)
+    if not x or not y then return nil end
+    return { x = x, y = y, z = z or 0.0 }
+end
+
+local function BusNpcDistance(a, b)
+    if type(a) ~= 'table' or type(b) ~= 'table' then return math.huge end
+    local dx = (tonumber(a.x) or 0) - (tonumber(b.x) or 0)
+    local dy = (tonumber(a.y) or 0) - (tonumber(b.y) or 0)
+    local dz = (tonumber(a.z) or 0) - (tonumber(b.z) or 0)
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+--- 班次车实体：优先玩家当前车；下车后按 netId 反查。
+local function BusNpcVehicle()
+    local ped = PlayerPedId()
+    if ped and ped ~= 0 then
+        local ok, vehicle = pcall(GetVehiclePedIsIn, ped, false)
+        vehicle = ok and tonumber(vehicle) or 0
+        if vehicle ~= 0 then return vehicle end
+    end
+    if busMarkerVehicleNetId and busMarkerVehicleNetId > 0
+        and type(NetworkGetEntityFromNetworkId) == 'function' then
+        local ok, entity = pcall(NetworkGetEntityFromNetworkId, busMarkerVehicleNetId)
+        entity = ok and tonumber(entity) or 0
+        if entity ~= 0 and BusNpcExists(entity) then return entity end
+    end
+    return 0
+end
+
+--- 站台地面点：站台右侧 rightM 米（缺省候车点 2.6 m），可沿站台前后错开。
+local function BusNpcPlatformPoint(station, forwardOffset, rightM)
+    if type(station) ~= 'table' then return nil end
+    local heading = math.rad(BusNpcNumber(station.h, 0))
+    local forward = BusNpcNumber(forwardOffset, 0)
+    local right = BusNpcNumber(rightM, BUS_NPC_SPAWN_RIGHT_M)
+    local x = station.x + math.cos(heading) * right - math.sin(heading) * forward
+    local y = station.y + math.sin(heading) * right + math.cos(heading) * forward
+    local z = station.z or 0.0
+    if type(GetSafeCoordForPed) == 'function' then
+        local ok, found, safe = pcall(GetSafeCoordForPed, x, y, z, true, 0)
+        if ok and found and safe and safe.x then
+            x, y, z = tonumber(safe.x) or x, tonumber(safe.y) or y, tonumber(safe.z) or z
+        end
+    end
+    if type(GetGroundZFor_3dCoord) == 'function' then
+        local ok, groundZ = pcall(GetGroundZFor_3dCoord, x, y, z + 2.0, false)
+        if ok and groundZ and groundZ > 0.1 then z = groundZ + 0.05 end
+    end
+    return { x = x, y = y, z = z }
+end
+
+local function BusNpcDeletePed(ped)
+    if not ped or ped == 0 then return end
+    if BusNpcExists(ped) then
+        pcall(function()
+            SetEntityAsMissionEntity(ped, true, true)
+            DeleteEntity(ped)
+        end)
+    end
+    busNpcPassengers[ped] = nil
+    busNpcLeaving[ped] = nil
+    if busNpcSession and type(busNpcSession.walkers) == 'table' then
+        busNpcSession.walkers[ped] = nil
+    end
+end
+
+--- 清掉所有未上车 / 已下车的人；已上车乘客也一并删除（任务结束）。
+local function BusNpcClearAll()
+    busNpcSessionSeq = busNpcSessionSeq + 1
+    local session = busNpcSession
+    busNpcSession = nil
+    if type(session) == 'table' then
+        for ped in pairs(session.waiting or {}) do BusNpcDeletePed(ped) end
+        for ped in pairs(session.walkers or {}) do BusNpcDeletePed(ped) end
+    end
+    for _, old in ipairs(busNpcRetiring) do
+        for ped in pairs(old.waiting or {}) do BusNpcDeletePed(ped) end
+        for ped in pairs(old.walkers or {}) do BusNpcDeletePed(ped) end
+    end
+    busNpcRetiring = {}
+    for ped in pairs(busNpcPassengers) do BusNpcDeletePed(ped) end
+    for ped in pairs(busNpcLeaving) do BusNpcDeletePed(ped) end
+    busNpcPassengers = {}
+    busNpcLeaving = {}
+    busNpcTickArmed = false
+end
+
+--- 只清「还没上车」的候车人 / 走位人；已上车乘客留到下一站再下。
+local function BusNpcRetireWaiting(session)
+    if type(session) ~= 'table' then return end
+    for ped in pairs(session.waiting or {}) do BusNpcDeletePed(ped) end
+    for ped in pairs(session.walkers or {}) do BusNpcDeletePed(ped) end
+    session.waiting = {}
+    session.walkers = {}
+    session.queue = {}
+    session.boarding = false
+end
+
+--- 班次车是否还停在会话对应站台附近（距离 ≤18 m 且不快）。
+local function BusNpcNearStation(session, vehicle)
+    if type(session) ~= 'table' or not session.station then return false end
+    if vehicle == 0 then return false end
+    local here = BusNpcCoords(vehicle)
+    if not here or BusNpcDistance(here, session.station) > 18.0 then return false end
+    if type(GetEntitySpeed) == 'function' then
+        local ok, speed = pcall(GetEntitySpeed, vehicle)
+        if ok and (tonumber(speed) or 0) > 3.0 then return false end
+    end
+    return true
+end
+
+--- 会话里还有「没上车且还活着」的人吗（已上车的乘客不算）。
+local function BusNpcSessionPending(session)
+    if type(session) ~= 'table' then return false end
+    if next(session.walkers or {}) ~= nil then return true end
+    for _, ped in ipairs(session.queue or {}) do
+        if busNpcPassengers[ped] == nil and session.walkers[ped] == nil
+            and BusNpcExists(ped) then
+            return true
+        end
+    end
+    return false
+end
+
+--- 生成一个候车 NPC（CreatePed 会 yield，必须在 CreateThread 里调）。
+local function BusNpcSpawnPed(modelName, coords, heading)
+    local model = joaat(modelName)
+    RequestModel(model)
+    local deadline = GetGameTimer() + 3000
+    while not HasModelLoaded(model) and GetGameTimer() < deadline do
+        Wait(50)
+    end
+    if not HasModelLoaded(model) then
+        SetModelAsNoLongerNeeded(model)
+        return nil
+    end
+    local ped = CreatePed(4, model, coords.x, coords.y, coords.z, heading or 0.0, true, true)
+    SetModelAsNoLongerNeeded(model)
+    if not ped or ped == 0 or not BusNpcExists(ped) then return nil end
+    pcall(function()
+        SetEntityAsMissionEntity(ped, true, true)
+        SetEntityInvincible(ped, true)
+        SetBlockingOfNonTemporaryEvents(ped, true)
+        SetPedCanRagdoll(ped, false)
+    end)
+    local landed = BusNpcCoords(ped)
+    if landed and landed.z < -100.0 then
+        BusNpcDeletePed(ped)
+        return nil
+    end
+    return ped
+end
+
+--- 按本站权重滚人数并生成候车人。token 失效（换站/清理）时生成完立刻删掉。
+local function BusNpcSpawnWaiting(session)
+    if type(session) ~= 'table' or session.spawned == true then return end
+    session.spawned = true
+    session.spawnCount = BusNpcRollCount(session.label)
+    session.spawnPending = true
+    local token = session.token
+    local count = session.spawnCount
+    if count <= 0 then
+        session.spawnPending = false
+        return
+    end
+    CreateThread(function()
+        local heading = (BusNpcNumber(session.station and session.station.h, 0) + 90.0) % 360.0
+        for index = 1, count do
+            if (busNpcSession ~= session and session.retiring ~= true)
+                or session.token ~= token then
+                return
+            end
+            local spread = (index - (count + 1) / 2) * 1.2
+            local point = BusNpcPlatformPoint(session.station, spread)
+            local ped = point and BusNpcSpawnPed(
+                BUS_NPC_MODELS[math.random(#BUS_NPC_MODELS)], point, heading)
+            if ped then
+                session.waiting[ped] = true
+                session.queue = session.queue or {}
+                session.queue[#session.queue + 1] = ped
+            end
+        end
+        session.spawnPending = false
+        -- 候车人站着也要有人看着：车直接开过去（没停稳）时下一拍要把他们清掉。
+        if busNpcSession == session or session.retiring == true then BusNpcEnsureTick(0) end
+    end)
+end
+
+--- 找车上的空座（不含司机座 -1）。找不到返回 nil。
+local function BusNpcFreeSeat(vehicle)
+    if not BusNpcExists(vehicle) then return nil end
+    local maxSeats = 8
+    if type(GetVehicleMaxNumberOfPassengers) == 'function' then
+        local ok, value = pcall(GetVehicleMaxNumberOfPassengers, vehicle)
+        local number = ok and tonumber(value) or nil
+        if number and number > 0 then maxSeats = math.min(47, math.floor(number)) end
+    end
+    for seat = 0, maxSeats - 1 do
+        local ok, occupant = pcall(GetPedInVehicleSeat, vehicle, seat)
+        local seated = ok and tonumber(occupant) or 0
+        if seated == 0 then return seat end
+    end
+    return nil
+end
+
+--- 上车兜底：SetPedIntoVehicle → 校验；不行再 TaskEnterVehicle + 放座（与出租车同结构）。
+local function BusNpcTryBoard(ped, vehicle)
+    local seat = BusNpcFreeSeat(vehicle)
+    if not seat then return false, nil end
+    pcall(SetPedIntoVehicle, ped, vehicle, seat)
+    local ok, occupant = pcall(GetPedInVehicleSeat, vehicle, seat)
+    if ok and tonumber(occupant) == ped then return true, seat end
+    pcall(function()
+        ClearPedTasks(ped)
+        TaskEnterVehicle(ped, vehicle, -1, seat, 1.0, 1, 0)
+        SetPedIntoVehicle(ped, vehicle, seat)
+    end)
+    local okAgain, occupantAgain = pcall(GetPedInVehicleSeat, vehicle, seat)
+    return okAgain and tonumber(occupantAgain) == ped, seat
+end
+
+local function BusNpcTaskWalk(ped, point)
+    if not ped or not point then return end
+    pcall(function()
+        ClearPedTasks(ped)
+        FreezeEntityPosition(ped, false)
+        TaskGoToCoordAnyMeans(ped, point.x, point.y, point.z, 1.5, 0, false, 786603, 0.0)
+    end)
+end
+
+--- 前门世界坐标；车实体失效时返回 nil。
+local function BusNpcDoorCoords(vehicle)
+    if not BusNpcExists(vehicle) then return nil end
+    local ok, coords = pcall(GetOffsetFromEntityInWorldCoords,
+        vehicle, BUS_NPC_DOOR_RIGHT, BUS_NPC_DOOR_FORWARD, 0.0)
+    if ok and coords then
+        return { x = coords.x, y = coords.y, z = coords.z }
+    end
+    return BusNpcCoords(vehicle)
+end
+
+--- 停稳后开始放人：每 BUS_NPC_BOARD_INTERVAL_MS 放一个走向前门。
+local function BusNpcBeginBoarding(session, now)
+    if type(session) ~= 'table' then return end
+    if session.boarding ~= true then
+        session.boarding = true
+        session.nextBoardAt = tonumber(now) or busDwellNowMs()
+    end
+    BusNpcEnsureTick(0)
+end
+
+--- 停稳/到站：先下客（随机 0..车内人数，排除本站刚上车的人）。
+--- 停稳第一拍就先放人下车，上客再按 0.8 s 间隔排队 —— 「每站先下」。
+local function BusNpcAlightAt(session, now)
+    if type(session) ~= 'table' or session.alighted == true then return end
+    session.alighted = true
+    local vehicle = BusNpcVehicle()
+    local candidates = {}
+    for ped, info in pairs(busNpcPassengers) do
+        local since = tonumber(info and info.sinceIndex)
+        if not since or not session.index or since ~= session.index then
+            candidates[#candidates + 1] = ped
+        end
+    end
+    local count = BusNpcAlightCount(#candidates, math.random())
+    local exit = session.station
+        and BusNpcPlatformPoint(session.station, 0, BUS_NPC_ALIGHT_WALK_M) or nil
+    for index = 1, count do
+        local ped = candidates[index]
+        if ped then
+            busNpcPassengers[ped] = nil
+            if vehicle ~= 0 then pcall(TaskLeaveVehicle, ped, vehicle, 0) end
+            local record = {
+                fsm = QuestNpcFsm.NewNpcAlight(now),
+                exit = exit,
+                leaveTaskAt = now,
+            }
+            busNpcLeaving[ped] = record
+            print(('[bus] NPC 下车 站=%s 结果=%s'):format(
+                tostring(session.index or '?'), vehicle ~= 0 and 'ok' or 'no_vehicle'))
+        end
+    end
+    BusNpcEnsureTick(0)
+end
+
+--- 本站会话：站台坐标与站名只从服务端 payload 读。
+local function BusNpcNewSession(data)
+    local station = BusMarkerStation(data.station) or BusMarkerStation(data.coords)
+        or (busMarker and BusMarkerStation(busMarker.station))
+    if not station then return nil end
+    station.h = BusNpcNumber(data.heading,
+        BusNpcNumber(station.h, busMarker and busMarker.station
+            and BusNpcNumber(busMarker.station.h, 0) or 0))
+    busNpcSessionSeq = busNpcSessionSeq + 1
+    return {
+        token = busNpcSessionSeq,
+        stepId = data.stepId,
+        index = BusNpcNumber(data.index, nil),
+        line = data.line,
+        label = data.label,
+        station = station,
+        spawned = false,
+        spawnPending = false,
+        waiting = {},
+        walkers = {},
+        queue = {},
+        boarding = false,
+        nextBoardAt = 0,
+        arrived = false,
+        -- 是否真的进过 60 m：只有「进过站台范围又开走」才清候车人，
+        -- 不能把还在 300 m 外赶来的车误判成「已经开过去」。
+        approached = false,
+    }
+end
+
+--- 新站点节点 / 到站采样：换站时清掉上一站没上车的人（已上车乘客留着）。
+local function BusNpcOnStation(data, now)
+    if type(data) ~= 'table' then return end
+    local session = busNpcSession
+    if session and data.stepId and session.stepId and data.stepId ~= session.stepId then
+        local vehicle = BusNpcVehicle()
+        -- 服务器推进到下一站时车可能还停着：正在走向车门的人多给一点时间，
+        -- 等车真的开走（或 10 s 超时）再删；否则玩家会看到 NPC 半路消失。
+        if session.boarding == true and BusNpcSessionPending(session)
+            and BusNpcNearStation(session, vehicle) then
+            session.retiring = true
+            session.retireDeadline = busDwellNowMs() + 10000
+            busNpcRetiring[#busNpcRetiring + 1] = session
+            BusNpcEnsureTick(0)
+        else
+            BusNpcRetireWaiting(session)
+        end
+        session = nil
+        busNpcSession = nil
+    end
+    if not session then
+        session = BusNpcNewSession(data)
+        if not session then return end
+        busNpcSession = session
+    end
+    local vehicle = BusNpcVehicle()
+    local here = BusNpcCoords(vehicle)
+    if here and session.station then
+        local distance = BusNpcDistance(here, session.station)
+        if distance <= BUS_NPC_SPAWN_RADIUS_M then session.approached = true end
+        if BusNpcShouldSpawn(distance, 0) then BusNpcSpawnWaiting(session) end
+    end
+    return session
+end
+
+--- bus_dwell：进入 60 m / 30 s 内生成；停稳（in_zone 且不快）后开始上客。
+local function BusNpcOnDwell(data, now)
+    if type(data) ~= 'table' then return end
+    -- 迟到的上一站采样不能把下一站的会话顶掉。
+    local current = busNpcSession
+    if current and data.stepId and current.stepId and data.stepId ~= current.stepId then
+        return
+    end
+    local session = BusNpcOnStation(data, now)
+    if not session then return end
+    if type(data.dist_m) == 'number' then
+        if data.dist_m <= BUS_NPC_SPAWN_RADIUS_M then session.approached = true end
+        if session.spawned ~= true and BusNpcShouldSpawn(data.dist_m, data.speed_mps) then
+            BusNpcSpawnWaiting(session)
+        end
+    end
+    local maxSpeed = BusNpcNumber(data.max_speed_mps, 2.0)
+    local speed = BusNpcNumber(data.speed_mps, maxSpeed)
+    if data.in_zone == true and speed <= maxSpeed then
+        -- 先下后上：停稳第一拍就放人下车，再放候车人走向前门。
+        BusNpcAlightAt(session, now)
+        BusNpcBeginBoarding(session, now)
+    end
+end
+
+--- bus_arrived：本站到站成立（兜底下客）；车开走后清掉没上车的人。
+local function BusNpcOnArrived(data, now)
+    if type(data) ~= 'table' then return end
+    local current = busNpcSession
+    if current and data.stepId and current.stepId and data.stepId ~= current.stepId then
+        return   -- 迟到的上一站 bus_arrived
+    end
+    local session = BusNpcOnStation(data, now)
+    if not session then return end
+    session.arrived = true
+    session.arrivedAtMs = tonumber(now) or busDwellNowMs()
+    BusNpcAlightAt(session, now)
+end
+
+--- 推进一个候车人：共享四段 FSM（ped_spawned → walking_to_car → boarding → seated）。
+local function BusNpcUpdateWalker(session, walker, vehicle, door, now)
+    local ped = walker.ped
+    if not BusNpcExists(ped) then
+        session.walkers[ped] = nil
+        busNpcPassengers[ped] = nil
+        return
+    end
+    local pedCoords = BusNpcCoords(ped)
+    local atDoor = door ~= nil and pedCoords ~= nil
+        and BusNpcDistance(pedCoords, door) <= BUS_NPC_WALK_DOOR_M
+    local seated = false
+    if vehicle ~= 0 and type(GetVehiclePedIsIn) == 'function' then
+        local ok, inVehicle = pcall(GetVehiclePedIsIn, ped, false)
+        seated = ok and tonumber(inVehicle) == vehicle
+    end
+    local action = QuestNpcFsm.NpcFsmStep(walker.fsm, now, {
+        driverArrived = true,
+        atDoor = atDoor,
+        seated = seated,
+        vehicleGone = vehicle == 0,
+    })
+    if action == 'walk_to_car' or action == 'walk' then
+        if door and (not walker.door or BusNpcDistance(door, walker.door) > 2.0) then
+            walker.door = door
+            BusNpcTaskWalk(ped, door)
+        end
+    elseif action == 'board' then
+        walker.door = door
+        if vehicle ~= 0 and now >= (walker.boardNextAt or 0)
+            and (walker.boardTries or 0) < 2 then
+            walker.boardTries = (walker.boardTries or 0) + 1
+            walker.boardNextAt = now + 750
+            local ok, seat = BusNpcTryBoard(ped, vehicle)
+            if ok then
+                busNpcPassengers[ped] = {
+                    seat = seat,
+                    sinceIndex = session.index,
+                }
+                session.walkers[ped] = nil
+                session.boarded = (session.boarded or 0) + 1
+                print(('[bus] NPC 上车 站=%s 座位=%s 结果=ok'):format(
+                    tostring(session.index or '?'), tostring(seat or '?')))
+            end
+        end
+    elseif action == 'seated' then
+        busNpcPassengers[ped] = { seat = walker.seat, sinceIndex = session.index }
+        session.walkers[ped] = nil
+    elseif action == 'retry' then
+        walker.boardTries = 0
+        walker.boardNextAt = 0
+        BusNpcTaskWalk(ped, door)
+    elseif action == 'cancel' then
+        print(('[bus] NPC 上车 站=%s 结果=cancel 原因=timeout'):format(
+            tostring(session.index or '?')))
+        BusNpcDeletePed(ped)
+        session.walkers[ped] = nil
+    elseif action == 'wait' and vehicle == 0 then
+        -- 车没了：不留孤儿。
+        BusNpcDeletePed(ped)
+        session.walkers[ped] = nil
+    end
+end
+
+--- 推进下车：TaskLeaveVehicle → 走离车 2–3 m → 淡出删除。
+local function BusNpcUpdateLeaving(ped, record, now)
+    if not BusNpcExists(ped) then
+        busNpcLeaving[ped] = nil
+        return
+    end
+    local vehicle = 0
+    if type(GetVehiclePedIsIn) == 'function' then
+        local ok, current = pcall(GetVehiclePedIsIn, ped, false)
+        vehicle = ok and tonumber(current) or 0
+    end
+    local pedCoords = BusNpcCoords(ped)
+    local atExit = false
+    if record.exit and pedCoords then
+        local dx = pedCoords.x - record.exit.x
+        local dy = pedCoords.y - record.exit.y
+        atExit = dx * dx + dy * dy <= 1.2 * 1.2
+    end
+    local action = QuestNpcFsm.NpcAlightStep(record.fsm, now, {
+        inVehicle = vehicle ~= 0,
+        atExit = atExit,
+    })
+    if action == 'walk_away' then
+        BusNpcTaskWalk(ped, record.exit)
+    elseif action == 'wander' then
+        if not record.wanderStarted then
+            record.wanderStarted = true
+            pcall(function()
+                ClearPedTasks(ped)
+                TaskWanderStandard(ped, 10.0, 10)
+                SetEntityAlpha(ped, 0, false)
+            end)
+        end
+    elseif action == 'delete' or action == 'timeout_delete' then
+        BusNpcDeletePed(ped)
+        busNpcLeaving[ped] = nil
+    end
+end
+
+--- 车开走：本站没上车的人全部删除；已上车乘客继续坐着。
+local function BusNpcCheckDeparture(session, now)
+    if type(session) ~= 'table' then return end
+    local vehicle = BusNpcVehicle()
+    local here = vehicle ~= 0 and BusNpcCoords(vehicle) or nil
+    -- 还没停稳过（候车人只是提前生成）：真的进过 60 m 又开过站（>80 m）才清掉。
+    if session.arrived ~= true and session.boarding ~= true then
+        if session.approached and here and session.station
+            and BusNpcDistance(here, session.station) > 80.0 then
+            BusNpcRetireWaiting(session)
+            busNpcSession = nil
+        end
+        return
+    end
+    local moved = vehicle == 0
+    if vehicle ~= 0 and session.station then
+        if here then
+            moved = BusNpcDistance(here, session.station) > 18.0
+        end
+        if not moved and type(GetEntitySpeed) == 'function' then
+            local ok, speed = pcall(GetEntitySpeed, vehicle)
+            moved = ok and (tonumber(speed) or 0) > 3.0
+        end
+    end
+    if moved then
+        BusNpcRetireWaiting(session)
+        busNpcSession = nil
+    elseif now - (session.arrivedAtMs or now) > 8000 and next(session.waiting) == nil
+        and next(session.walkers) == nil then
+        -- 车还停着但本站也没人等车了：会话收尾，不再空转。
+        busNpcSession = nil
+    end
+end
+
+--- 推进一个会话：停稳后按 ≥0.8 s 间隔放人，再推进所有走位 / 上车的人。
+local function BusNpcRunSession(session, vehicle, door, now)
+    if type(session) ~= 'table' then return end
+    if session.boarding == true then
+        for _, ped in ipairs(session.queue or {}) do
+            if busNpcPassengers[ped] == nil and session.walkers[ped] == nil
+                and BusNpcExists(ped) then
+                if now >= (session.nextBoardAt or 0) then
+                    session.nextBoardAt = now + BUS_NPC_BOARD_INTERVAL_MS
+                    local walker = {
+                        ped = ped,
+                        fsm = QuestNpcFsm.NewNpcFsm(now),
+                    }
+                    session.walkers[ped] = walker
+                    session.waiting[ped] = nil
+                    if door then BusNpcTaskWalk(ped, door) end
+                end
+                break
+            end
+        end
+    end
+    local walkerPeds = {}
+    for ped in pairs(session.walkers) do walkerPeds[#walkerPeds + 1] = ped end
+    for _, ped in ipairs(walkerPeds) do
+        local walker = session.walkers[ped]
+        if walker then BusNpcUpdateWalker(session, walker, vehicle, door, now) end
+    end
+end
+
+--- 增量主循环：SetTimeout 链；没有要动的人时不排下一拍。
+BusNpcTick = function()
+    busNpcTickArmed = false
+    local now = busDwellNowMs()
+    local vehicle = BusNpcVehicle()
+    local door = BusNpcDoorCoords(vehicle)
+    local session = busNpcSession
+    local busy = false
+
+    if type(session) == 'table' then
+        -- 1) 停稳后上客；2) 到站后看车有没有开走。
+        BusNpcRunSession(session, vehicle, door, now)
+        BusNpcCheckDeparture(session, now)
+        if busNpcSession == session and (BusNpcSessionPending(session)
+            or session.arrived or session.spawnPending) then
+            busy = true
+        end
+    end
+
+    -- 2b) 上一站还没上车的人：车仍停在站台就继续走；开走 / 超时才清。
+    for index = #busNpcRetiring, 1, -1 do
+        local old = busNpcRetiring[index]
+        if not BusNpcNearStation(old, vehicle)
+            or now >= (old.retireDeadline or 0)
+            or not BusNpcSessionPending(old) then
+            BusNpcRetireWaiting(old)
+            table.remove(busNpcRetiring, index)
+        else
+            BusNpcRunSession(old, vehicle, door, now)
+            busy = true
+        end
+    end
+
+    -- 4) 下车的人走向站台 2–3 m 后删除。
+    local leavingPeds = {}
+    for ped in pairs(busNpcLeaving) do leavingPeds[#leavingPeds + 1] = ped end
+    for _, ped in ipairs(leavingPeds) do
+        local record = busNpcLeaving[ped]
+        if record then
+            BusNpcUpdateLeaving(ped, record, now)
+            busy = true
+        end
+    end
+
+    if busy or busNpcSession ~= nil or next(busNpcLeaving) ~= nil then
+        local stillBusy = busNpcSession ~= nil and (BusNpcSessionPending(busNpcSession)
+            or busNpcSession.arrived or busNpcSession.spawnPending)
+        if stillBusy or #busNpcRetiring > 0 or next(busNpcLeaving) ~= nil then
+            BusNpcEnsureTick()
+        end
+    end
+end
+
+BusNpcEnsureTick = function(delayMs)
+    if busNpcTickArmed then return end
+    busNpcTickArmed = true
+    SetTimeout(delayMs or BUS_NPC_TICK_MS, BusNpcTick)
+end
+
+-- 资源停止：本地 NPC 实体不清会留在世界里（资源重启后无人认领）。
+AddEventHandler('onResourceStop', function(resourceName)
+    if resourceName ~= GetCurrentResourceName() then return end
+    BusNpcClearAll()
+end)
+
 --- 任务完成 / 失败 / 放弃：client/main.lua 会触发这个本地事件；站内提示必须一起清掉。
 AddEventHandler('quest:client:clearAllNodes', function()
+    -- 任务结束 / 放弃：未上车 + 已上车 + 正在下车的人全部清掉，不留孤儿。
+    BusNpcClearAll()
     busMarker = nil
     busMarkerVehicleNetId = 0
     if not busDwellHud then return end
@@ -627,7 +1348,8 @@ RegisterNetEvent('quest:client:nodeValidator', function(data)
         pcall(function()
             exports['custom-vehicles']:DespawnSpawned(data.plate, data.request_id)
         end)
-        -- 班次结束：站内提示与停靠光标不能留在屏幕上。
+        -- 班次结束：站内提示、停靠光标与 NPC 都不能留在世界里。
+        BusNpcClearAll()
         busMarker = nil
         busMarkerVehicleNetId = 0
         if busDwellHud then
@@ -643,9 +1365,11 @@ RegisterNetEvent('quest:client:nodeValidator', function(data)
         if phase == 'bus_dwell' then
             BusDwellSample(busDwellHud, data, nowMs)
             BusMarkerSample(busMarker, data, nowMs)
+            BusNpcOnDwell(data, nowMs)
         elseif phase == 'bus_arrived' then
             BusDwellArrived(busDwellHud, data, nowMs)
             BusMarkerArrived(busMarker, data, nowMs)
+            BusNpcOnArrived(data, nowMs)
         else
             BusDwellFailure(busDwellHud, data, nowMs)
         end
@@ -658,6 +1382,7 @@ RegisterNetEvent('quest:client:nodeValidator', function(data)
         if not busMarker then busMarker = BusMarkerNew() end
         BusDwellNode(busDwellHud, data, nowMs)
         BusMarkerNode(busMarker, data, nowMs)
+        BusNpcOnStation(data, nowMs)
         busDwellRender(nowMs)
     end
 end)

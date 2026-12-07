@@ -36,6 +36,7 @@ MODULE = BASE / "resources" / "[custom]" / "custom-vehicles"
 SOURCE = QUEST / "server" / "taxi_trip.lua"
 COMMON = QUEST / "server" / "quest_shift_common.lua"
 CLIENT = QUEST / "client" / "quest_taxi_client.lua"
+FSM = QUEST / "client" / "quest_npc_fsm.lua"
 SERVER_MODULE = MODULE / "server" / "spawn_at_spots.lua"
 CLIENT_MODULE = MODULE / "client" / "spawn_at_spots.lua"
 PROBE = Path(__file__).resolve().parent / "fixtures" / "taxi_shift_probe.lua"
@@ -48,6 +49,8 @@ TAXI_RESOURCE_FILES = (
     (COMMON, "server/quest_shift_common.lua"),
     (SOURCE, "server/taxi_trip.lua"),
     (CLIENT, "client/quest_taxi_client.lua"),
+    # #573：NPC 状态机已抽到共享文件，探针从那里抽块真跑。
+    (FSM, "client/quest_npc_fsm.lua"),
 )
 
 run_probe = partial(run_probe_process, PROBE)
@@ -66,6 +69,13 @@ def write_client_mutant(tmp_path: Path, old: str, new: str) -> Path:
     """把 quest_taxi_client.lua 的某个形状替换掉，服务端文件保持原样。"""
     return prepare_mutant(
         tmp_path, TAXI_RESOURCE_FILES, CLIENT, "client/quest_taxi_client.lua", old, new
+    )
+
+
+def write_fsm_mutant(tmp_path: Path, old: str, new: str) -> Path:
+    """把共享 NPC 状态机（#573 抽出）的某个形状替换掉。"""
+    return prepare_mutant(
+        tmp_path, TAXI_RESOURCE_FILES, FSM, "client/quest_npc_fsm.lua", old, new
     )
 
 
@@ -133,7 +143,7 @@ def test_taxi_shift_probe_invariants_hold():
 @pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
 def test_reverse_removing_timeout_retry_makes_probe_red(tmp_path: Path):
     """反向控制（#531）：关掉「超时退回上一段重试一次」后，重试用例必须红。"""
-    resource = write_client_mutant(
+    resource = write_fsm_mutant(
         tmp_path,
         "    if fsm.retryUsed == true then\n"
         "        fsm.state = 'cancelled'\n"

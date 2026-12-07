@@ -1,7 +1,10 @@
 -- server/bus_shift.lua — 公交班次（S5a 发车 / S5b 到站 + 结算）
 --
 -- 一句话：报到后从总站车位发一辆公交，收押金、计时、按四结局回收；
--- S5b（#555）再加「服务端到站判定 + 准点率 + 乘客数 + 6 行账单 + 按准点率发 rep」。
+-- S5b（#555）再加「服务端到站判定 + 准点率 + 乘客数 + 账单 + 按准点率发 rep」。
+-- #573：乘客数不再 roll —— 到站时用座位取证（GetVehicleMaxNumberOfPassengers +
+-- GetPedInVehicleSeat 数非玩家 ped）；相邻两站差值 = 本站 boarded / alighted，
+-- 结算新增「票款」行（上车总人数 × 单客票价），账单 6 行 → 7 行。
 --
 -- 到站判定（服务端权威，不新增 net event）：
 --   每 500 ms 用 SetTimeout 步进采样一次当前驾驶的班次车：
@@ -98,28 +101,25 @@ BusShift.Config = {
     lateTolerance = 0.25,   -- 超过目标 +25% → late
     earlyRatio = 0.40,      -- 早于目标 -40% → early（算准时，但没有额外奖励机制）
 
-    -- ── S5b 6 行账单（unit 全部写在这里，方便对账）────────────────
+    -- ── S5b 账单（unit 全部写在这里，方便对账）────────────────────
+    -- #573 加票款后重新落带（工具反推，不是拍脑袋）：
+    --   静态口径 = 2.5 人/站上车、全部准点；平均乘坐站数按「沿途不下车」=(站数−1)/2
+    --   （客位·站只统计站间段，末站到总站不算「乘坐站数」）；
+    --   南环 9 站：40 + 45×9×1.025 + 135 + 248 + 5 − 71 = 净 $772 → 3,088 $/h；
+    --   西线 20 站：40 + 45×20×1.025 + 300 + 1100 + 9 − 207 = 净 $2,165 → 4,479 $/h。
+    -- 0 新表 / 押金不变；perStop 从 $75 降到 $45，把新增票款压回 3,000–4,500 中技能带。
     fare = {
-        -- #570 实测重定价：S5c 的 $21/站是按「距离 ÷ 54 km/h」估时算的，真机南环
-        -- 4.4 km 要 ≈15 min（有效速度 ≈18 km/h，含进站减速/停稳 3 s/起步/路口），
-        -- 实际只有 ≈1,490 $/h —— 中技能带下限的一半。按实测 15/29 min 重新反推：
-        --   南环：40 + 75×10×1.025 + 150 + 5 − 10% 抽成 = 净 $883 → 3,532 $/h
-        --   西线：40 + 75×21×1.025 + 315 + 9 − 10% 抽成 = 净 $1,812 → 3,749 $/h
-        -- 公式结构、押金 $150、抽成/税都没动；只调起步/站数票价两档。
-        base = 40,            -- 起步
-        perStop = 75,         -- 站数票价 = perStop × 站数 × 票价系数
-        onTimeBonus = 15,     -- 准点奖金 = 准点站数 × onTimeBonus
-        perKm = 1.0,          -- 里程 = 实际里程(km) × perKm
-        commissionRate = 0.10, -- 抽成 = (起步 + 站数 + 里程) × 10%
-        taxRate = 0,          -- 税（保留 0 行，保持 6 行结构）
+        base = 40,             -- 起步
+        perStop = 45,          -- 站数票价 = perStop × 站数 × 票价系数
+        onTimeBonus = 15,      -- 准点奖金 = 准点站数 × onTimeBonus
+        ticketBase = 3,        -- 票款 = 上车总人数 × (ticketBase + ticketPerStop × 平均乘坐站数)
+        ticketPerStop = 2,
+        perKm = 1.0,           -- 里程 = 实际里程(km) × perKm
+        commissionRate = 0.10, -- 抽成 = (起步 + 站数 + 票款 + 里程) × 10%
+        taxRate = 0,           -- 税（保留 0 行，保持 7 行结构）
     },
-    -- 每站按权重 roll 1–4 人；权重和 = 100，平均 2.5 人/站。
-    passengerWeights = {
-        { count = 1, weight = 20 },
-        { count = 2, weight = 30 },
-        { count = 3, weight = 30 },
-        { count = 4, weight = 20 },
-    },
+    -- 座位取证的兜底上限：GetVehicleMaxNumberOfPassengers 不可用时按 47 座扫。
+    passengerSeatFallback = 47,
     -- rep：准点率 ≥ 80% 全额，否则减半（向下取整）。
     repFull = 25,
     repFullAt = 0.80,
@@ -327,35 +327,63 @@ function BusShift.FareCoefficient(passengers, stops)
     return coefficient
 end
 
---- 按权重 roll 本站乘客数（服务端随机；权重表来自 Config.passengerWeights）。
----@param weights table|nil
----@return number 1..4
-function BusShift.RollPassengers(weights)
-    local list = type(weights) == 'table' and weights or BusShift.Config.passengerWeights
-    local total = 0
-    for _, entry in ipairs(list) do
-        local weight = busShiftNumber(entry.weight, 0)
-        local count = math.floor(busShiftNumber(entry.count, 0))
-        if weight > 0 and count >= 1 and count <= 4 then total = total + weight end
+--- 当前车内**非玩家 ped** 数（服务端座位取证）。
+--- 不信任任何客户端上报：遍历 GetVehicleMaxNumberOfPassengers 给的座位，
+--- 用 GetPedInVehicleSeat 读实际乘客，并排除所有玩家 ped（司机 + 搭车的真人）。
+---@param vehicle number
+---@param source number|nil 司机 source（用于拿司机 ped；只做排除，不做身份判定）
+---@return number
+function BusShift.CountPassengers(vehicle, source)
+    local entity = tonumber(vehicle) or 0
+    if entity == 0 then return 0 end
+    local cfg = BusShift.Config
+    local maxSeats = math.max(0, math.floor(
+        busShiftNumber(cfg.passengerSeatFallback, 47)))
+    if type(GetVehicleMaxNumberOfPassengers) == 'function' then
+        local ok, value = pcall(GetVehicleMaxNumberOfPassengers, entity)
+        local number = ok and tonumber(value) or nil
+        if number and number > 0 then maxSeats = math.floor(number) end
     end
-    if total <= 0 then return math.random(1, 4) end
-    local roll = math.random() * total
-    local acc = 0
-    for _, entry in ipairs(list) do
-        local weight = busShiftNumber(entry.weight, 0)
-        local count = math.floor(busShiftNumber(entry.count, 0))
-        if weight > 0 and count >= 1 and count <= 4 then
-            acc = acc + weight
-            if roll <= acc then return count end
+    -- 服务端座位索引 0..max-1（-1 是司机座）；上限 64 防止异常模型把采样拖死。
+    if maxSeats > 64 then maxSeats = 64 end
+
+    local players = {}
+    local driverPed = 0
+    if type(GetPlayerPed) == 'function' then
+        local ok, ped = pcall(GetPlayerPed, tonumber(source) or -1)
+        driverPed = ok and tonumber(ped) or 0
+    end
+    if type(GetPlayers) == 'function' then
+        local ok, list = pcall(GetPlayers)
+        if ok and type(list) == 'table' then
+            for _, playerId in ipairs(list) do
+                local pedOk, ped = pcall(GetPlayerPed, tonumber(playerId) or -1)
+                ped = pedOk and tonumber(ped) or 0
+                if ped ~= 0 then players[ped] = true end
+            end
         end
     end
-    return 1
+
+    local count = 0
+    for seat = 0, maxSeats - 1 do
+        local ok, occupant = pcall(GetPedInVehicleSeat, entity, seat)
+        local ped = ok and tonumber(occupant) or 0
+        if ped ~= 0 and ped ~= driverPed and players[ped] ~= true then
+            count = count + 1
+        end
+    end
+    return count
 end
 
---- 6 行账单（纯计算）：起步 / 站数票价 / 准点奖金 / 里程 / 抽成 / 税。
---- 每行先取整再求和，净额 = 6 行之和；日志与回执用同一份 rows。
----@param parts table { stops, onTimeStops, passengers, distanceM }
----@return table receipt { rows, net, commission, coefficient, ... }
+--- 7 行账单（纯计算）：起步 / 站数票价 / 准点奖金 / 票款 / 里程 / 抽成 / 税。
+--- 票款 = 上车总人数 × (ticketBase + ticketPerStop × 平均乘坐站数)；
+--- 平均乘坐站数 = 客位·站（站间段的车内人数之和）÷ 上车总人数；
+--- 末站采样代表「末站 → 总站」的回场段，不算乘客坐过的站数。
+--- 静态估算（探针 / quest_econ）不传 passengerStops 时按「2.5 人/站、沿途不下车」
+--- 回退到 (站数−1)/2 —— 只影响计划值，真机结算永远用实测。
+--- 每行先取整再求和，净额 = 7 行之和；日志与回执用同一份 rows。
+---@param parts table { stops, onTimeStops, passengers, passengerStops, distanceM }
+---@return table receipt { rows, net, commission, coefficient, ticketFare, ... }
 function BusShift.ComputeFare(parts)
     parts = type(parts) == 'table' and parts or {}
     local cfg = BusShift.Config.fare
@@ -366,20 +394,33 @@ function BusShift.ComputeFare(parts)
     local distanceM = math.max(0, busShiftNumber(parts.distanceM, 0))
     local coefficient = BusShift.FareCoefficient(passengers, stops)
 
+    local passengerStops = math.max(0, busShiftNumber(parts.passengerStops, 0))
+    if passengers > 0 and passengerStops <= 0 then
+        passengerStops = passengers * math.max(0, stops - 1) / 2
+    end
+    local averageRideStops = passengers > 0 and (passengerStops / passengers) or 0
+    local ticketFare = busShiftMoney(passengers
+        * (busShiftNumber(cfg.ticketBase, 3)
+            + busShiftNumber(cfg.ticketPerStop, 2) * averageRideStops))
+
     local base = busShiftMoney(cfg.base)
     local stopFare = busShiftMoney(cfg.perStop * stops * coefficient)
     local onTimeBonus = busShiftMoney(cfg.onTimeBonus * onTimeStops)
     local distanceFare = busShiftMoney(cfg.perKm * distanceM / 1000)
+    -- 票款走进服务收入，和站数/里程一起算抽成；准点奖金仍不抽成。
     local commission = busShiftMoney(
-        (base + stopFare + distanceFare) * cfg.commissionRate)
+        (base + stopFare + ticketFare + distanceFare) * cfg.commissionRate)
     local tax = busShiftMoney(
-        (base + stopFare + onTimeBonus + distanceFare) * (cfg.taxRate or 0))
-    local net = base + stopFare + onTimeBonus + distanceFare - commission - tax
+        (base + stopFare + onTimeBonus + ticketFare + distanceFare)
+            * (cfg.taxRate or 0))
+    local net = base + stopFare + onTimeBonus + ticketFare + distanceFare
+        - commission - tax
 
     local rows = {
         { id = 'base', label = '起步', amount = base, kind = 'in' },
         { id = 'stops', label = '站数票价', amount = stopFare, kind = 'in' },
         { id = 'punctuality', label = '准点奖金', amount = onTimeBonus, kind = 'in' },
+        { id = 'ticket', label = '票款', amount = ticketFare, kind = 'in' },
         { id = 'distance', label = '里程', amount = distanceFare, kind = 'in' },
         { id = 'commission', label = '抽成', amount = -commission, kind = 'out' },
         { id = 'tax', label = '税', amount = -tax, kind = 'out', muted = tax == 0 },
@@ -388,10 +429,13 @@ function BusShift.ComputeFare(parts)
     return {
         rows = rows,
         net = net,
-        gross = base + stopFare + onTimeBonus + distanceFare,
+        gross = base + stopFare + onTimeBonus + ticketFare + distanceFare,
         commission = commission,
         tax = tax,
         coefficient = coefficient,
+        ticketFare = ticketFare,
+        averageRideStops = averageRideStops,
+        passengerStops = passengerStops,
         stops = stops,
         onTimeStops = onTimeStops,
         passengers = passengers,
@@ -634,6 +678,8 @@ function BusShift.SpawnShiftBus(citizenid, questId)
         depositState = deposit > 0 and 'held' or 'none',
         stopSteps = stopSteps,
         lineName = busShiftLineName(questId, stopSteps),
+        -- #573：发车时车内没有 NPC；之后每个到站采样与上一拍比较。
+        passengerCount = 0,
     }
     Shifts[key] = record
     ByCitizen[citizenid] = record
@@ -1139,8 +1185,9 @@ end
 ---@param watch table
 ---@param nowMs number
 ---@param source number|nil
+---@param vehicle number|nil 本拍到站采样用的班次车实体（座位取证）
 ---@return boolean
-local function busShiftCompleteArrival(record, watch, nowMs, source)
+local function busShiftCompleteArrival(record, watch, nowMs, source, vehicle)
     local cfg = BusShift.Config
     local stops = record.stopSteps or busShiftStopSteps(record.questId)
     record.stopSteps = stops
@@ -1156,7 +1203,12 @@ local function busShiftCompleteArrival(record, watch, nowMs, source)
     local targetMs = prevMs
         + (distanceM * cfg.roadFactor / cfg.scheduleSpeedMps) * 1000
     local timingClass, onTime = BusShift.ClassifyTiming(enteredAtMs, targetMs)
-    local passengers = BusShift.RollPassengers(cfg.passengerWeights)
+    -- #573：人数只认服务端座位取证。相邻两站的差值 = 本站 boarded / alighted。
+    local passengers = BusShift.CountPassengers(vehicle, source or record.source)
+    local previous = math.max(0, busShiftNumber(record.passengerCount, 0))
+    local boarded = math.max(0, passengers - previous)
+    local alighted = math.max(0, previous - passengers)
+    record.passengerCount = passengers
     local arrivedAt = os.time() - math.floor(dwellSec + 0.5)
 
     local arrival = {
@@ -1167,6 +1219,8 @@ local function busShiftCompleteArrival(record, watch, nowMs, source)
         onTime = onTime,
         timingClass = timingClass,
         passengers = passengers,
+        boarded = boarded,
+        alighted = alighted,
     }
     record.arrivals = record.arrivals or {}
     record.arrivals[watch.index] = arrival
@@ -1177,10 +1231,10 @@ local function busShiftCompleteArrival(record, watch, nowMs, source)
     record.watchToken = (tonumber(record.watchToken) or 0) + 1
 
     busShiftLog('到站', record.citizenid, (
-        '线=%s 站=%d/%d 站名=%s 停靠=%.1fs 准点=%s 乘客=%d'):format(
+        '线=%s 站=%d/%d 乘客=+%d/-%d 车内=%d 站名=%s 停靠=%.1fs 准点=%s'):format(
         tostring(stop.line or record.lineName or record.questId),
-        watch.index, busShiftStopCount(stops), tostring(stop.label or watch.stepId),
-        dwellSec, tostring(onTime), passengers))
+        watch.index, busShiftStopCount(stops), boarded, alighted, passengers,
+        tostring(stop.label or watch.stepId), dwellSec, tostring(onTime)))
 
     local progress = {
         arrivedAt = arrivedAt,
@@ -1188,6 +1242,8 @@ local function busShiftCompleteArrival(record, watch, nowMs, source)
         onTime = onTime,
         timingClass = timingClass,
         passengers = passengers,
+        boarded = boarded,
+        alighted = alighted,
     }
     local advancedOk = false
     if type(QuestManager) == 'table' and type(QuestManager.AdvanceStep) == 'function' then
@@ -1348,7 +1404,7 @@ function BusShift.ArrivalTick(record, token)
         if not watch.enteredAtMs then watch.enteredAtMs = nowMs end
         local elapsedSec = math.max(0, (nowMs - watch.enteredAtMs) / 1000)
         if elapsedSec >= cfg.dwellSec then
-            busShiftCompleteArrival(record, watch, nowMs, source)
+            busShiftCompleteArrival(record, watch, nowMs, source, observed)
             return
         end
         -- 500 ms 心跳带一次已连续停稳秒数；客户端只画文案 / 停靠光标，不据此推进。
@@ -1459,7 +1515,7 @@ function BusShift.HandleShiftTimeout(citizenid, questId)
 end
 
 -- ==============================================================
--- S5b 结算（6 行账单 + 按准点率发 rep）
+-- S5b 结算（7 行账单 + 按准点率发 rep）
 -- ==============================================================
 
 --- 正常交班的唯一结算入口：钱走 Player.Functions.AddMoney('bank')，rep 走 AddRep。
@@ -1480,20 +1536,36 @@ function BusShift.SettleShiftFare(citizenid, questId)
     local totalStops = busShiftStopCount(stops)
     local arrivals = record.arrivals or {}
     local onTimeStops = 0
-    local passengers = 0
+    local passengers = 0          -- 上车总人数（各站 boarded 之和）
+    local passengerStops = 0      -- 客位·站（每次到站的车内人数之和）
     for index = 1, totalStops do
         local arrival = arrivals[index]
         if type(arrival) == 'table' then
             if arrival.onTime == true then onTimeStops = onTimeStops + 1 end
-            passengers = passengers + (tonumber(arrival.passengers) or 0)
+            passengers = passengers + math.max(0,
+                busShiftNumber(arrival.boarded, busShiftNumber(arrival.passengers, 0)))
+            -- 末站之后的采样是回总站段，不算「乘坐站数」。
+            if index < totalStops then
+                passengerStops = passengerStops
+                    + math.max(0, busShiftNumber(arrival.passengers, 0))
+            end
         end
     end
+
+    -- 最后一站之后才上车的人不会出现在任何一次到站采样里：交班前再取一次证，
+    -- 只把「净增」补进上车总人数（负数说明有人提前下车，不影响票款）。
+    local finalVehicle = busShiftShiftVehicle(record)
+    local finalCount = BusShift.CountPassengers(finalVehicle, record.source)
+    local lateBoarded = math.max(0, finalCount - (tonumber(record.passengerCount) or 0))
+    passengers = passengers + lateBoarded
+    record.passengerCount = finalCount
 
     local distanceM = tonumber(record.odometerM) or 0
     local fare = BusShift.ComputeFare({
         stops = totalStops,
         onTimeStops = onTimeStops,
         passengers = passengers,
+        passengerStops = passengerStops,
         distanceM = distanceM,
     })
 
@@ -1537,6 +1609,9 @@ function BusShift.SettleShiftFare(citizenid, questId)
             stops = totalStops,
             on_time_stops = onTimeStops,
             passengers = passengers,
+            passenger_stops = passengerStops,
+            average_ride_stops = fare.averageRideStops,
+            ticket_fare = fare.ticketFare,
             punctuality = totalStops > 0 and (onTimeStops / totalStops) or 0,
             rep = rep,
             fare_coefficient = fare.coefficient,
@@ -1548,14 +1623,17 @@ function BusShift.SettleShiftFare(citizenid, questId)
         if issued then receipt = issued end
     end
 
-    -- 日志字段必须与 6 行一一对应（真机验收要能凭这一行复算净额）；
-    -- S5c 在前面补线路名与站数，金额字段口径不变。
+    -- 日志字段必须与 7 行一一对应（真机验收要能凭这一行复算净额）；
+    -- 顺序：起步 / 站数 / 准点 / 票款 / 里程 / 抽成 / 税。
     busShiftLog('结算', citizenid, ('线=%s 总站数=%d 起步=$%.0f 站数=$%.0f 准点=$%.0f '
-        .. '里程=$%.0f 抽成=$%.0f 税=$%.0f 净=$%.0f 准点率=%d/%d 乘客=%d 里程=%.1fkm'):format(
+        .. '票款=$%.0f 里程=$%.0f 抽成=$%.0f 税=$%.0f 净=$%.0f '
+        .. '准点率=%d/%d 乘客=%d 均乘=%.1f站 里程=%.1fkm'):format(
         tostring(record.lineName or (template and template.lineName) or questId), totalStops,
         fare.rows[1].amount, fare.rows[2].amount, fare.rows[3].amount,
-        fare.rows[4].amount, -fare.rows[5].amount, -fare.rows[6].amount,
-        fare.net, onTimeStops, totalStops, passengers, distanceM / 1000))
+        fare.rows[4].amount, fare.rows[5].amount,
+        -fare.rows[6].amount, -fare.rows[7].amount,
+        fare.net, onTimeStops, totalStops, passengers,
+        fare.averageRideStops, distanceM / 1000))
 
     QuestShiftCommon.Notify(
         Player and Player.PlayerData and Player.PlayerData.source,

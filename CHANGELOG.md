@@ -39,6 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   诊断限频）+ 1 条反向注入（去掉车牌判定必须红）。
 
 ### Added
+- **公交 NPC 乘客上下客 + 票款结算（#573）**：复用出租车四段 FSM（抽到
+  `T-CityLite.base/resources/[custom]/custom-quest/client/quest_npc_fsm.lua`，
+  出租车 / 公交共用同一套超时与重试口径）；站台按市中心
+  权重生成 0–3 名候车 NPC，停稳后每 ≥0.8 s 一人走向前门，到站随机下客并走离 2–3 m，
+  车走 / 任务结束 / 掉线清场。0 新 net event：服务端在 ArrivalTick 用
+  `GetVehicleMaxNumberOfPassengers` + `GetPedInVehicleSeat` 按座位取证，相邻两站差值
+  写 `乘客=+N/-M`；结算新增第 4 行「票款」= 上车总人数 × ($3 + $2 × 实测平均乘坐
+  站数)，账单 6 行 → 7 行。为把新增收入压回中技能带，`perStop` $75 → $45；南环 /
+  西线计划净额 $772 / $2,165（3,088 / 4,479 $/h），`quest_econ --check` 全绿。
+  探针新增 3 人上车 / 1 人下车 / 0 人票款 0，以及「改用客户端人数」「票款固定值」
+  两条反向用例。
 - **公交双环线 S5c（epic #473，承接 #568）**：`bus_v1_city` 换成南环 10 站闭环
   （总站 Textile City Bus Depot `465.98,-632.11,28.5`），新增 `bus_v2_west` 西线 21 站；
   站表带 `h`（行驶朝向，不是 prop 旋转）与 `side`（本向/对向），返程对向站按同路口

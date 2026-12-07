@@ -129,8 +129,9 @@ client_scripts {
     'client/quest_entity_placement.lua',     -- v0.10: placement 节点客户端
     'client/quest_hotdog_client.lua',        -- S2: 热狗推车生成/推车/摆放预览（服务端 quest_booth.lua 裁决）
     'client/quest_hotdog_vendor_client.lua', -- S4: 顾客报价 / 玩家购买 / 摊位状态条（原生 DrawText）
+    'client/quest_npc_fsm.lua',              -- #573：出租车 / 公交共用的 NPC 上下车状态机（纯函数）
     'client/quest_taxi_client.lua',          -- S4 #480：出租车行程 HUD（CEF，中文走 NUI）
-    'client/quest_bus_client.lua',           -- S5a #554：公交发车（复用 route stop 通道，0 新 net event）
+    'client/quest_bus_client.lua',           -- S5a #554：公交发车 + #573 NPC 上下客（复用 route stop 通道，0 新 net event）
     'client/quest_cargo_damage.lua',
 }
 
