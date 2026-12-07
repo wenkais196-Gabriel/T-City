@@ -320,11 +320,15 @@ local function failPendingSpawn(request, reason)
     print(('[vehicles] 发车失败 车牌=%s 原因=%s 服务端已删=%d'):format(
         tostring(request.plate), tostring(reason), deleted))
     if type(request.cb) == 'function' then
-        pcall(request.cb, false, tostring(reason), 0, {
+        local okCb, cbErr = pcall(request.cb, false, tostring(reason), 0, {
             requestId = request.requestId,
             plate = request.plate,
             deleted = deleted,
         })
+        if not okCb then
+            print(('[vehicles] 发车回调异常 车牌=%s 原因=%s 错误=%s'):format(
+                tostring(request.plate), tostring(reason), tostring(cbErr)))
+        end
     end
 end
 
@@ -361,7 +365,7 @@ finishPendingSpawn = function(request, entity, via)
         request.plate, request.spotIndex or 0, tostring(netId), tostring(via),
         keyOk and 'ok' or 'none'))
     if type(request.cb) == 'function' then
-        pcall(request.cb, true, request.plate, netId, {
+        local okCb, cbErr = pcall(request.cb, true, request.plate, netId, {
             entity = entity,
             netId = netId,
             plate = request.plate,
@@ -371,6 +375,10 @@ finishPendingSpawn = function(request, entity, via)
             via = via,
             requestId = request.requestId,
         })
+        if not okCb then
+            print(('[vehicles] 发车回调异常 车牌=%s 来源=%s 错误=%s'):format(
+                tostring(request.plate), tostring(via), tostring(cbErr)))
+        end
     end
 end
 
@@ -572,6 +580,21 @@ local function spawnAtSpots(model, spots, opts, cb)
     pcall(TriggerClientEvent, request.requestEvent, source, payload)
     print(('[vehicles] 发车请求 玩家=%d 车牌=%s 车位=%d 模型=%s 窗口=%dms'):format(
         source, plate, spotIndex, tostring(model), request.clientTimeoutMs))
+
+    -- 2026-12-07 真机（公交）：不要把「开始找车」押在客户端回报上。
+    -- 车是客户端造的，服务端 1–2 拍就能按车牌看到；原来只有回报到达才开复验链，
+    -- bus 的上行回报在这条链上不落地 → 玩家要等满 20 s 才靠 timeout 兜底拿到钥匙，
+    -- 感受就是「车早早出来了，车门要过很久才开」。这里请求一发出就起复验链，
+    -- 回报到达只是提前命中，不是唯一路径（taxi 一直走的就是这条快路）。
+    -- 仅调用方显式要求时启用（bus 的上行回报不落地，必须自带复验；
+    -- taxi 走自己的回报通道且探针已按「回报驱动」钉死，不开）。
+    if SetTimeout and opts.eagerVerify then
+        request.verifyDeadline = GetGameTimer() + request.verifyTimeoutMs
+        -- 先给客户端回报 1.5 s 的优先权：回报到了走原路（更快、带 netId），
+        -- 没到再从车牌自己找 —— 两步都不依赖对方。
+        local firstPoll = math.max(tonumber(request.pollMs) or 0, 1500)
+        SetTimeout(firstPoll, function() verifySpawn(request, 0) end)
+    end
 
     if SetTimeout then
         SetTimeout(request.clientTimeoutMs, function()
