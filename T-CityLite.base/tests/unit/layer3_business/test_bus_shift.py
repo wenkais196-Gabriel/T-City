@@ -342,8 +342,12 @@ def test_bus_abandon_hook_reaches_phone_export_path():
     assert "shift_abandoned" in server_src
 
 
-def test_bus_spawn_delegates_to_module_and_bus_bay_command_is_gated():
-    """生成序列在 custom-vehicles；/bus_bay_here 只在 agent_devcmd_enabled=1 时注册。"""
+def test_bus_spawn_delegates_to_module_and_bus_bay_command_is_always_available():
+    """生成序列在 custom-vehicles；/bus_bay_here 只读坐标，永远注册（不吃 devcmd 门）。
+
+    2026-12-07 真机：它原本挂在 agent_devcmd_enabled 后面，默认关 → 玩家在 F8 敲了毫无反应
+    （FiveM 对不存在的命令不提示）。只读命令不该和 devcmd（可执行任意命令）共用一个门。
+    """
     server_src = SERVER.read_text(encoding="utf-8")
     client_src = CLIENT.read_text(encoding="utf-8")
     module_client = CLIENT_MODULE.read_text(encoding="utf-8")
@@ -356,9 +360,12 @@ def test_bus_spawn_delegates_to_module_and_bus_bay_command_is_gated():
     )
     assert "CreateVehicle(" not in client_src, "quest 客户端不该自己写生成逻辑"
 
-    gate = "if GetConvar('agent_devcmd_enabled', '0') == '1' then"
-    assert gate in client_src
-    assert client_src.index(gate) < client_src.index("RegisterCommand('bus_bay_here'")
+    # /bus_bay_here 不许再被 convar 门包住（反向校验：谁把门加回去，这条就红）
+    bay_index = client_src.index("RegisterCommand('bus_bay_here'")
+    window = client_src[max(0, bay_index - 600):bay_index]
+    assert "if GetConvar('agent_devcmd_enabled'" not in window, (
+        "/bus_bay_here 又被 devcmd 开关包住了 —— 玩家在 F8 会敲了没反应"
+    )
     assert "'^bus_bay_here$'" in agent_src, "devcmd 白名单没放行 /bus_bay_here"
 
     for forbidden in ("MySQL", "QuestDB", "Wait(", "while true"):
