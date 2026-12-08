@@ -189,6 +189,12 @@ S2 只做影子，不切换任何判定。落地口径：
 把「组织」从 config 映射变成 `identity_org` / `identity_org_member` 实体；支持 1 主 + N 兼职；
 资产按 `org_id`；`PlayerData.job/gang` 变成主职投影。
 
+口径修正（D12–D15）：2026-12-08 实测
+`T-CityLite.base/resources/[custom]/custom-career/configs.lua` 是
+**19 个 job 组织（覆盖 21 个 job 名，lscustoms 有 mechanic / mechanic2 / mechanic3）
++ 6 个帮派组织 = 25 条组织实体**；设计稿里的「25」指组织条数，「21」指 job 名数。
+不改 qb-management；成员行由 qb-core 的 `OnJobUpdate` / `OnGangUpdate` 事件镜像。
+
 ### 依赖 / 并行
 
 - 依赖 S1；可与 S2/S4 并行。
@@ -212,19 +218,27 @@ S2 只做影子，不切换任何判定。落地口径：
 ### 任务
 
 1. 迁移 + fixture + table_owners + cross-resource 登记。
-2. 把 25 个 config 组织 1:1 迁入 `identity_org`；agency 作为 type=`agency` 的 org 预置。
+2. 把 19 个 job 组织（覆盖 21 个 job 名）+ 6 个帮派组织 = 25 条 config 组织 1:1 迁入
+   `identity_org`；`job_name` / `gang_name` 各自 UNIQUE，多 job 组织（lscustoms）只存规范
+   job（jobs[1]），其余 job 由种子里的 `jobs` 列表参与匹配。
 3. 回填每个玩家的 `job` → 一条 job 成员；`gang != none` → 一条 gang 成员；`is_primary` 取 job。
+   启动时先 upsert 组织种子，再分页扫 `players` 回填成员行。
 4. `Identity.GetOrgMembership(src, orgId)` 导出；custom-storage / custom-industry 的访问判定改调它。
-5. qb-management 的 hire/fire/rank/transfer 改调 `Identity` 的成员服务；旧事件保留为桥接。
-6. 投影：`PlayerData.job` 取主职；`PlayerData.gang` 取 gang 成员；多组织时非主职不覆盖 job。
-7. 测试：多组织、主职唯一、资产不串仓、非 boss 不能改他人 rank、退组织不丢资产。
+   **未命中 / member=false / 服务未就绪一律回退 legacy**，identity 的 deny 不是硬拒绝。
+5. **不改 qb-management**：qb-core 仍是 job/gang 唯一写者；identity 只监听
+   `QBCore:Server:OnJobUpdate` / `OnGangUpdate` 把变化镜像成成员行（D13）。
+6. 投影：`metadata.identity.orgs` = `{ org_id, post, rank, is_primary }`（主职在前）；
+   `PlayerData.job` 仍由 qb-core 写，S3 不接管。
+7. 测试：多组织、主职唯一、种子不漂移、读者命中/回退、退组织写 left 不删行。
 
 ### 验收
 
 ```bash
 cd T-CityLite.base
-uv run --with pytest python -m pytest tests/unit/layer3_business/test_identity_org.py -q
-uv run --with pytest python -m pytest tests/architecture/test_cross_resource_writes.py tests/architecture/test_fixture_schema.py -q
+uv run --with pytest python -m pytest tests/unit/layer3_business/test_identity_org.py \
+    tests/unit/layer3_business/test_identity_core.py -q
+uv run --with pytest python -m pytest tests/architecture/test_cross_resource_writes.py \
+    tests/architecture/test_fixture_schema.py -q
 ```
 
 真机：给测试角色加两条组织成员（主职 + 兼职）→ `job` 显示主职、两个组织仓库都能开、
@@ -234,15 +248,16 @@ uv run --with pytest python -m pytest tests/architecture/test_cross_resource_wri
 
 | 注入 | 期望 |
 |---|---|
-| 删掉 `is_primary` 唯一约束 | 双主职用例红 |
-| 资产查询按 `job.name` 而不是 `org_id` | 多组织串仓用例红 |
-| 退组织时删个人资产 | 资产归属用例红 |
-| 非 boss 改 rank 不校验 | 授权用例红 |
+| 删掉 `active_primary` 唯一键 | 主职唯一用例红（`test_reverse_migration_checker_detects_missing_active_primary_unique`） |
+| 删一个 org 种子 | 种子一致性用例红（`test_probe_reverse_injection_missing_seed`） |
+| storage 把 identity deny 直接拒绝 | legacy 回退用例红（`test_storage_reverse_injection_identity_deny_breaks_legacy`） |
+| industry 把 identity deny 直接拒绝 | legacy 回退用例红（`test_industry_reverse_injection_identity_deny_breaks_legacy`） |
 
 ### 不做
 
 - 不做组织创建/解散 UI。
 - 不做产业数值/金库逻辑改动。
+- 不改 qb-management（hire/fire/rank/transfer 留到后续切片）。
 - 不改银行账户模型（只把 owner 从 job 名换成 org_id 的适配留到 S7）。
 
 ---

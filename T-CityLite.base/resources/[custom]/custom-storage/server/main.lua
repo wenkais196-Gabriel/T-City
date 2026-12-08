@@ -33,6 +33,15 @@ function OrgStorage.CanAccess(source, orgId)
     local org = GetOrgConfig(orgId)
     if not org then return false, '组织不存在: ' .. tostring(orgId) end
 
+    -- S3 / D15：迁移期双读。identity 命中（member=true）直接用；
+    -- member=false / 调用失败 / 服务未就绪都回退 legacy —— identity 的 deny 不是硬拒绝。
+    local identityOk, identityMembership = pcall(function()
+        return exports['core-identity']:service_identity_GetOrgMembership(source, orgId)
+    end)
+    if identityOk and type(identityMembership) == 'table' and identityMembership.member == true then
+        return true, nil
+    end
+
     if org.type == 'gang' then
         local gang = Player.PlayerData.gang
         if gang and gang.name == org.gang then return true, nil end

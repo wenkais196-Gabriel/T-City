@@ -452,7 +452,11 @@ custom-industry 的 `OrgWhitelist`（只列 2 个组织）。新增一个机关�
 - 每个玩家的 `job` 生成一条 `identity_org_member`（type=job，post=job.name，rank=grade.name）。
 - `gang` 非 `none` 时生成第二条（type=gang）。
 - `is_primary` 取 job。
-- 现有 25 个组织 1:1 迁入 `identity_org`；agency 作为 type=`agency` 的 org 加入。
+- 2026-12-08 实测：**19 个 job 组织（覆盖 21 个 job 名，lscustoms 有 mechanic /
+  mechanic2 / mechanic3）+ 6 个帮派组织 = 25 条** config 组织 1:1 迁入 `identity_org`；
+  agency 作为 type=`agency` 的 org 加入（S6）。
+- `job_name` / `gang_name` 是 job/gang → org 的唯一映射（各自 UNIQUE）；多 job 组织只存
+  规范 job（jobs[1]），其余 job 由种子配置的 `jobs` 列表参与匹配。
 - 迁移脚本幂等：`INSERT ... ON DUPLICATE KEY UPDATE` + `ref`；重复执行不翻倍。
 
 ---
@@ -465,8 +469,8 @@ custom-industry 的 `OrgWhitelist`（只列 2 个组织）。新增一个机关�
 |---|---|---|---|
 | `identity_office` | `office_id` PK；`ref` UNIQUE；`(citizenid, active_branch)` UNIQUE | branch、agency、rank、jurisdiction、status、issued_by、issued_at、expires_at、removed_reason | identity service |
 | `identity_qualification` | `id` PK；`ref` UNIQUE；`(citizenid, qual_id)` UNIQUE | kind、level、status、issuer、issued_at、expires_at、evidence_ref | identity service / issuer |
-| `identity_org` | `org_id` PK | label、type、parent_org_id、status | admin / migration |
-| `identity_org_member` | `(org_id, citizenid)` PK；`(citizenid, is_primary)` 生成列 UNIQUE | post、rank、status、joined_at、left_at、is_primary | org boss / identity service |
+| `identity_org` | `org_id` PK；`job_name` / `gang_name` 各自 UNIQUE | label、type、parent_org_id、status | admin / migration |
+| `identity_org_member` | `ref` UNIQUE；`(org_id, citizenid)` UNIQUE；`(citizenid, active_primary)` 生成列 UNIQUE | post、rank_name、status、joined_at、left_at、is_primary | org boss / identity service / event mirror |
 | `authority_audit` | `id` PK；`ref` UNIQUE | actor_citizenid、actor_office_id、verb、target_type、target_id、decision、reason、context_json、created_at | identity service |
 
 S1 只建 `identity_office` 表、不写任何行（决策 D8）：S1 还没有 org/agency/jurisdiction，
@@ -520,9 +524,16 @@ MariaDB 允许多个 NULL，于是「每分支最多一个 active office」由 D
 
 ### 9.3 org membership
 
-- 唯一写者：identity service（qb-management 作为适配器调用）。
+- 唯一写者：identity service。S3 不让 qb-management 改调；qb-core 仍是 job/gang 的写者，
+  identity 只监听 `QBCore:Server:OnJobUpdate` / `OnGangUpdate` 镜像成员行（D13）。
 - 非法转移：同一 org 双 active、同一玩家双 primary、owner 转让给自己、非 boss 改他人 rank。
+  `active_primary` 生成列 + `UNIQUE(citizenid, active_primary)` 由 DB 兜底双 primary。
 - 退出：`active → left`，写 `left_at`；资产仍归 org，不归个人。
+- 重新加入：`left → active` 必须换新 `ref`（旧 ref 重放会被拒绝），
+  防止离职期间的历史事件把成员关系“复活”。
+- 读取回退：DB 无 active 行时，`GetOrgMembership` 用 `job.name` / `gang.name` 与
+  `identity_org.job_name` / `gang_name`（及多 job 组织的 `jobs` 列表）匹配，返回
+  `source='legacy'`；读者不把 identity 的 deny 当硬拒绝（D15）。
 
 ---
 

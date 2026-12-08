@@ -15,7 +15,7 @@ plan_status: 1
 ```plan-status
 S1 | wip | - | 2026-12-08
 S2 | todo | - | -
-S3 | todo | - | -
+S3 | wip | - | 2026-12-08
 S4 | todo | - | -
 S5 | todo | - | -
 S6 | todo | - | -
@@ -44,6 +44,10 @@ S8 | todo | - | -
 | **D8** | S1 的 office 回填 | **只建表，0 行** | S1 没有 org/agency/jurisdiction；回填会造「无 org 绑定的孤儿权力」（设计 §4.4） | office 行由 S6 的任命服务写入 |
 | **D9** | legacy 资质映射 | `driver→drive.light`、`heavy→drive.heavy`、`pilot→air.fixed`、`boat→boat`、`weapon→weapon`、`hazmat→hazmat`；`held→active`，`unclaimed` 不建行，`suspended/revoked` 原样；`business` 不回填；`driver` 标 `grandfathered=1` | 现有语义能一一对上；`business` 没有消费点 | 新增资质先登记 `Config.QuaidCatalog` |
 | **D10** | S1 对账范围 | **只对账 qualification**；job/gang→office 留给 S6 | S1 不建 office 行（D8），对账没有可比对象 | S6 增加 office 对账 |
+| **D12** | 组织种子与映射 | 种子放 `T-CityLite.base/resources/[system]/core-identity/config/orgs.lua`：**19 个 job 组织（覆盖 21 个 job 名）+ 6 个帮派 = 25 条**；`identity_org` 增 `job_name` / `gang_name`（各自 UNIQUE） | 映射必须有唯一事实源，回填与回退共用同一份。2026-12-08 实测 config 是 25 条组织；「21」是 job 名数（lscustoms 有 3 个 job），不是组织数 | 新增组织先改 config/orgs.lua，再跑种子漂移测试 |
+| **D13** | 成员写入方式 | **不改 qb-management**；qb-core 仍是 job/gang 唯一写者，identity 只监听 `QBCore:Server:OnJobUpdate` / `OnGangUpdate` 镜像成员行；读取未命中时回退 `job.name` / `gang.name` 与种子映射匹配 | 重写 hire/fire/transfer 的 blast radius 太大；事件镜像 + 读回退能保持行为不变 | qb-management 改调 `Identity.SyncMember` 时再收口 |
+| **D14** | 主职唯一 | DB 兜底：`active_primary = IF(status='active' AND is_primary=1, 1, NULL)` 生成列 + `UNIQUE(citizenid, active_primary)`；`UNIQUE(org_id, citizenid)` 保证同组织一条 | 双主职/重复成员不能靠 Lua 先读后写 | 删除生成列前必须先在服务层加锁 |
+| **D15** | 读者改造 | `custom-storage` / `custom-industry` 先调 `exports['core-identity']:service_identity_GetOrgMembership(src, orgId)`；**未命中（nil / member=false / 服务未就绪）再走原 config 判定** | 迁移期双读；identity 的 deny 不能当硬拒绝，否则未回填的组织会立刻失去仓库/产业访问 | S5 把生产门禁完全切到 identity 后再删 legacy 分支 |
 
 决策写进 `CHANGELOG.md` 与设计稿 §16；若你要改，改的是参数与顺序，不是目标模型。
 

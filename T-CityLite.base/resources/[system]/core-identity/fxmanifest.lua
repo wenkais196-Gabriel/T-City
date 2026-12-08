@@ -9,8 +9,8 @@ fx_version 'cerulean'
 game 'gta5'
 lua54 'yes'
 author 'T-City Lite'
-description 'S1 identity authority: office/qualification/audit tables, legacy backfill, metadata.identity projection.'
-version '0.1.0'
+description 'S1 identity authority + S3 org entities: office/qualification/audit/org tables, legacy backfill, metadata.identity projection.'
+version '0.2.0'
 
 server_scripts {
     '@core-framework/bus.lua',
@@ -18,13 +18,16 @@ server_scripts {
     '@core-framework/server/db.lua',
     'config.lua',
     'config/policy.lua',
+    'config/orgs.lua',
     'server/identity.lua',
     'server/can.lua',
+    'server/org.lua',
     'server/projection.lua',
     'server/reconcile.lua',
     'server/shadow.lua',
     'server/main.lua',
     'server/commands.lua',
+    'server/org_commands.lua',
 }
 
 dependencies {

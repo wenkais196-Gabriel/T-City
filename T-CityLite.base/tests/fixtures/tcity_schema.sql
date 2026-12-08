@@ -1379,6 +1379,43 @@ CREATE TABLE IF NOT EXISTS `authority_audit` (
   KEY `idx_audit_actor` (`actor_citizenid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- v4.11_identity_org.sql — S3 (#541) org entities + multi-affiliation.
+CREATE TABLE IF NOT EXISTS `identity_org` (
+  `org_id` varchar(32) NOT NULL,
+  `label` varchar(96) NOT NULL,
+  `type` varchar(16) NOT NULL,
+  `job_name` varchar(32) DEFAULT NULL,
+  `gang_name` varchar(32) DEFAULT NULL,
+  `parent_org_id` varchar(32) DEFAULT NULL,
+  `status` varchar(16) NOT NULL DEFAULT 'active',
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`org_id`),
+  UNIQUE KEY `uq_org_job` (`job_name`),
+  UNIQUE KEY `uq_org_gang` (`gang_name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `identity_org_member` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `ref` varchar(128) NOT NULL,
+  `org_id` varchar(32) NOT NULL,
+  `citizenid` varchar(11) NOT NULL,
+  `post` varchar(48) NOT NULL,
+  `rank_name` varchar(48) DEFAULT NULL,
+  `status` varchar(16) NOT NULL,
+  `joined_at` datetime NOT NULL,
+  `left_at` datetime DEFAULT NULL,
+  `is_primary` tinyint(1) NOT NULL DEFAULT 0,
+  `active_primary` tinyint(1) GENERATED ALWAYS AS (IF(`status` = 'active' AND `is_primary` = 1, 1, NULL)) STORED,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_member_ref` (`ref`),
+  UNIQUE KEY `uq_member_org` (`org_id`, `citizenid`),
+  UNIQUE KEY `uq_member_primary` (`citizenid`, `active_primary`),
+  KEY `idx_member_citizen` (`citizenid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;
