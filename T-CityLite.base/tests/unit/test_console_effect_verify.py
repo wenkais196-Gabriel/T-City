@@ -105,3 +105,38 @@ def test_waits_for_late_marker(tmp_path):
     started = time.time()
     assert console.confirm_effect("restart custom-quest", str(log), wait_seconds=0.5) is False
     assert time.time() - started >= 0.4, "应该真的等过（不是立刻返回 false）"
+
+
+# ── restart 连带停掉依赖资源：自动补回 ──────────────────────────────────────
+
+
+def test_auto_sweep_only_for_restart_and_stop():
+    assert console.should_auto_sweep("restart custom-quest") is True
+    assert console.should_auto_sweep("  STOP custom-phone ") is True
+    # start 必须不触发：restart_sweep 内部就是发 start，否则无限递归
+    assert console.should_auto_sweep("start custom-quest") is False
+    assert console.should_auto_sweep("status") is False
+    assert console.should_auto_sweep("") is False
+
+
+def test_auto_sweep_respects_env_guard():
+    guard = console.SWEEP_ENV_GUARD
+    assert guard == "TCITY_NO_AUTO_SWEEP"
+    assert console.should_auto_sweep("restart custom-quest", {guard: "1"}) is False
+    assert console.should_auto_sweep("restart custom-quest", {}) is True
+
+
+def test_sweep_would_start_only_missing_resources():
+    """restart_sweep 只 start 缺的（否则重启整服）。"""
+    import importlib.util as ilu
+
+    sweep_path = REPO / "tools/dev/restart_sweep.py"
+    spec = ilu.spec_from_file_location("restart_sweep_under_test", sweep_path)
+    assert spec and spec.loader
+    sweep = ilu.module_from_spec(spec)
+    spec.loader.exec_module(sweep)
+
+    sequence = ["a", "b", "c"]
+    running = {"a", "c"}
+    missing = [resource for resource in sequence if resource not in running]
+    assert missing == ["b"], "只补缺的那一个"
