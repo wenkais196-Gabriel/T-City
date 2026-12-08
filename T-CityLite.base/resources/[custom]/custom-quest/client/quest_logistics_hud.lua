@@ -20,6 +20,7 @@ local cargoHud = {
     stepTitle = nil,
     targetCoords = nil,
     targetLabel = nil,
+    dockZone = nil,      -- 卸货泊位节点（nodePlacement 的 dropzone）
     manifest = nil,
     plate = nil,
     lastDamagePct = 0,
@@ -57,9 +58,20 @@ local function CargoHudApplyTarget(data, stepTitle)
     local coords = CargoHudCoords(data.coords) or CargoHudCoords(data.destCoords)
         or CargoHudCoords(data.targetCoords) or CargoHudCoords(data.spawn_coords)
     if coords then cargoHud.targetCoords = coords end
+    -- 卸货泊位：nodePlacement / stepAdvanced 的 dropzone（泊位中心 + 尺寸 + 朝向）
+    if type(data.dropzone) == 'table'
+        and CargoHudNumber(data.dropzone.x) and CargoHudNumber(data.dropzone.y) then
+        cargoHud.dockZone = data.dropzone
+    end
     -- 目的地地址池解析出的真实地名优先于步骤标题 / 操作提示。
     local label = data._resolved_label or stepTitle or data.label
     if type(label) == 'string' and label ~= '' then cargoHud.targetLabel = label end
+end
+
+--- step id 含 unload 才是卸货步骤（与 CargoHudStateForStep 同一口径）。
+local function CargoHudIsUnloadStep()
+    local id = tostring(cargoHud.stepId or ''):lower()
+    return id:find('unload', 1, true) ~= nil
 end
 
 --- 状态胶囊：按 step id 判定，不做文案匹配。
@@ -125,10 +137,19 @@ local function CargoHudDamagePct()
 end
 
 local function CargoHudDistanceM()
-    local target = cargoHud.targetCoords
-    if not target then return nil end
     local ok, coords = pcall(GetEntityCoords, PlayerPedId())
     if not ok or not coords then return nil end
+
+    -- 卸货步骤：显示到泊位中心的水平距离（纵向远近比 3D 距离更直观）。
+    local dockZone = CargoHudIsUnloadStep() and cargoHud.dockZone or nil
+    if dockZone then
+        local dx = (tonumber(coords.x) or 0) - dockZone.x
+        local dy = (tonumber(coords.y) or 0) - dockZone.y
+        return math.sqrt(dx * dx + dy * dy)
+    end
+
+    local target = cargoHud.targetCoords
+    if not target then return nil end
     local dx = (tonumber(coords.x) or 0) - target.x
     local dy = (tonumber(coords.y) or 0) - target.y
     local dz = (tonumber(coords.z) or 0) - target.z
@@ -152,10 +173,41 @@ local function CargoHudView()
     return { state = state, kind = kind, leftSec = leftSec }
 end
 
+--- 卸货步骤的对齐提示：`对齐 12° · 进泊位还差 3.2 m`；对齐且进矩形后 `已对齐，倒进去`。
+--- 判定函数在 client/quest_entity_placement.lua（与服务端同公式）。
+local function CargoHudDockHint()
+    local zone = cargoHud.dockZone
+    if type(zone) ~= 'table' or not CargoHudIsUnloadStep() then return nil end
+    if type(QuestPlacementDockState) ~= 'function' then return nil end
+
+    local ped = PlayerPedId()
+    local veh = GetVehiclePedIsIn(ped, false)
+    local entity = ped
+    if veh and veh ~= 0 then
+        entity = veh
+        local trailer = GetVehicleTrailerVehicle(veh)
+        if trailer and trailer ~= 0 and DoesEntityExist(trailer) then
+            entity = trailer
+        end
+    end
+
+    local ok, coords = pcall(GetEntityCoords, entity)
+    if not ok or not coords then return nil end
+    local inside, aligned, delta, shortfall = QuestPlacementDockState(
+        coords, GetEntityHeading(entity), zone)
+    if aligned and inside then return '已对齐，倒进去' end
+
+    local deg = math.floor(delta + 0.5)
+    if inside then return ('对齐 %d°'):format(deg) end
+    return ('对齐 %d° · 进泊位还差 %.1f m'):format(deg, shortfall)
+end
+
 local function CargoHudHint(view, damagePct)
     if view.state == '超时' then return '运输超时，任务即将结算' end
     if view.state == '已交付' then return '货物已交付，完成收尾步骤' end
-    if view.state == '卸货' then return '停稳后按 E 卸货' end
+    if view.state == '卸货' then
+        return CargoHudDockHint() or '停稳后按 E 卸货'
+    end
     if view.state == '运输' then
         local manifest = cargoHud.manifest
         local hard = type(manifest) == 'table' and CargoHudNumber(manifest.hard_limit_min)
@@ -217,6 +269,7 @@ local function CargoHudReset()
     cargoHud.active, cargoHud.questId, cargoHud.title = false, nil, nil
     cargoHud.steps, cargoHud.stepId, cargoHud.stepTitle = {}, nil, nil
     cargoHud.targetCoords, cargoHud.targetLabel = nil, nil
+    cargoHud.dockZone = nil
     cargoHud.manifest, cargoHud.plate, cargoHud.lastDamagePct = nil, nil, 0
     CargoHudFlush(true)
 end
@@ -237,6 +290,7 @@ local function CargoHudOnQuest(data)
     cargoHud.stepTitle = nil
     cargoHud.targetCoords = nil
     cargoHud.targetLabel = nil
+    cargoHud.dockZone = nil
     cargoHud.manifest = nil
     cargoHud.plate = nil
     cargoHud.lastDamagePct = 0
@@ -258,6 +312,7 @@ RegisterNetEvent('quest:client:stepAdvanced', function(data)
     cargoHud.stepTitle = data.next_step_title
     cargoHud.targetCoords = nil
     cargoHud.targetLabel = data.next_step_title
+    cargoHud.dockZone = nil
     CargoHudApplyTarget(data.next_step_data, data.next_step_title)
     CargoHudFlush(true)
 end)
