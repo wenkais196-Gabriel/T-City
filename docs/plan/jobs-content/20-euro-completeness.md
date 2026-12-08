@@ -1,0 +1,150 @@
+---
+id: euro-completeness
+type: plan
+status: draft
+system: quest
+owner: hermes
+updated: 2026-12-08
+review_by: 2027-06-30
+---
+
+# 欧卡物流完整化（epic #473 下一片 · 三方综合）
+
+> 三方独立设计：Hermes / Claude Code / Antigravity（三份草稿在 `~/.hermes/cache/scratch/cc-eurodesign`、
+> `anti-eurodesign2`、`20-euro-completeness-hermes.md`）。本文件是**综合稿**，冲突点按 2/3 多数拍板。
+
+## 0. 一句话定位
+
+**欧卡 = B2B 承运职业**：玩家持牌替城市企业运货，赚「运费 + 信誉」；货有件数/品质/温控/危险等级，
+中途有货损、超时、超载的代价；交付后货物进入城市供给，反向影响市场价格。
+和出租车（载人）/ 公交（线路）/ 热狗（零售）的分工是：**欧卡卖的是「按时、完好送达」这件事本身**。
+
+## 1. 三方一致的部分（无争议，直接采用）
+
+| 项 | 结论 |
+|---|---|
+| 不新增数据库表 | 货单挂 quest 记录（内存 + `quest_event_log` 审计），与 S5b/S5c 的押金做法一致 |
+| 不新增 net event | 装卸/货损/到点/账单复用 `quest:server:nodeComplete`、`quest:server:placementComplete`、`quest:client:nodeValidator` |
+| 不动现有 9 条模板的 `id` 与 step ID | 存档/手机进行中任务直接兼容；新能力走顶层扩展字段或新 `euro_v2_*` |
+| 货单必须是服务端事实源 | 客户端只渲染，不参与件数/品质/时限判定 |
+| 交付验收 = 件数 + 品质 + 时限 | 三项都要进结算账单，玩家能看到为什么少钱 |
+
+## 2. 三方差异与表决结果
+
+| # | 议题 | Hermes | CC | Anti | 表决 | 采纳 |
+|---|---|---|---|---|---|---|
+| V1 | 货要不要变成玩家背包里的实物 | 进市场（经仓储上架） | **A：不进包，只进城市供给指数** | B/C 混合：70% 现金 + 30% 实物进包 | **2:1 → A** | 不进包；供给指数 + 交付去向（市场/仓储/罚没）三分支 |
+| V2 | 市场出口怎么实现 | 复用 market 供需钩子 | **A：新增 `InjectSupply` export** | 精确对接 market/storage 接口清单 | **2:1 → A** | 新增 1 个写入 export + 1 个只读 export，登记到 service contracts |
+| V3 | 时效从哪一刻算 | 交付 `deadline` | **A：交付步记 `deliveredAt`，归还步不计** | 同 Hermes | **3:0 → A** | 交付步结算时效；`par_min` 目标 + `hard_limit_min` 硬上限分离 |
+| V4 | 成本模型：押金还是保险 | 可选保险 + 复用租车押金 | **A：结算扣保险费 + 失败罚金封顶** | 装货扣押金、完成退（新会话） | **2:1 → A** | 结算扣保险；**不新建押金会话**（`QuestRental` 一个玩家只能有一个会话，会和租车冲突） |
+| V5 | rep 读哪个键 | `trucking` 四档 | A：custom-career 加 `tracks.trucking` | **先修键错位**：quest 写 `trucking`、career 用 `trucker` | **折中（3 票并集）** | 写入键统一为 `trucker`（与 career `rep_gain`/jobs 一致），读取端 `trucker → trucking` 回退兼容历史数据 |
+| V6 | 现有 9 条加不加档位门槛 | 档位解锁 | **C：不锁存量，新 quest 表达档位** | C：分级入口（Lv1-2 平民可接） | **3:0 → C** | 现有 9 条不锁；新增 3 条 `euro_v2_*` 分档 |
+
+## 3. 两个必须先修的存量 bug（三方各自独立发现，已核实）
+
+| # | 现象 | 证据 | 影响 |
+|---|---|---|---|
+| B1 | rep 键错位 | `quest_logistics.lua:57` 写 `rep = { trucking = 50 }`；`custom-career/configs.lua:166` 的 `rep_gain` 键是 `trucker`；`GetProfessionalProfile` 按当前 job 名读 rep | 玩家跑完欧卡，职业档案里**看不到 trucking/ trucker 档位**（判据 5 不成立） |
+| B2 | 租赁押金只记录不收取 | `quest_logistics_validators.lua:191` 注释明确「押金由租赁行在租车时收取，任务这边只记录」 | 判据 6「有风险/成本」在配置上写了 $300–2000，实际玩家没被扣 |
+
+## 4. 产出物设计（采纳版）
+
+接单时服务端生成货单，写在 quest 记录的 `data.manifest`：
+
+```lua
+manifest = {
+    cargo      = 'steel_coil',   -- 货种（优先复用市场商品 id）
+    units      = 12,             -- 件数
+    weight_kg  = 24000,          -- 总重（超载判定用）
+    hazard     = 0,              -- 0 普通 / 1 冷链 / 2 危险品
+    temp_c     = -18,            -- 冷链目标温度
+    quality    = 100,            -- 初始品质，按碰撞 damage 递减
+    par_min    = 12,             -- 目标时长
+    hard_limit_min = 20,         -- 硬上限（超过拒收）
+    consignee  = 'market',       -- market / storage / police_seized
+}
+```
+
+三层验收（交付步）：
+
+| 层 | 判据 | 失败后果 |
+|---|---|---|
+| 件数 | 挂车实体仍在 + `units` 与货单一致（`quest_entity_registry` 察觉丢柜/换柜） | 按缺失比例扣运费 |
+| 品质 | 碰撞累计 damage → `quality = 100 - damage%`（独立累计，不用车辆 health，避免修车重置） | <60 按比例扣，<30 拒收 |
+| 时限 | 交付步 `deliveredAt` 对比 `par_min` / `hard_limit_min` | 超 `par_min` 每分钟扣 2%；超 `hard_limit_min` 拒收（押金照退） |
+
+## 5. 市场出口（采纳版）
+
+```
+交付(consignee=market) → storage 货场仓单(owner=trucking_co) → market 供给指数 +3% (上限 ±5%)
+交付(consignee=storage) → 只入仓，不入指数（玩家自用/待价而沽）
+交付(consignee=police_seized) → 入警局证物，玩家拿黑市价，触发路检关注
+```
+
+新增两个 export（登记到 service contracts，不进 net event 预算）：
+
+- `custom-market:GetSupply(cargo)` → 只读当前供给系数；
+- `custom-market:InjectSupply(cargo, deltaPercent)` → 写入供给变化（服务端内部调用，参数校验 + 日上限）。
+
+## 6. 风险与成本（采纳版）
+
+| 风险 | 机制 | 数值初稿 |
+|---|---|---|
+| 货损 | 独立 damage 累计（碰撞每 10% → 品质 -5） | 品质 <60 起扣 |
+| 超时 | `par_min` / `hard_limit_min` | 每分钟 -2%，硬上限拒收 |
+| 超载 | `weight_kg` > 车型上限 | 每超 1,000 kg/公里 $3，结算扣除 |
+| 危险品 | 需 `hazmat` 许可（既有 license） | 无证被查：罚款 + rep -50 |
+| 保险 | 接单可勾选（运费 -8% 保费） | 货损扣减减半 |
+| 租赁 | 复用既有 `rental_deposit`（B2 修完后真的扣） | 不动数值 |
+
+## 7. 身份读取（采纳版）
+
+写入键统一 `trucker`（career 的 `rep_gain.trucker = 0.6`，与 jobs 表一致），读取端回退 `trucking`。
+
+| 档位 | rep（原始） | 解锁 | 运费系数 |
+|---|---|---|---|
+| 学徒 | 0–416 | 现有 9 条（含短途） | ×1.00 |
+| 熟练 | 417–1,666 | 冷链、重载 | ×1.05 |
+| 专家 | 1,667–4,166 | 危险品（需证）、超大件 | ×1.10 |
+| 资深 | 4,167+ | 黑市货源、跨城长线 | ×1.15 |
+
+> 阈值 = 已拍板的 `0/250/1000/2500` ÷ `rep_gain.trucker 0.6`，避免另造一套数字。
+
+手机「职业档案」加一行「可接合同」，JobBoard 未达档位的合同**灰显 + 差额 rep**。
+
+## 8. 与城市的关系（采纳版）
+
+| 关系 | 机制 | 复用 |
+|---|---|---|
+| 警力 | 超载/危险品无证/罚没货源 → 路检事件 | `custom-police` 既有事件 |
+| 玩家 | 「代运」转移货单（押金随单）；劫货仅对 `police_seized` 与新增黑市单开放 | `custom-crime` |
+| 市场 | 供给指数 ±5% 上限，冷链缺货涨价 | 新增 export（§5） |
+
+## 9. 切片计划
+
+| 片 | 内容 | 判据 | 依赖 | 规模 |
+|---|---|---|---|---|
+| **S6a** | 修 B1/B2 + 货单 manifest + 三层验收 + 时效口径改交付步 + 账单三行 | 3、4、6 | 无 | 1 PR |
+| **S6b** | 市场出口：`GetSupply` / `InjectSupply` + 交付去向三分支 + 供给影响价格 | 7 | S6a | 1 PR |
+| **S6c** | 风险：超载罚款 + 危险品许可 + 保险勾选 | 6 | S6a | 1 PR |
+| **S6d** | 身份：`trucker` 键统一 + 四档解锁 + 手机 JobBoard/档案展示 + 3 条 `euro_v2_*` | 5 | S6a | 1 PR |
+| **S6e** | 城市关系：路检/罚没/代运 + 劫货接入 | 7 | S6b、S6c | 1–2 PR |
+| **S6f** | 真机标定：按实测给 9 条模板填 `travelMin` + 数值重平衡 + 文档收口 | 全部 | S6a–S6e | 1 PR |
+
+每片验收：`quest_econ --check` 在带内 + 探针正反用例 + 真机一条线 + 反向注入。
+
+## 10. 不做
+
+- 不做真实油耗/轮胎磨损；不做挂车物理改装；
+- 不做「雇 AI 司机车队挂机印钞」；
+- 不把现有 9 条改成新结构（只加字段/加账单行）；
+- 不做跨城地图扩展。
+
+## 11. 三方草稿自查差异（留档）
+
+| 主题 | Hermes | CC | Anti |
+|---|---|---|---|
+| 货权 | 经仓储上架 | 纯供给指数，无实物 | 70% 现金 + 30% 实物 |
+| 押金 | 复用租车押金 | 不押金，只保险 | 新建押金会话 |
+| 时效 | deadline | 交付步记时（更准） | 同 Hermes |
+| 身份键 | `trucking` | career 加 `tracks.trucking` | 先修 `trucking→trucker` 错位（本轮采纳） |
