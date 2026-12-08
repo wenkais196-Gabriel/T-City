@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(euro): S6c 风险与成本（#586）——超载罚款（manifest 载重上限表 → 每超 1,000 kg/公里 $3，
+  结算扣、账单新增「超载罚款」行）；危险品许可（`manifest.hazard >= 2` 接单时要求
+  `custom-certificates:HasLicense(source, 'hazmat')`，无证提示「需要危险品运输许可」；
+  许可由 `custom-career` 的 `hazmat_license ↔ licences.hazmat` 授予，
+  迁移/回滚见 `docs/plan/jobs-content/20-euro-s6c-hazmat-migration.md`）；
+  接单可选保险（手机任务卡开关，`manifest.insured=true`，保费 = 运费 8%、
+  货损扣减减半，账单新增「保险费」行）。
 - feat(euro): S6b 市场出口（#585）——`custom-market` 新增 `GetSupply` / `InjectSupply`
   （单次 ±5% 钳制、同日正向 +15% 上限、只允许任务服务端调用）；交付去向三分支
   market / storage / police_seized（前两者入 trucking_co 货场仓单，罚没入 lspd 仓并按

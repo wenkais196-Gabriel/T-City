@@ -80,6 +80,8 @@
     category?: string;
     level?: number;
     available?: boolean;
+    /** 服务端标记：该模板带物流货单，接单页显示保险开关 */
+    insurance_available?: boolean;
     reason?: string;
     reason_text?: string;
     remaining_minutes?: number;
@@ -146,6 +148,9 @@
   let error = $state('');
   let feedback = $state('');
   let busyId: string | null = $state(null);
+  // S6c：物流任务的保险勾选（quest id → 是否勾选）。服务端只认显式 true；
+  // 保费/理赔口径全在服务端，前端这里只负责把选择带上去。
+  let insuranceChoice = $state<Record<string, boolean>>({});
 
   // 只认明确可接的：进行中的任务没有 available 字段，宽松判断会把它当可接（右栏就长出"接取"按钮）。
   const canAccept = (row: Row) => row.available === true;
@@ -169,6 +174,8 @@
     sold: '售出收入',
     leftover: '成品回收',
     raw: '原料回收',
+    overload_fine: '超载罚款',
+    insurance: '保险费',
     tax: '税',
   };
 
@@ -321,12 +328,18 @@
     taxiBusy = false;
   }
 
+  function setInsurance(id: string, checked: boolean) {
+    insuranceChoice[id] = checked;
+  }
+
   async function accept(id: string) {
     busyId = id;
     feedback = '';
-    const res = await appAction('quests', 'accept', { quest_id: id });
+    // 保险开关只对物流任务显示；其它任务不发这个字段，服务端也不会记。
+    const insured = insuranceChoice[id] === true;
+    const res = await appAction('quests', 'accept', { quest_id: id, insured });
     if (res && res.success) {
-      feedback = '已接取，打开地图看目标';
+      feedback = insured ? '已接取（含货损保险），打开地图看目标' : '已接取，打开地图看目标';
       await refresh();
     } else {
       const detail = (res && (res.detail || res.error)) || 'unknown';
@@ -537,6 +550,13 @@
                       {/each}
                     </ul>
                   {/if}
+                  {#if row.insurance_available === true}
+                    <label class="insurance-opt">
+                      <input type="checkbox" checked={insuranceChoice[row.id] === true}
+                             onchange={(event) => setInsurance(row.id, event.currentTarget.checked)} />
+                      <span>货损保险：运费 8%，货损扣减减半</span>
+                    </label>
+                  {/if}
                   <button class="primary" onclick={() => accept(row.id)} disabled={busyId === row.id}>
                     {busyId === row.id ? '接取中…' : '接取'}
                   </button>
@@ -616,6 +636,13 @@
               {/each}
             </ul>
           {/if}
+          {#if selectedAvailable.insurance_available === true}
+            <label class="insurance-opt">
+              <input type="checkbox" checked={insuranceChoice[selectedAvailable.id] === true}
+                     onchange={(event) => setInsurance(selectedAvailable.id, event.currentTarget.checked)} />
+              <span>货损保险：运费 8%，货损扣减减半</span>
+            </label>
+          {/if}
           <button class="primary" onclick={() => accept(selectedAvailable.id)}
                   disabled={busyId === selectedAvailable.id}>
             {busyId === selectedAvailable.id ? '接取中…' : '接取'}
@@ -687,6 +714,9 @@
   .reqs { list-style: none; margin: 6px 0 8px; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 6px; }
   .req { font-size: 10px; padding: 2px 7px; border-radius: 6px; background: rgba(34,197,94,.14); color: #86efac; }
   .req.unmet { background: rgba(239,68,68,.16); color: #fca5a5; }
+  .insurance-opt { display: flex; align-items: center; gap: 6px; margin: 2px 0 8px;
+    font-size: 11px; opacity: 0.85; cursor: pointer; }
+  .insurance-opt input { accent-color: #2563eb; }
   .primary { border: 0; border-radius: 9px; padding: 7px 14px; background: #2563eb; color: #fff; font-size: 12px; }
   .primary:disabled { opacity: 0.55; }
   .ghost { border: 1px solid rgba(255,255,255,.2); border-radius: 9px; padding: 6px 12px; background: transparent; color: inherit; font-size: 12px; }

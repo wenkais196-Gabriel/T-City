@@ -576,7 +576,8 @@ local function takeRunElapsed(citizenid, questId)
     return (os.time() - startedAt) / 60
 end
 
-function QuestManager.TriggerQuest(source, questId)
+---@param options table|nil 手机任务卡附加选项（S6c: { insured = boolean }）
+function QuestManager.TriggerQuest(source, questId, options)
     local citizenid = getCidFromSource(source)
     if not citizenid then
         return false, 'Player not found'
@@ -895,6 +896,27 @@ function QuestManager.TriggerQuest(source, questId)
         end
     end
 
+    -- 4b2. S6c 危险品许可：manifest.hazard >= 2 的货单必须持 hazmat 许可。
+    -- 在接单时拒绝（而不是装货点），玩家不会白跑一趟。
+    -- 查询复用 custom-certificates:HasLicense；许可由 custom-career 的 certs 体系授予
+    -- （hazmat_license ↔ licences.hazmat，迁移/回滚见
+    -- docs/plan/jobs-content/20-euro-s6c-hazmat-migration.md）。
+    local manifestCfg = type(template.logistics_manifest) == 'table'
+        and template.logistics_manifest or nil
+    local hazardLevel = manifestCfg and (tonumber(manifestCfg.hazard) or 0) or 0
+    if hazardLevel >= 2 then
+        local hasHazmat = false
+        if exports['custom-certificates'] then
+            local ok, result = pcall(function()
+                return exports['custom-certificates']:HasLicense(source, 'hazmat')
+            end)
+            if ok then hasHazmat = result == true end
+        end
+        if not hasHazmat then
+            return false, '需要危险品运输许可（hazmat）'
+        end
+    end
+
     -- 4c. v0.7 story-engine: 一次性门控 — 已完成剧情线禁止重玩
     if template.conditions and template.conditions.story_arc then
         local arcId = template.conditions.story_arc
@@ -1017,6 +1039,19 @@ function QuestManager.TriggerQuest(source, questId)
             return false, rejectReason or 'Failed to create group'
         end
         print(('[quest-manager] Group instance created: %s'):format(instanceId or 'unknown'))
+    end
+
+    -- 7b. S6c：物流货单的保险勾选（手机任务卡）。选择先记在服务端内存，
+    -- bind 步生成 manifest 时写入 manifest.insured=true；任务终结时随货单账本清掉。
+    -- 每次接单都显式覆盖（包括取消勾选），避免上一趟的残留选择带进来。
+    if type(template.logistics_manifest) == 'table'
+        and type(SetLogisticsInsurance) == 'function' then
+        local wantInsurance = type(options) == 'table' and options.insured == true
+        local ok, err = pcall(SetLogisticsInsurance, citizenid, questId, wantInsurance)
+        if not ok then
+            QuestPrint('⚠️ SetLogisticsInsurance failed: %s → %s (%s)',
+                citizenid, questId, tostring(err))
+        end
     end
 
     -- 8. 创建任务记录（锁成功后）

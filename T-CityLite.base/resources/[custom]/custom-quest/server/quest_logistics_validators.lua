@@ -95,12 +95,15 @@ end
 ---@field cargo string
 ---@field units number
 ---@field weight_kg number
+---@field max_weight_kg number|nil
+---@field class_limits table|nil  车型 class → 载重上限（kg）
 ---@field hazard number
 ---@field temp_c number|nil
 ---@field quality number
 ---@field par_min number
 ---@field hard_limit_min number
 ---@field consignee string
+---@field insured boolean|nil
 
 QuestLogistics = QuestLogistics or {}
 
@@ -109,6 +112,8 @@ QuestLogistics = QuestLogistics or {}
 local ManifestRecords = {}
 -- citizenid → questId → { amount, account, charged, refunded, refundAmount, ... }
 local DepositRecords = {}
+-- S6c: citizenid → questId → true（接单时勾选的保险；bind 时写进 manifest.insured）
+local InsuranceChoices = {}
 
 -- v0.8a 的货物损伤记录（声明提前到货单账本旁边：结算函数要用它兜底读最新损伤）。
 -- citizenid → questId → CargoDamageRecord
@@ -186,6 +191,16 @@ function QuestLogistics.BuildManifest(template, questId)
         and template.logistics_manifest or {}
     local ext = type(template) == 'table' and type(template.logistics_ext) == 'table'
         and template.logistics_ext or {}
+    -- S6c：载重上限表按货种写在 manifest 里（class → kg）；复制一份避免记录改动配置表。
+    local classLimits = nil
+    if type(cfg.class_limits) == 'table' then
+        classLimits = {}
+        for classId, limit in pairs(cfg.class_limits) do
+            local key = tonumber(classId) or classId
+            local value = tonumber(limit)
+            if value and value > 0 then classLimits[key] = value end
+        end
+    end
     local par = tonumber(cfg.par_min)
     if not par or par < 0 then
         -- 只有「声明了货单」或「原本就有 logistics_ext 时限」的模板才推算时长。
@@ -211,13 +226,73 @@ function QuestLogistics.BuildManifest(template, questId)
         cargo = cfg.cargo or ext.cargo or tostring(questId),
         units = math.max(0, math.floor(tonumber(cfg.units) or 1)),
         weight_kg = math.max(0, tonumber(cfg.weight_kg) or 0),
+        max_weight_kg = math.max(0, tonumber(cfg.max_weight_kg) or 0),
+        class_limits = classLimits,
         hazard = math.max(0, math.floor(tonumber(cfg.hazard) or 0)),
         temp_c = temp,
         quality = clampNumber(cfg.quality or 100, 0, 100),
         par_min = par,
         hard_limit_min = math.max(par, hard),
         consignee = cfg.consignee or 'market',
+        insured = cfg.insured == true,
     }
+end
+
+--- 车型载重上限（kg）：先按实际绑定的车型 class 查 manifest.class_limits；
+--- 未登记的 class 取表内最大值（不拿未知车型开刀），最后回退 manifest.max_weight_kg。
+---@param manifest table|nil
+---@param vehicleClass number|string|nil
+---@return number
+function QuestLogistics.WeightLimitFor(manifest, vehicleClass)
+    manifest = type(manifest) == 'table' and manifest or {}
+    local limits = type(manifest.class_limits) == 'table' and manifest.class_limits or nil
+    local classId = tonumber(vehicleClass)
+    if limits and classId then
+        local exact = tonumber(limits[classId])
+        if exact and exact > 0 then return exact end
+    end
+    if limits then
+        local maxLimit = 0
+        for _, value in pairs(limits) do
+            local num = tonumber(value) or 0
+            if num > maxLimit then maxLimit = num end
+        end
+        if maxLimit > 0 then return maxLimit end
+    end
+    return math.max(0, tonumber(manifest.max_weight_kg) or 0)
+end
+
+--- 路线公里数（服务端估算）：直线距离 × 1.4 绕路系数，与 par_min 推算/quest_econ 同口径。
+--- bind 时地址池已解析，所以随机目的地的距离也能算进来。
+---@param template table|nil
+---@return number
+function QuestLogistics.EstimateRouteKm(template)
+    local meters = routeDistanceM(template)
+    if meters <= 0 then return 0 end
+    return meters * 1.4 / 1000.0
+end
+
+--- S6c：接单时的保险勾选（内存态，真正落点是 bind 生成的 manifest.insured）。
+---@param citizenid string
+---@param questId string
+---@param insured boolean
+---@return boolean
+function SetLogisticsInsurance(citizenid, questId, insured)
+    if type(citizenid) ~= 'string' or citizenid == ''
+        or type(questId) ~= 'string' or questId == '' then
+        return false
+    end
+    InsuranceChoices[citizenid] = InsuranceChoices[citizenid] or {}
+    InsuranceChoices[citizenid][questId] = insured == true or nil
+    return true
+end
+
+---@param citizenid string
+---@param questId string
+---@return boolean
+function GetLogisticsInsurance(citizenid, questId)
+    local row = InsuranceChoices[citizenid]
+    return row ~= nil and row[questId] == true
 end
 
 local function getManifestRecord(citizenid, questId)
@@ -386,6 +461,7 @@ end
 function ClearLogisticsManifest(citizenid, questId)
     if ManifestRecords[citizenid] then ManifestRecords[citizenid][questId] = nil end
     if DepositRecords[citizenid] then DepositRecords[citizenid][questId] = nil end
+    if InsuranceChoices[citizenid] then InsuranceChoices[citizenid][questId] = nil end
 end
 -- [quest-logistics-manifest-store] end
 
@@ -395,6 +471,10 @@ end
 
 --- 货损+超时合计封顶 40%：只加扣减行，正常完成至少拿到 60% 运费（#584）。
 local MAX_CARGO_TIME_DEDUCTION = 0.40
+
+--- S6c 超载罚款：每超 1,000 kg 每公里 $3（按比例折算，最后取整到美元）。
+local OVERLOAD_FINE_PER_TONNE_KM = 3
+local OVERLOAD_FINE_TONNE_KG = 1000
 
 --- 纯计算：货单 + 服务端事实 → 验收结论。
 --- `facts.deliveredUnits` 必须由服务端自己算（挂车实体/注册表），绝不从客户端读。
@@ -449,6 +529,24 @@ function QuestLogistics.ComputeAcceptance(manifest, facts)
         timeRatio = timeRatio * scale
     end
 
+    -- S6c 超载：服务端按绑定车型的载重上限与本次路线公里数计罚。
+    -- distanceKm 由 bind 时用地址池解析后的模板估算（见 EstimateRouteKm）。
+    local weightKg = math.max(0, tonumber(manifest.weight_kg) or 0)
+    local vehicleClass = tonumber(facts.vehicleClass)
+    local limitKg = QuestLogistics.WeightLimitFor(manifest, vehicleClass)
+    local distanceKm = math.max(0, tonumber(facts.distanceKm) or 0)
+    local overloadKg = 0
+    local overloadTonnes = 0
+    local overloadFine = 0
+    if limitKg > 0 and weightKg > limitKg then
+        overloadKg = weightKg - limitKg
+        if distanceKm > 0 then
+            overloadTonnes = overloadKg / OVERLOAD_FINE_TONNE_KG
+            overloadFine = math.floor(
+                overloadTonnes * distanceKm * OVERLOAD_FINE_PER_TONNE_KM + 0.5)
+        end
+    end
+
     return {
         units = units,
         deliveredUnits = delivered,
@@ -464,16 +562,48 @@ function QuestLogistics.ComputeAcceptance(manifest, facts)
         timeRatio = timeRatio,
         totalRatio = unitsRatio + cargoRatio + timeRatio,
         rejected = rejected,
+        weightKg = weightKg,
+        maxWeightKg = limitKg,
+        overloadKg = overloadKg,
+        overloadTonnes = overloadTonnes,
+        distanceKm = distanceKm,
+        overloadFine = overloadFine,
     }
+end
+
+--- S6c 保费：运费的 8%；货损扣减（缺件 + 品质）减半。
+local INSURANCE_PREMIUM_RATE = 0.08
+
+--- 扣减合计不得超过运费：按「货损 → 超时 → 超载罚款 → 保险费」顺序吸收溢出，
+--- 保证净额不为负且账单行加总与净额一致。
+local function clampDeductions(base, units, cargo, time, overload, insurance)
+    local total = units + cargo + time + overload + insurance
+    if total <= base then
+        return units, cargo, time, overload, insurance
+    end
+    local overflow = total - base
+    local function absorb(value)
+        local take = math.min(value, overflow)
+        overflow = overflow - take
+        return value - take
+    end
+    units = absorb(units)
+    cargo = absorb(cargo)
+    time = absorb(time)
+    overload = absorb(overload)
+    insurance = absorb(insurance)
+    return units, cargo, time, overload, insurance
 end
 
 --- 纯计算：验收比例 → 金额账单（整数美元；行与 [euro] 结算日志一一对应）。
 ---@param acceptance table
 ---@param baseAmount number
 ---@param deposit table|nil { charge, refund }
+---@param extras table|nil { insured = boolean, overloadFine = number }
 ---@return table
-function QuestLogistics.ComputeSettlement(acceptance, baseAmount, deposit)
+function QuestLogistics.ComputeSettlement(acceptance, baseAmount, deposit, extras)
     acceptance = type(acceptance) == 'table' and acceptance or {}
+    extras = type(extras) == 'table' and extras or {}
     local base = math.max(0, math.floor(tonumber(baseAmount) or 0))
     local function amountOf(ratio)
         local value = math.floor(base * (tonumber(ratio) or 0) + 0.5)
@@ -481,14 +611,21 @@ function QuestLogistics.ComputeSettlement(acceptance, baseAmount, deposit)
         return value
     end
 
+    local insured = extras.insured == true
     local unitsDeduction = amountOf(acceptance.unitsRatio)
     local cargoDeduction = amountOf(acceptance.cargoRatio)
     local timeDeduction = amountOf(acceptance.timeRatio)
-    local total = unitsDeduction + cargoDeduction + timeDeduction
-    if total > base then
-        -- 比例上限是 100%，四舍五入最多多 $1-$2；从缺件扣减里吸收，保证净额不为负。
-        unitsDeduction = math.max(0, unitsDeduction - (total - base))
+    -- 保险：货损扣减（缺件 + 品质）减半；保费按运费 8% 单独扣。
+    if insured then
+        unitsDeduction = math.floor(unitsDeduction / 2 + 0.5)
+        cargoDeduction = math.floor(cargoDeduction / 2 + 0.5)
     end
+    -- 超载罚款默认取验收层算好的值（acceptance.overloadFine）；调用方显式传值则以调用方为准。
+    local overloadFine = extras.overloadFine
+    if overloadFine == nil then overloadFine = acceptance.overloadFine end
+    overloadFine = math.max(0, math.floor(tonumber(overloadFine) or 0))
+    local insurancePremium = insured
+        and math.floor(base * INSURANCE_PREMIUM_RATE + 0.5) or 0
 
     local charge, refund = 0, 0
     if type(deposit) == 'table' then
@@ -498,18 +635,32 @@ function QuestLogistics.ComputeSettlement(acceptance, baseAmount, deposit)
 
     local rejection = acceptance.rejected
     if rejection then
-        -- 拒收：运费全扣，押金仍按记录退（押金不参与运费净额）。
+        -- 拒收：运费全扣，押金仍按记录退（押金不参与运费净额）；
+        -- 运费为 0 时超载罚款与保费也没有可扣的基数。
         unitsDeduction, cargoDeduction, timeDeduction = base, 0, 0
+        overloadFine, insurancePremium = 0, 0
     end
+
+    unitsDeduction, cargoDeduction, timeDeduction, overloadFine, insurancePremium =
+        clampDeductions(base, unitsDeduction, cargoDeduction, timeDeduction,
+            overloadFine, insurancePremium)
+
+    local damageDeduction = unitsDeduction + cargoDeduction
     local finalAmount = rejection and 0
-        or math.max(0, base - unitsDeduction - cargoDeduction - timeDeduction)
+        or math.max(0, base - damageDeduction - timeDeduction
+            - overloadFine - insurancePremium)
 
     return {
         baseAmount = base,
         unitsDeduction = unitsDeduction,
         cargoDeduction = cargoDeduction,
-        damageDeduction = unitsDeduction + cargoDeduction,
+        damageDeduction = damageDeduction,
         timeDeduction = timeDeduction,
+        overloadFine = overloadFine,
+        overloadKg = math.max(0, math.floor(tonumber(acceptance.overloadKg) or 0)),
+        overloadTonnes = math.max(0, math.floor(tonumber(acceptance.overloadTonnes) or 0)),
+        insurancePremium = insurancePremium,
+        insured = insured,
         depositCharge = charge,
         depositRefund = refund,
         finalAmount = finalAmount,
@@ -525,14 +676,18 @@ local function moneyOrNone(value)
 end
 
 --- 结算日志字段（#551 口径）：账单行与这里一一对应；金额 %.0f，未触发写 none。
+--- S6c 增加「超载罚款 / 保险费」两行。
 ---@param settlement table
 ---@return string
 function QuestLogistics.SettlementFields(settlement)
     settlement = type(settlement) == 'table' and settlement or {}
-    return ('运费=$%.0f 货损扣减=%s 超时扣减=%s 押金扣除=%s 押金退回=%s 净=$%.0f'):format(
+    return ('运费=$%.0f 货损扣减=%s 超时扣减=%s 超载罚款=%s 保险费=%s '
+        .. '押金扣除=%s 押金退回=%s 净=$%.0f'):format(
         math.floor(tonumber(settlement.baseAmount) or 0),
         moneyOrNone(settlement.damageDeduction),
         moneyOrNone(settlement.timeDeduction),
+        moneyOrNone(settlement.overloadFine),
+        moneyOrNone(settlement.insurancePremium),
         moneyOrNone(settlement.depositCharge),
         moneyOrNone(settlement.depositRefund),
         math.floor(tonumber(settlement.finalAmount) or 0))
@@ -557,6 +712,9 @@ local function acceptanceFor(citizenid, questId, record)
         deliveredUnits = deliveredUnits,
         damagePct = damagePct,
         elapsedMin = elapsedMin,
+        -- S6c：超载按 bind 时记录的车型与路线公里数判定。
+        distanceKm = record.routeKm,
+        vehicleClass = record.vehicleClass,
     })
 end
 
@@ -592,6 +750,10 @@ function BuildLogisticsSettlement(citizenid, questId, baseAmount)
     local settled = QuestLogistics.ComputeSettlement(acceptance, outletBase, {
         charge = deposit and deposit.charged and deposit.amount or 0,
         refund = deposit and deposit.refunded and deposit.refundAmount or 0,
+    }, {
+        -- S6c：保险选择在 bind 时写进 manifest；超载罚款由验收层按路线算好。
+        insured = record.manifest.insured == true,
+        overloadFine = acceptance.overloadFine,
     })
     settled.manifest = record.manifest
     settled.questId = questId
@@ -610,6 +772,14 @@ function BuildLogisticsSettlement(citizenid, questId, baseAmount)
     if #detail > 0 then settled.damageDetail = table.concat(detail, '，') end
     if acceptance.overMin and acceptance.overMin > 0 then
         settled.timeDetail = ('超 par %.1f 分钟'):format(acceptance.overMin)
+    end
+    if (settled.overloadFine or 0) > 0 then
+        settled.overloadDetail = ('超载 %.0f kg / %.1f km'):format(
+            math.floor(tonumber(acceptance.overloadKg) or 0),
+            tonumber(acceptance.distanceKm) or 0)
+    end
+    if (settled.insurancePremium or 0) > 0 then
+        settled.insuranceDetail = '运费 8%'
     end
 
     record.settlement = settled
@@ -773,6 +943,10 @@ local function validate_logistics_vehicle(src, stepData, questData)
     -- S6a：货单在 bind 步生成，挂到 quest 记录（服务端事实源；客户端只读渲染）。
     local template = questTemplate(citizenid, questId)
     local manifest = QuestLogistics.BuildManifest(template, questId)
+    -- S6c：接单时勾选的保险写进 manifest（审计与账单都以这条记录为准）。
+    if GetLogisticsInsurance(citizenid, questId) then
+        manifest.insured = true
+    end
     local record = {
         manifest = manifest,
         template = template,
@@ -783,6 +957,9 @@ local function validate_logistics_vehicle(src, stepData, questData)
                 or type(template.logistics_ext) == 'table'),
         startedAt = os.time(),
         damagePct = 0,
+        -- S6c：超载按绑定车型的载重上限判定；路线公里数在 bind 时由解析后的模板估算。
+        routeKm = QuestLogistics.EstimateRouteKm(template),
+        vehicleClass = vehInfo.class,
     }
     setManifestRecord(citizenid, questId, record)
     -- 新一趟从 0 损伤开始：上一趟（尤其掉线/迟到包留下）的记录不能带进来。
@@ -795,6 +972,7 @@ local function validate_logistics_vehicle(src, stepData, questData)
         plate    = vehInfo.plate,
         netId    = vehInfo.netId,
         model    = vehInfo.model,
+        vehicleClass = vehInfo.class,
         isRental = not isOwned,
         rentalDeposit = depositAmount,
         rentalFeePct  = isOwned and 0 or rentalFeePct,
@@ -923,14 +1101,20 @@ local function validate_delivery_arrival(src, stepData, questData)
     if not record then
         -- 兜底（重启后续跑等）：补建货单；没有开始时间 → 时效层不判定。
         local template = questTemplate(citizenid, questId)
+        local fallbackManifest = QuestLogistics.BuildManifest(template, questId)
+        if GetLogisticsInsurance(citizenid, questId) then
+            fallbackManifest.insured = true
+        end
         record = {
-            manifest = QuestLogistics.BuildManifest(template, questId),
+            manifest = fallbackManifest,
             template = template,
             enforced = type(template) == 'table'
                 and (type(template.logistics_manifest) == 'table'
                     or type(template.logistics_ext) == 'table'),
             startedAt = nil,
             damagePct = 0,
+            -- 没有 bind 记录时车型未知：WeightLimitFor 取上限表最大值（不误罚）。
+            routeKm = QuestLogistics.EstimateRouteKm(template),
         }
         setManifestRecord(citizenid, questId, record)
         publishManifestToQuestRecord(citizenid, questId, record.manifest)
@@ -956,6 +1140,8 @@ local function validate_delivery_arrival(src, stepData, questData)
         deliveredUnits = deliveredUnits,
         damagePct = damagePct,
         elapsedMin = elapsedMin,
+        distanceKm = record.routeKm,
+        vehicleClass = record.vehicleClass,
     })
     record.acceptance = acceptance
 

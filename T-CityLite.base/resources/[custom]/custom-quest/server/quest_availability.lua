@@ -25,6 +25,7 @@ local REASONS = {
     tags = 'You do not meet the requirements for this quest',
     police = 'Not enough officers on duty',
     license = 'You do not hold the required license',
+    hazmat = 'You do not hold the hazardous materials license',
     active = 'Quest already in progress',
     cooldown = 'Quest is on cooldown',
     arc = 'You must finish an earlier story arc first',
@@ -208,6 +209,19 @@ function QuestAvailability.Evaluate(source, template, activeIds)
         })
     end
 
+    -- 3b. S6c 危险品许可：与 TriggerQuest 的 hazard >= 2 门控保持一致。
+    -- 资源缺失时 callExport 返回 nil（宽松跳过），与其它条件同一策略。
+    local manifestCfg = type(template.logistics_manifest) == 'table'
+        and template.logistics_manifest or nil
+    if manifestCfg and (tonumber(manifestCfg.hazard) or 0) >= 2 then
+        local hasHazmat = callExport('custom-certificates', 'HasLicense', source, 'hazmat')
+        add({
+            kind = 'hazmat',
+            text = '危险品运输许可（hazmat）',
+            met = hasHazmat ~= false,
+        })
+    end
+
     -- 4. 剧情线前置
     if conditions.prerequisite_arc then
         local arc = conditions.prerequisite_arc
@@ -280,7 +294,7 @@ function QuestAvailability.Evaluate(source, template, activeIds)
     end
 
     -- 第二遍：按需求顺序给出"最早失败的那一项"作为 reason
-    for _, kind in ipairs({ 'tags', 'police', 'license', 'arc', 'arc_disabled', 'arc_done', 'choice', 'active', 'cooldown' }) do
+    for _, kind in ipairs({ 'tags', 'police', 'license', 'hazmat', 'arc', 'arc_disabled', 'arc_done', 'choice', 'active', 'cooldown' }) do
         for _, req in ipairs(requirements) do
             if req.kind == kind and not req.met then
                 return false, kind, kind == 'license' and conditions.min_license or nil, requirements
@@ -343,6 +357,8 @@ function QuestAvailability.List(source)
                 category = category,
                 level = entry.level or 1,
                 rewards = entry.rewards,
+                -- S6c：只有声明了物流货单的模板才能勾保险；UI 只按这个服务端字段显示开关。
+                insurance_available = type(template.logistics_manifest) == 'table',
                 available = ok == true,
                 reason = reason,
                 -- 不可接时给出"缺哪一条"，而不是一句英文占位
@@ -386,6 +402,8 @@ function QuestAvailability.Detail(source, questId)
         level = template.level or 1,
         rewards = template.rewards,
         steps = steps,
+        -- S6c：同 List —— 保险开关只对带物流货单的模板出现。
+        insurance_available = type(template.logistics_manifest) == 'table',
         available = ok == true,
         reason = reason,
         reason_text = ok == true and nil or (unmetText(requirements) or (reason and REASONS[reason])),

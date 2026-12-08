@@ -488,8 +488,9 @@ end)
 -- ==============================================================
 
 -- 1. 接取任务
-exports('TriggerQuest', function(source, questId)
-    return QuestManager.TriggerQuest(source, questId)
+-- options（可选）: S6c 手机任务卡附加选项 { insured = boolean }；服务端重新校验。
+exports('TriggerQuest', function(source, questId, options)
+    return QuestManager.TriggerQuest(source, questId, options)
 end)
 
 -- 2. 通用事件桥（外部脚本广播自定义事件）
