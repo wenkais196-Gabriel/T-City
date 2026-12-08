@@ -148,9 +148,16 @@ RegisterNetEvent('quest:server:placementComplete', function(questId, stepId, pla
         trailerCoords.x, trailerCoords.y, trailerCoords.z,
         zone.x, zone.y, zone.z, dist, zone.radius))
 
-    if dist > zone.radius then
-        local msg = ('货柜未在卸柜区内！距离还差 %.0f 米（需要 %.0f 米以内）。请重新挂接并倒入卸柜区。'):format(
-            dist - zone.radius, zone.radius)
+    -- 半挂车长 12–13 m，判定对象是「挂车中心点」：拖头倒进圈里时，中心天然要再出去一段。
+    -- 直接拿 dist 和 radius 比，会出现「还差 1 米」的反复失败（真机 2026-12-08：
+    -- dist=16.1 / radius=15.0 被拒，玩家在卸货区里怎么倒都过不了）。
+    -- 所以给「挂车自身长度」留出余量，而不是把区半径调大（调大区会把判定放到区外的空地上）。
+    local TRAILER_HALF_LENGTH_M = 8.0
+    local tolerance = zone.radius + TRAILER_HALF_LENGTH_M
+
+    if dist > tolerance then
+        local msg = ('货柜还没进卸柜区：中心距还差 %.0f 米（需要 %.0f 米以内）。请重新挂接后倒进卸货区。'):format(
+            dist - tolerance, tolerance)
         TriggerClientEvent('QBCore:Notify', src, msg, 'error')
         -- v0.10: 解冻货柜，允许玩家重新挂接
         FreezeEntityPosition(trailer, false)

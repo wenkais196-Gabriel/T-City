@@ -243,8 +243,11 @@ Citizen.CreateThread(function()
                     }
                 )
 
-                PlacementNode.active = false
-                ClearDropZoneVisuals()
+                -- 不要在这里关节点：服务端还要按挂车实际位置复核，可能拒绝
+                -- （真机 2026-12-08：dist=16.1 / radius=15 被拒，而客户端已经把节点关了，
+                --  玩家再倒回去也不会重新判定 → 卡在交付步）。
+                -- 节点由服务端的 entityRecycled / nodeCancel / clearAllNodes 清。
+                -- 冷却已经在上面设了 10 秒，不会原地刷进度条。
             end)
         else
             -- 无 progressbar: 简单延迟
@@ -284,8 +287,7 @@ Citizen.CreateThread(function()
                 }
             )
 
-            PlacementNode.active = false
-            ClearDropZoneVisuals()
+            -- 同上：节点留给服务端清（服务端可能按挂车位置拒绝、要求重新倒入）。
         end
 
         ::placement_end::
