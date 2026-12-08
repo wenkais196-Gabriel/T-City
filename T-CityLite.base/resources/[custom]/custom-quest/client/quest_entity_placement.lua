@@ -125,17 +125,29 @@ local function ClearDropZoneVisuals()
     end
 end
 
--- 长轴单位向量（与 QuestPlacementDockState 的 localX 轴一致，公式推导见该函数）
+--- 长轴单位向量（与 QuestPlacementDockState 的 localX 轴一致，公式推导见该函数）
 local function DockAxis(zone)
     local rad = math.rad(zone.heading or 0.0)
     return math.cos(rad), math.sin(rad)
 end
 
---- 画泊位：旋转矩形（type 1）+ 长轴细中线 + 入口箭头。
+--- 泊位局部坐标 → 世界坐标（与判定用的逆变换一致：dx = lx*cos - ly*sin, dy = lx*sin + ly*cos）
+local function DockLocalToWorld(zone, lx, ly)
+    local rad = math.rad(zone.heading or 0.0)
+    local c, s = math.cos(rad), math.sin(rad)
+    return zone.x + lx * c - ly * s,
+           zone.y + lx * s + ly * c
+end
+
+--- 画泊位。**不能用一个大 DrawMarker 画矩形**：type 1 是圆柱，scaleX/scaleY 是圆的直径，
+--- rotZ 对圆柱不起作用 —— 传 (14, 4) 只会得到一个 14 米大的圆盘（真机截图就是一坨绿色），
+--- 而 DrawLine 只有 1 px，远看就是一条细线。
+--- 所以这里用小圆点阵列拼矩形：浅填充 + 亮边框 + 四角立柱（立柱让朝向一眼可读）。
 local function DrawDockMarker(zone, r, g, b)
-    local z = (zone.z or 0.0) - 0.9          -- 贴地
+    -- 贴地但不沉下去：道路节点的 z 就是路面，压到 -0.9 会被地面吃掉（点阵看不见）
+    local z = (zone.z or 0.0) + 0.03
     if zone.heading == nil or zone.length == nil or zone.width == nil then
-        -- 旧数据：半径圆
+        -- 旧数据：半径圆（type 1 的 scaleX/Y 本来就是直径，这里是对的）
         local radius = zone.radius or 10.0
         DrawMarker(1, zone.x, zone.y, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
             radius * 2, radius * 2, 1.0,
@@ -143,21 +155,56 @@ local function DrawDockMarker(zone, r, g, b)
         return
     end
 
-    DrawMarker(1, zone.x, zone.y, z, 0.0, 0.0, 0.0, 0.0, 0.0, zone.heading,
-        zone.length, zone.width, 1.0,
-        r, g, b, 110, false, false, 0, false, nil, nil, false)
+    local halfLength = zone.length / 2
+    local halfWidth = zone.width / 2
+
+    -- ① 内部浅填充（3 × 5 个小圆盘）：给出「这是一块地」的体积感
+    for i = -2, 2 do
+        for j = -1, 1 do
+            local lx = halfLength * i / 2.5
+            local ly = halfWidth * j / 1.3
+            local x, y = DockLocalToWorld(zone, lx, ly)
+            DrawMarker(1, x, y, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                2.4, 2.4, 0.25, r, g, b, 38, false, false, 0, false, nil, nil, false)
+        end
+    end
+
+    -- ② 边框：两条长边各 7 点 + 两条短边各 3 点
+    for i = -3, 3 do
+        local lx = halfLength * i / 3
+        for _, ly in ipairs({ -halfWidth, halfWidth }) do
+            local x, y = DockLocalToWorld(zone, lx, ly)
+            DrawMarker(1, x, y, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                1.0, 1.0, 0.35, r, g, b, 165, false, false, 0, false, nil, nil, false)
+        end
+    end
+    for _, lx in ipairs({ -halfLength, halfLength }) do
+        for j = -1, 1 do
+            local ly = halfWidth * j
+            local x, y = DockLocalToWorld(zone, lx, ly)
+            DrawMarker(1, x, y, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                1.0, 1.0, 0.35, r, g, b, 165, false, false, 0, false, nil, nil, false)
+        end
+    end
+
+    -- ③ 四角立柱：远处也能看出长轴朝向（矩形最容易被看见的部分）
+    for _, lx in ipairs({ -halfLength, halfLength }) do
+        for _, ly in ipairs({ -halfWidth, halfWidth }) do
+            local x, y = DockLocalToWorld(zone, lx, ly)
+            DrawMarker(1, x, y, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                0.5, 0.5, 2.4, r, g, b, 190, false, false, 0, false, nil, nil, false)
+        end
+    end
 
     local ax, ay = DockAxis(zone)
-    local halfLength = zone.length / 2
     local lineZ = (zone.z or 0.0) + 0.05
 
-    -- 长轴细中线
+    -- ④ 长轴中线 + 入口箭头（细线保留，只在近距离补充方向感）
     DrawLine(
         zone.x - ax * (halfLength - 0.5), zone.y - ay * (halfLength - 0.5), lineZ,
         zone.x + ax * (halfLength - 0.5), zone.y + ay * (halfLength - 0.5), lineZ,
         r, g, b, 150)
 
-    -- 入口箭头：从矩形外侧（-长轴端）指向矩形里
     local tipX = zone.x - ax * (halfLength + 0.2)
     local tipY = zone.y - ay * (halfLength + 0.2)
     local tailX = zone.x - ax * (halfLength + 4.0)
