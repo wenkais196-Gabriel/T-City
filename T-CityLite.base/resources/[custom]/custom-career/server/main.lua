@@ -479,7 +479,8 @@ local function AddPlayerCert(src, certId)
     table.insert(CareerCache[src].certs, certId)
     Player(src).state:set('career_identity', CareerCache[src], true)
     local licences = qbPlayer.PlayerData.metadata['licences'] or {}
-    local map = { pilot_license = 'pilot', heavy_vehicle = 'heavy', firearms_cert = 'weapon', boat_license = 'boat' }
+    -- S6c：hazmat_license ↔ licences.hazmat（欧卡危险品货单的准入查询走 custom-certificates:HasLicense）。
+    local map = { pilot_license = 'pilot', heavy_vehicle = 'heavy', firearms_cert = 'weapon', boat_license = 'boat', hazmat_license = 'hazmat' }
     if map[certId] then
         licences[map[certId]] = true
         if certId == 'pilot_license' then licences['driver'] = true end
@@ -499,7 +500,7 @@ local function RemovePlayerCert(src, certId)
     end
     Player(src).state:set('career_identity', CareerCache[src], true)
     local licences = qbPlayer.PlayerData.metadata['licences'] or {}
-    local map = { pilot_license = 'pilot', heavy_vehicle = 'heavy', firearms_cert = 'weapon', boat_license = 'boat' }
+    local map = { pilot_license = 'pilot', heavy_vehicle = 'heavy', firearms_cert = 'weapon', boat_license = 'boat', hazmat_license = 'hazmat' }
     if map[certId] then licences[map[certId]] = false; qbPlayer.Functions.SetMetaData('licences', licences) end
     MySQL.Async.execute('UPDATE players SET certs = ? WHERE citizenid = ?', { json.encode(CareerCache[src].certs), qbPlayer.PlayerData.citizenid })
     return true

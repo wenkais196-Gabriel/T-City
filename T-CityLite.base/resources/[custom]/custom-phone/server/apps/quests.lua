@@ -103,8 +103,16 @@ PhoneApps.Register({
         accept = function(source, params)
             local questId = validQuestId(params and params.quest_id)
             if not questId then return { ok = false, error = 'bad_id' } end
-            local ok, message = questExport('TriggerQuest', source, questId)
-            if ok == true then return { ok = true, quest_id = questId } end
+            -- S6c：保险开关（任务卡勾选）。只认显式 true —— 字符串/数字一律不算，
+            -- 具体这个任务适不适用由 custom-quest 的 manifest 决定。
+            local options = nil
+            if type(params) == 'table' and params.insured == true then
+                options = { insured = true }
+            end
+            local ok, message = questExport('TriggerQuest', source, questId, options)
+            if ok == true then
+                return { ok = true, quest_id = questId, insured = options ~= nil }
+            end
             -- TriggerQuest 的第二个返回值是给玩家看的句子（例如 "Quest on cooldown for 9 more minutes"）
             return { ok = false, error = 'rejected', detail = tostring(message or '') }
         end,
