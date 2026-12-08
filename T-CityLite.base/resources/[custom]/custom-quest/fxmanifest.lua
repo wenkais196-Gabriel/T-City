@@ -129,6 +129,7 @@ client_scripts {
     'client/quest_checkpoint.lua',            -- v0.11: Native Checkpoint 管理器
     'client/quest_pos_collector.lua',         -- v0.11: 航空坐标采集工具
     'client/quest_logistics_client.lua',
+    'client/quest_logistics_hud.lua',         -- 欧卡货运左上角卡片（与热狗/出租/公交同锚点）
     'client/quest_entity_placement.lua',     -- v0.10: placement 节点客户端
     'client/quest_hotdog_client.lua',        -- S2: 热狗推车生成/推车/摆放预览（服务端 quest_booth.lua 裁决）
     'client/quest_hotdog_vendor_client.lua', -- S4: 顾客报价 / 玩家购买 / 摊位状态条（原生 DrawText）
