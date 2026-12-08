@@ -183,7 +183,7 @@ end
 return {
     {
         id = 'bus_v1_city',
-        title = '南环线（10 站）',
+        title = '南环线（9 站）',
         description = '市中心南侧一圈：Mission Row → Davis → Rancho → La Mesa，返程补停对向站。',
         category = 'civilian',
         level = 1,
@@ -216,7 +216,7 @@ return {
     },
     {
         id = 'bus_v2_west',
-        title = '西线（21 站）',
+        title = '西线（20 站）',
         description = '贯穿西城与 Vespucci 的长环线，去程 11 站、返程沿原路回总站。',
         category = 'civilian',
         level = 2,
