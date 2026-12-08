@@ -1379,17 +1379,27 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
                     end
                 end
                 if originCoords then
+                    -- 方案 B：货种决定泊位（manifest.cargo → 泊位 cargo 分类）；
+                    -- 无 manifest 的旧任务传 nil，GenerateDropZone 会退化为「最近泊位」。
+                    local manifest = type(template.logistics_manifest) == 'table'
+                        and template.logistics_manifest or nil
                     local zone = QuestEntityPlacement.GenerateDropZone(
                         originCoords,
                         dropzoneCfg.search_radius and dropzoneCfg.search_radius.min or 15,
                         dropzoneCfg.search_radius and dropzoneCfg.search_radius.max or 40,
-                        dropzoneCfg.zone_radius or 10.0
+                        dropzoneCfg.zone_radius or 10.0,
+                        manifest and manifest.cargo or nil
                     )
                     if zone then
+                        -- 客户端要用 dockId/length/width 画旋转矩形与判定颜色；这里只下发
+                        -- 客户端需要的字段（0 新 net event，沿用 nodePlacement 的 payload）。
                         nodePayload.dropzone = {
                             x = zone.x, y = zone.y, z = zone.z,
                             heading = zone.heading,
                             radius = zone.radius,
+                            dockId = zone.dockId,
+                            length = zone.length,
+                            width = zone.width,
                         }
                         QuestEntityPlacement.CacheDropZone(citizenid, questId, zone)
                         print(('[quest-manager] 📍 DropZone cached for %s | %s'):format(citizenid, questId))
