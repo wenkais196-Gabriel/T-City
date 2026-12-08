@@ -64,8 +64,10 @@ return {
         { coords = { x = -100.0, y = 6300.0, z = 32.0 },  label = 'Paleto Bay 超市',         district = 'Paleto Bay' },
         { coords = { x = -600.0, y = 5600.0, z = 30.0 },  label = 'Paleto Forest 锯木厂',    district = 'Paleto Forest' },
         { coords = { x = 1600.0, y = 100.0,  z = 80.0 },  label = 'Tongva Hills 水坝工地',   district = 'Tongva Hills' },
-        { coords = { x = -1500.0,y = 3800.0, z = 33.0 },  label = 'Zancudo River 仓库',      district = 'Zancudo' },
-        { coords = { x = -3100.0,y = 2800.0, z = 12.0 },  label = 'Chumash 海滨仓库',        district = 'Chumash' },
+        -- 已删除两条无效地址（2026-12-08 用 GTA 车辆节点图核对）：
+        --   'Zancudo River 仓库' (-1500,3800)：最近道路节点在 358 m 外，落点没有路网/场坪；
+        --   'Chumash 海滨仓库' (-3100,2800)：最近节点 z=0（海面），坐标在水里。
+        -- 货车不可能开进去，留着只会让卸货区退回圆形兜底。要恢复请先给出可通行坐标。
     },
 
     -- ═══════════════════════════════════════════════════
