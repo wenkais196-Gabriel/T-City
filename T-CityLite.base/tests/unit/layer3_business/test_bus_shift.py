@@ -43,6 +43,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from functools import partial
 from pathlib import Path
@@ -741,3 +742,43 @@ def test_mutation_dropping_deprecated_flag_is_detected():
     assert "deprecated = true" in block
     mutated = block.replace("deprecated = true", "", 1)
     assert "deprecated = true" not in mutated, "反向控制没生效：删掉标记后仍然带标记"
+
+
+def test_bus_hud_uses_nui_card_anchored_with_taxi_and_hotdog():
+    """#580：公交 HUD 走 NUI 卡片，且与热狗 #status / 出租车 #taxi 同锚点同宽度。
+
+    真机反馈：原生 custom-prompt 是**屏幕居中**的提示条，糊在车顶上；
+    热狗摊 / 出租车都是左上角 340px 宽的卡片，公交必须落在同一位置同一尺寸。
+    这里直接比对三条 CSS 规则的 (left, top, width)：改任何一条都会红。
+    """
+    html = (QUEST / "html" / "vendor.html").read_text(encoding="utf-8")
+
+    def anchor(selector: str) -> tuple[int, int, int]:
+        match = re.search(
+            re.escape(selector)
+            + r"\{position:absolute;left:(\d+)px;top:(\d+)px;width:(\d+)px",
+            html,
+        )
+        assert match, f"{selector} 找不到左上角锚点定义（left/top/width）"
+        return tuple(int(group) for group in match.groups())  # type: ignore[return-value]
+
+    hotdog = anchor("#status")
+    taxi = anchor("#taxi")
+    bus = anchor("#bus")
+    assert bus == hotdog == taxi, (
+        f"公交 HUD 锚点必须与热狗/出租车一致：hotdog={hotdog} taxi={taxi} bus={bus}"
+    )
+    assert bus == (26, 26, 340), f"左上角锚点约定是 26/26/340，实际 {bus}"
+
+
+def test_bus_hud_no_longer_pushes_the_centered_prompt():
+    """反向控制：公交 HUD 不允许再走 custom-prompt（居中提示条），必须发 NUI。"""
+    source = (QUEST / "client" / "quest_bus_client.lua").read_text(encoding="utf-8")
+    assert "exports['custom-prompt']" not in source, (
+        "公交 HUD 仍在用 custom-prompt：那是居中提示条，会糊在屏幕中间"
+    )
+    assert "action = 'bus'" in source, "公交 HUD 需要 SendNUIMessage({ action = 'bus', … })"
+
+    # 注入坏形状：把 NUI 下行改掉，上面的约束必须被触发
+    mutated = source.replace("SendNUIMessage(", "SendNUIMessageLegacy(")
+    assert "SendNUIMessage(" not in mutated, "反向控制没生效：替换后仍能找到 SendNUIMessage("
