@@ -188,6 +188,71 @@ function QuestSettle.ComputeRoute(parts)
     }
 end
 
+--- 纯计算（欧卡 S6a 运费单）：运费 − 缺件/货损/超时扣减 + 押金退回 − 押金扣除。
+--- 行与 quest_logistics_validators 的 `[euro] 结算` 日志字段一一对应：
+---   运费 / 货损扣减（缺件+品质）/ 超时扣减 / 押金扣除 / 押金退回 / 净
+--- 押金两行互相抵消，净额 = 本趟真正到手的运费（不含押金本金）。
+---@param parts table {
+---   baseAmount     = number|nil,  -- 运费（已含租车抽成后的金额）
+---   damageDeduction= number|nil,  -- 缺件 + 品质扣减（正数）
+---   timeDeduction  = number|nil,  -- 超时扣减（正数）
+---   depositCharge  = number|nil,  -- 本趟绑定押金（正数，账单里显示为负）
+---   depositRefund  = number|nil,  -- 本趟退回押金（正数）
+---   damageDetail   = string|nil,  -- 例如「缺件 2/12，品质 50」
+---   timeDetail     = string|nil,  -- 例如「超 par 3.5 分钟」
+--- }
+---@return table receipt
+function QuestSettle.ComputeFreight(parts)
+    parts = type(parts) == 'table' and parts or {}
+
+    local base = money(parts.baseAmount)
+    local damage = money(parts.damageDeduction)
+    local time = money(parts.timeDeduction)
+    local depositCharge = money(parts.depositCharge)
+    local depositRefund = money(parts.depositRefund)
+
+    -- 扣减合计不超过运费：四舍五入最多多 $1-$2，从货损行吸收，净额不为负。
+    local total = damage + time
+    if total > base then
+        damage = math.max(0, money(damage - (total - base)))
+    end
+
+    local rows = {
+        { id = 'freight', label = '运费', amount = base, kind = 'in' },
+        {
+            id = 'damage', label = '货损扣减', detail = parts.damageDetail,
+            amount = -damage, kind = 'out', muted = damage <= 0,
+        },
+        {
+            id = 'time_deduction', label = '超时扣减', detail = parts.timeDetail,
+            amount = -time, kind = 'out', muted = time <= 0,
+        },
+        {
+            id = 'deposit_charge', label = '押金（扣除）',
+            amount = -depositCharge, kind = 'out', muted = depositCharge <= 0,
+        },
+        {
+            id = 'deposit_refund', label = '押金（退回）',
+            amount = depositRefund, kind = 'in', muted = depositRefund <= 0,
+        },
+        { id = 'tax', label = '税（0% · 未启用）', amount = 0, kind = 'out', muted = true },
+    }
+
+    local net = money(base - damage - time)
+    return {
+        rows = rows,
+        net = net,
+        soldTotal = 0,
+        baseAmount = base,
+        damageDeduction = damage,
+        timeDeduction = time,
+        depositCharge = depositCharge,
+        depositRefund = depositRefund,
+        -- 押金本金不是收入：净额 + 退回 − 扣除 = 本趟实际现金变化（运费净额）。
+        cashInHand = money(net + depositRefund - depositCharge),
+    }
+end
+
 local function copyTable(source)
     local out = {}
     for key, value in pairs(source) do out[key] = value end

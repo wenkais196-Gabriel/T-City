@@ -98,6 +98,26 @@ local function clearLogisticsFor(citizenid, questId)
         QuestPrint('⚠️ ClearLogisticsBinding failed: %s → %s (%s)', citizenid, questId, tostring(err))
     end
 end
+
+-- S6a：物流押金在 bind 步扣，完成/失败/放弃都要退（幂等由 validators 的账本保证）。
+-- 与 clearLogisticsFor 分开：那个清的是载具绑定，这个动的是钱。
+local function settleLogisticsFor(citizenid, questId, reason)
+    if type(SettleLogisticsDeposit) ~= 'function' then return end
+    local ok, err = pcall(SettleLogisticsDeposit, citizenid, questId, reason or 'terminal')
+    if not ok then
+        QuestPrint('⚠️ SettleLogisticsDeposit failed: %s → %s (%s)',
+            citizenid, questId, tostring(err))
+    end
+end
+
+local function clearLogisticsManifestFor(citizenid, questId)
+    if type(ClearLogisticsManifest) ~= 'function' then return end
+    local ok, err = pcall(ClearLogisticsManifest, citizenid, questId)
+    if not ok then
+        QuestPrint('⚠️ ClearLogisticsManifest failed: %s → %s (%s)',
+            citizenid, questId, tostring(err))
+    end
+end
 -- 摊位实体回收：登记在 QuestEntityRegistry 里的 netId 必须在这里一起清，
 -- 否则玩家下线后那条记录还在，下一位用同一 citizenid 的会话会拿到一个死句柄。
 -- 客户端也会自己删实体（它知道句柄），两边都删是幂等的 —— 服务端这一侧负责**记录**。
@@ -178,8 +198,19 @@ local function issueSettleReceipt(src, citizenid, questId, rentalResult, vendorS
         and type(routeSummary.loadedItems) == 'table'
         and next(routeSummary.loadedItems) ~= nil
 
+    -- S6a：物流运费单。GrantRewards 先把真实随机运费和三层验收扣减算好写进 settlement，
+    -- 这里只取同一份数字出行，绝不在账单里重算（否则账单与实发会各算一套）。
+    local logisticsSettlement = nil
+    if type(GetLogisticsSettlement) == 'function' then
+        local ok, value = pcall(GetLogisticsSettlement, citizenid, questId)
+        if ok then logisticsSettlement = value end
+    end
+
     local receipt
-    if hasRouteItems and type(QuestSettle.ComputeRoute) == 'function' and not vendorSummary and not rentalResult then
+    if type(logisticsSettlement) == 'table'
+        and type(QuestSettle.ComputeFreight) == 'function' then
+        receipt = QuestSettle.ComputeFreight(logisticsSettlement)
+    elseif hasRouteItems and type(QuestSettle.ComputeRoute) == 'function' and not vendorSummary and not rentalResult then
         local itemPrices = {}
         for itemName in pairs(routeSummary.loadedItems) do
             itemPrices[itemName] = marketSellPriceOf(itemName)
@@ -207,17 +238,25 @@ local function issueSettleReceipt(src, citizenid, questId, rentalResult, vendorS
 
     -- 账单上下文：手机端只渲染这些字段，不自己算钱、也不自己格式化金额。
     -- Compute 保持纯钱计算；展示所需的事实由调用方组装（A19 的净额口径不受影响）。
+    local logisticsAcceptance = type(logisticsSettlement) == 'table'
+        and logisticsSettlement.acceptance or nil
     receipt.context = {
         quest_title = (type(template) == 'table' and template.title) or questId,
-        minutes = rentalResult and tonumber(rentalResult.minutes) or 0,
+        minutes = logisticsAcceptance and tonumber(logisticsAcceptance.elapsedMin)
+            or (rentalResult and tonumber(rentalResult.minutes)) or 0,
         sold_count = vendorSummary and tonumber(vendorSummary.sold) or 0,
         leftover = vendorSummary and vendorSummary.stock or nil,
         raw_count = vendorSummary and tonumber(vendorSummary.raw) or 0,
-        -- 只有真的开了摊 / 真的结算了租借 / 按站产出了废料，才算一张「已结算」历史账单；
-        -- 纯剧情任务的 0 元回执仍进聊天框，但不进 Recent 列表。
+        -- 只有真的开了摊 / 真的结算了租借 / 按站产出了废料 / 真的交付了货单，
+        -- 才算一张「已结算」历史账单；纯剧情任务的 0 元回执仍进聊天框，但不进 Recent 列表。
         billable = (vendorSummary ~= nil)
             or (type(rentalResult) == 'table' and rentalResult.idempotent == false)
-            or hasRouteItems,
+            or hasRouteItems
+            or (type(logisticsSettlement) == 'table'),
+        -- 手机端只读渲染这些事实，不参与件数/品质/时限判定。
+        manifest = type(logisticsSettlement) == 'table' and logisticsSettlement.manifest or nil,
+        quality = logisticsAcceptance and tonumber(logisticsAcceptance.quality) or nil,
+        delivered_units = logisticsAcceptance and tonumber(logisticsAcceptance.deliveredUnits) or nil,
     }
 
     local runToken = settleRunToken(citizenid, questId, rentalResult)
@@ -228,12 +267,14 @@ local function issueSettleReceipt(src, citizenid, questId, rentalResult, vendorS
     local lines = { '**本班账单**' }
     for _, row in ipairs(issued.rows) do
         local sign = row.amount < 0 and '-' or '+'
-        local text = ('%s  %s$%s'):format(row.label, sign,
+        local label = row.label
+        if row.detail then label = ('%s（%s）'):format(label, row.detail) end
+        local text = ('%s  %s$%s'):format(label, sign,
             type(QuestMoney) == 'function' and QuestMoney(math.abs(row.amount)) or tostring(math.abs(row.amount)))
         if row.counted == false then
             text = text .. '   （已付现，不计入净额）'
         elseif row.muted then
-            text = text .. '   （未启用）'
+            text = text .. (row.id == 'tax' and '   （未启用）' or '   （未触发）')
         end
         lines[#lines + 1] = text
     end
@@ -477,6 +518,8 @@ local REASON_ZH = {
     shift_timeout = '班次超时未收班，押金已没收',
     deposit_missing = '押金不足，班次未发车',
     bus_spawn_failed = '班次车辆没准备好',
+    cargo_rejected = '货物品质不达标，收货方拒收（押金已退）',
+    delivery_overdue = '超过硬性时限，收货方拒收（押金已退）',
     unknown = '未知原因',
 }
 local function reasonZh(reason)
@@ -1169,7 +1212,8 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
                 local vendorSummary = closeVendorFor(citizenid, questId, 'completed')
                 closeBoothFor(citizenid, questId, 'completed')
                 local rentalResult = closeRentalFor(src, 'returned', questId)
-                issueSettleReceipt(src, citizenid, questId, rentalResult, vendorSummary)
+                -- S6a：押金在出账前退，账单才能同时看到「押金扣除/押金退回」两行。
+                settleLogisticsFor(citizenid, questId, 'completed')
                 if QuestRouteValidators and QuestRouteValidators.ResetSession then
                     QuestRouteValidators.ResetSession(citizenid, questId)
                 end
@@ -1183,6 +1227,10 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
                 if not rewardOk then
                     print(('[quest-manager] ❌ GrantRewards failed: %s'):format(tostring(rewardErr)))
                 end
+
+                -- S6a：奖励先算出真实扣减（GrantRewards 写入 settlement），再出账单。
+                -- 顺序反了的话账单读不到本趟运费/扣减，只剩一张 0 元回执。
+                issueSettleReceipt(src, citizenid, questId, rentalResult, vendorSummary)
 
                 -- J-3：完成的唯一一条屏上回执（原来的 client/main.lua 与 quest_rewards 各发一条是重复）
                 TriggerClientEvent('QBCore:Notify', src,
@@ -1448,7 +1496,9 @@ function QuestManager.FailQuest(source, questId, reason)
     QuestManager._completing[citizenid .. '_' .. questId] = nil
     closeVendorFor(citizenid, questId, 'failed')
     closeBoothFor(citizenid, questId, 'failed')
+    settleLogisticsFor(citizenid, questId, reason or 'failed')
     clearLogisticsFor(citizenid, questId)
+    clearLogisticsManifestFor(citizenid, questId)
     closeRentalFor(source, 'failed', questId)
     if QuestRouteValidators and QuestRouteValidators.ResetSession then
         QuestRouteValidators.ResetSession(citizenid, questId)
@@ -1554,7 +1604,9 @@ function QuestManager.AbandonQuest(source, questId)
     QuestManager._completing[citizenid .. '_' .. questId] = nil
     closeVendorFor(citizenid, questId, 'abandoned')
     closeBoothFor(citizenid, questId, 'abandoned')
+    settleLogisticsFor(citizenid, questId, 'abandoned')
     clearLogisticsFor(citizenid, questId)
+    clearLogisticsManifestFor(citizenid, questId)
     closeRentalFor(source, 'abandoned', questId)
     if QuestRouteValidators and QuestRouteValidators.ResetSession then
         QuestRouteValidators.ResetSession(citizenid, questId)
