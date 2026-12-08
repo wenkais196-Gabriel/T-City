@@ -86,6 +86,35 @@
   #bus .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
     font-size:11px;color:var(--muted)}
 
+  /* 左上：欧卡货运 HUD。
+     与热狗 #status / 出租车 #taxi / 公交 #bus 同锚点同宽度（left/top 26px、width 340px），
+     强调色用物流橙；连续量（剩余 / 距离 / 货损）只在这张卡里刷新，不再逐秒 Notify。 */
+  #cargo{position:absolute;left:26px;top:26px;width:340px;
+    max-width:calc(100vw - 52px);max-height:calc(100vh - 52px);overflow:auto;
+    background:var(--card);border:1px solid rgba(251,146,60,.35);border-radius:12px;
+    padding:12px 14px}
+  #cargo .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px}
+  #cargo .name{font-size:14px;font-weight:600;letter-spacing:.02em}
+  #cargo .state{font-size:11px;padding:2px 8px;border-radius:999px;white-space:nowrap;
+    background:rgba(251,146,60,.16);color:#fdba74}
+  #cargo .state.done{background:rgba(74,222,128,.16);color:var(--green)}
+  #cargo .state.warn{background:rgba(251,191,36,.16);color:var(--amber)}
+  #cargo .state.bad{background:rgba(248,113,113,.16);color:var(--red)}
+  #cargo .plate{font-size:11px;color:#fdba74;letter-spacing:.12em;margin:-2px 0 7px;
+    font-variant-numeric:tabular-nums}
+  #cargo .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 10px;font-size:12px}
+  #cargo .grid div{color:var(--muted);white-space:nowrap}
+  #cargo .grid b{color:var(--text);font-variant-numeric:tabular-nums;margin-left:4px}
+  #cargo .grid b.warn{color:var(--amber)}
+  #cargo .grid b.danger{color:var(--red)}
+  #cargo .dest{font-size:13px;color:var(--text);margin-top:7px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #cargo .track{height:6px;border-radius:3px;background:rgba(255,255,255,.10);margin-top:9px;overflow:hidden}
+  #cargo .track i{display:block;height:100%;width:0%;border-radius:3px;
+    background:linear-gradient(90deg,#ea580c,#fdba74);transition:width .12s linear}
+  #cargo .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
+    font-size:11px;color:var(--muted)}
+
   /* 底部居中：摆摊预览 */
   #preview{position:absolute;left:50%;bottom:170px;transform:translateX(-50%);
     background:rgba(12,12,14,.88);border-radius:10px;padding:9px 18px;
@@ -189,6 +218,22 @@
   <div class="dest" id="bus-station">—</div>
   <div class="track"><i id="bus-bar"></i></div>
   <div class="hint" id="bus-hint">驶入站台 10 米内</div>
+</div>
+
+<div id="cargo" class="hide">
+  <div class="top">
+    <span class="name" id="cargo-title">工业钢材配送</span>
+    <span class="state" id="cargo-state">装货</span>
+  </div>
+  <div class="plate" id="cargo-plate">—</div>
+  <div class="grid">
+    <div>剩余<b id="cargo-left">--:--</b></div>
+    <div>距离<b id="cargo-dist">—</b></div>
+    <div>货损<b id="cargo-dmg">0%</b></div>
+  </div>
+  <div class="dest" id="cargo-target">—</div>
+  <div class="track"><i id="cargo-bar"></i></div>
+  <div class="hint" id="cargo-hint">—</div>
 </div>
 
 <div id="offer" class="hide">
@@ -354,6 +399,52 @@
           ? (d.text || '到站校验未通过，请稍后再试')
           : kind === 'dwelling' ? `停稳 ${target} 秒自动发车`
           : '驶入站台 10 米内自动验站';
+      }
+    }
+
+    if (d.action === 'cargo') {
+      const panel = $('cargo');
+      show(panel, d.visible === true);
+      if (d.visible) {
+        $('cargo-title').textContent = d.title || '货运任务';
+        const badge = $('cargo-state');
+        badge.textContent = d.state || '';
+        // 三档状态色：ok = 绿（.done）/ warn = 琥珀 / bad = 红（.bad）。
+        badge.classList.toggle('done', d.stateKind === 'ok');
+        badge.classList.toggle('warn', d.stateKind === 'warn');
+        badge.classList.toggle('bad', d.stateKind === 'bad');
+        $('cargo-plate').textContent = d.plate ? `车牌 ${d.plate}` : '—';
+        const left = $('cargo-left');
+        if (typeof d.leftSec === 'number') {
+          if (d.leftSec <= 0) {
+            left.textContent = '超时';
+            left.classList.remove('warn');
+            left.classList.add('danger');
+          } else {
+            const total = Math.max(0, Math.ceil(d.leftSec));
+            const mm = String(Math.floor(total / 60)).padStart(2, '0');
+            const ss = String(total % 60).padStart(2, '0');
+            left.textContent = `${mm}:${ss}`;
+            left.classList.toggle('warn', total <= 60);
+            left.classList.remove('danger');
+          }
+        } else {
+          left.textContent = '--:--';
+          left.classList.remove('warn', 'danger');
+        }
+        const dist = $('cargo-dist');
+        dist.textContent = typeof d.distM === 'number'
+          ? (d.distM >= 1000 ? (d.distM / 1000).toFixed(1) + ' km' : Math.round(d.distM) + ' m')
+          : '—';
+        const dmg = $('cargo-dmg');
+        const pct = Math.max(0, Math.min(100, Math.round(d.damagePct || 0)));
+        dmg.textContent = pct + '%';
+        dmg.classList.toggle('warn', pct >= 20 && pct < 40);
+        dmg.classList.toggle('danger', pct >= 40);
+        $('cargo-target').textContent = d.targetLabel || '—';
+        const bar = $('cargo-bar');
+        bar.style.width = Math.round(Math.max(0, Math.min(1, d.progress || 0)) * 100) + '%';
+        $('cargo-hint').textContent = d.hint || '—';
       }
     }
 

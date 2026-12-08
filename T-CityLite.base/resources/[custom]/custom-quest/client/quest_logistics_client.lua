@@ -32,9 +32,19 @@ local EntityTracker = {
     countdownRemaining = 150,
     countdownTicking = false,
     countdownEverStarted = false,
-    lastNotifySec = 0,
+    warnedOneMinute = false,
     settleSec = 0,
 }
+
+--- 只读导出：左上角货运卡片（client/quest_logistics_hud.lua）与倒计时通知
+--- 共用 EntityTracker.countdownRemaining，避免 HUD 另起一套计时。
+exports('GetLogisticsCountdown', function()
+    return {
+        active = EntityTracker.active,
+        remainingSec = EntityTracker.countdownRemaining,
+        ticking = EntityTracker.countdownTicking,
+    }
+end)
 
 -- ==============================================================
 -- 飞行高度监控状态
@@ -661,7 +671,7 @@ RegisterNetEvent('quest:client:entityTrackStart', function(data)
     EntityTracker.countdownTicking = false
     EntityTracker.countdownEverStarted = false
     EntityTracker.settleSec = 3     -- 3 秒宽限期，等待 GetVehicleTrailerVehicle 稳定
-    EntityTracker.lastNotifySec = 0
+    EntityTracker.warnedOneMinute = false
 
     if data.trailer then
         EntityTracker.trailer.enabled = true
@@ -699,6 +709,37 @@ RegisterNetEvent('quest:client:entityTrackStop', function()
     EntityTracker.heightEnabled = false
     EntityTracker.heightViolating = false
     EntityTracker.countdownTicking = false
+end)
+
+--- 倒计时只发跳变点：首次进入最后一分钟 / 归零。
+--- 连续量（每秒剩余）由 client/quest_logistics_hud.lua 的左上角卡片渲染，
+--- 不再每秒/每 30 秒往屏幕弹一条 Notify。
+local function entityTrackerCountdownNotice(remaining, before)
+    if remaining <= 0 then
+        if before > 0 then
+            QBCore.Functions.Notify('❌ 超时', 'error', 8000)
+        end
+        return
+    end
+    if remaining <= 60 and EntityTracker.warnedOneMinute ~= true then
+        EntityTracker.warnedOneMinute = true
+        QBCore.Functions.Notify('⏰ 剩余 1 分钟', 'warning', 4000)
+    end
+end
+
+--- 新货运任务：倒计时从本单的总额重新起算。
+--- 否则上一单超时归零后，左上角卡片会带着 0 秒（显示「超时」）进入下一单，
+--- 直到 entityTrackStart 才被纠正。
+RegisterNetEvent('quest:client:accepted', function(data)
+    if type(data) ~= 'table' then return end
+    local questId = tostring(data.quest_id or '')
+    if questId:sub(1, 5) ~= 'euro_' then return end
+    EntityTracker.active = false
+    EntityTracker.questId = questId
+    EntityTracker.countdownRemaining = EntityTracker.countdownTotal
+    EntityTracker.countdownTicking = false
+    EntityTracker.countdownEverStarted = false
+    EntityTracker.warnedOneMinute = false
 end)
 
 -- 巡检线程：共享倒计时 — 违规走/合规停/永不重置
@@ -757,7 +798,6 @@ Citizen.CreateThread(function()
         if isViolating then
             if not EntityTracker.countdownEverStarted then
                 EntityTracker.countdownEverStarted = true
-                EntityTracker.lastNotifySec = 0
                 QBCore.Functions.Notify(
                     ('⚠️ 违规！请在 %d 秒内恢复！（上车并挂接可暂停倒计时）'):format(EntityTracker.countdownRemaining),
                     'error', 6000)
@@ -771,28 +811,20 @@ Citizen.CreateThread(function()
             end
         end
 
-        -- 倒计时走
+        -- [cargo-countdown] begin
+        -- 倒计时走：这里只改状态（左上角卡片读同一个值），屏幕只在跳变点发通知。
         if EntityTracker.countdownTicking then
-            EntityTracker.countdownRemaining = EntityTracker.countdownRemaining - 1
+            local before = EntityTracker.countdownRemaining
+            EntityTracker.countdownRemaining = before - 1
             local rem = EntityTracker.countdownRemaining
-
-            -- 每 30s / 最后 10s 提示
-            if rem > 10 and rem % 30 == 0 and rem ~= EntityTracker.lastNotifySec then
-                EntityTracker.lastNotifySec = rem
-                local mins = math.floor(rem / 60)
-                local secs = rem % 60
-                QBCore.Functions.Notify(('⏰ 剩余时间: %d:%02d（恢复运输可暂停）'):format(mins, secs), 'error', 4000)
-            elseif (rem == 10 or rem == 5) and rem ~= EntityTracker.lastNotifySec then
-                EntityTracker.lastNotifySec = rem
-                QBCore.Functions.Notify(('🚨 只剩 %d 秒！'):format(rem), 'error', 3000)
-            end
+            entityTrackerCountdownNotice(rem, before)
 
             if rem <= 0 then
-                QBCore.Functions.Notify('❌ 运输违规超时！任务失败！', 'error', 8000)
                 TriggerServerEvent('quest:server:entityTrackingFail', EntityTracker.questId, 'entity_timeout')
                 EntityTracker.active = false
             end
         end
+        -- [cargo-countdown] end
 
         ::tracker_end::
     end
