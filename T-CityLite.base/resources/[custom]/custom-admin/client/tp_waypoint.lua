@@ -16,22 +16,35 @@ local function notify(message, kind)
 end
 
 --- 逐 25 m 下降找地面高度；找不到返回 nil。
-local function resolveGroundZ(x, y)
-    local deadline = GetGameTimer() + 6000
-    for z = 950.0, 0.0, -25.0 do
+---
+--- 关键点（第一版踩过的坑）：**必须把 ped 一起挪到目标列再找**。
+--- GetGroundZFor_3dCoord 只在「客户端渲染范围内」有效——人还在原地时目标区域根本没加载，
+--- 每一格都返回 found=false，于是不管标点在哪都会报「找不到地面」。
+local function resolveGroundZ(ped, x, y)
+    local Z_START = 950.0
+    SetPedCoordsKeepVehicle(ped, x, y, Z_START)
+    Wait(250)   -- 给流式加载一个起步的拍子
+
+    local deadline = GetGameTimer() + 20000
+    for z = Z_START, 0.0, -50.0 do
         if GetGameTimer() > deadline then break end
+
         NewLoadSceneStart(x, y, z, x, y, z, 50.0, 0)
-        local waitUntil = GetGameTimer() + 1000
+        local waitUntil = GetGameTimer() + 500
         while IsNetworkLoadingScene() and GetGameTimer() < waitUntil do Wait(0) end
         NewLoadSceneStop()
 
+        SetPedCoordsKeepVehicle(ped, x, y, z)
         RequestCollisionAtCoord(x, y, z)
-        while not HasCollisionLoadedAroundEntity(PlayerPedId()) and GetGameTimer() < waitUntil do
+        waitUntil = GetGameTimer() + 500
+        while not HasCollisionLoadedAroundEntity(ped) and GetGameTimer() < waitUntil do
+            RequestCollisionAtCoord(x, y, z)
             Wait(0)
         end
 
         local found, groundZ = GetGroundZFor_3dCoord(x, y, z, false)
         if found then return groundZ end
+        Wait(0)
     end
     return nil
 end
@@ -53,7 +66,7 @@ local function teleportTo(x, y, label)
     local frozen = vehicle ~= 0 and vehicle or ped
     FreezeEntityPosition(frozen, true)
 
-    local groundZ = resolveGroundZ(x, y)
+    local groundZ = resolveGroundZ(ped, x, y)
     if groundZ then
         SetPedCoordsKeepVehicle(ped, x, y, groundZ + 0.4)
         local to = vector3(x, y, groundZ)
@@ -61,6 +74,8 @@ local function teleportTo(x, y, label)
         notify(('已传送到 %s（%s，%.1f km）'):format(
             label or '标点', vehicle ~= 0 and '带车' or '步行', meters), 'success')
     else
+        -- 找到不地面时必须**放回原处**：此刻 ped 还停在 950 m 高空，解冻就是自由落体。
+        SetPedCoordsKeepVehicle(ped, from.x, from.y, from.z + 0.2)
         notify('这个标点找不到地面（海里 / 未加载区域），已留在原地', 'error')
     end
 
