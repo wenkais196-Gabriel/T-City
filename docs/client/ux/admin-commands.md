@@ -14,7 +14,7 @@ review_by: 2027-02-28
 
 # 管理员命令清单
 
-共 **359** 条命令。`权限` 列是扫描器从调用里读到的判定；`—` 表示没读到（**新命令默认不该是 `—`**）。
+共 **361** 条命令。`权限` 列是扫描器从调用里读到的判定；`—` 表示没读到（**新命令默认不该是 `—`**）。
 
 > 本表**只记身份**（命令名 + 所属资源 + API + 权限），不记 `文件:行号`：行号是派生数据，改一行注释就会漂移，而它一漂移闸门就红 —— 一天里为此多跑三次 CI。需要定位时用 `rg` 现场查。
 
@@ -26,7 +26,7 @@ review_by: 2027-02-28
 
 | 权限来源 | 命令数 |
 |---|---|
-| — | 163 |
+| — | 165 |
 | QBCore | 107 |
 | restricted=true | 44 |
 | job/gang 判定 | 35 |
@@ -296,6 +296,7 @@ review_by: 2027-02-28
 | `debugquest` | RegisterCommand | restricted=true |
 | `getpos` | RegisterCommand | — |
 | `grantheavy` | RegisterCommand | restricted=true |
+| `hijackcargo` | RegisterCommand | — |
 | `listquests` | RegisterCommand | restricted=true |
 | `quest` | RegisterCommand | — |
 | `quest_client_test` | RegisterCommand | — |
@@ -313,6 +314,7 @@ review_by: 2027-02-28
 | `savepos` | RegisterCommand | — |
 | `startquest` | RegisterCommand | restricted=true |
 | `testplacement` | RegisterCommand | — |
+| `transfercargo` | RegisterCommand | — |
 
 ### custom-storage
 

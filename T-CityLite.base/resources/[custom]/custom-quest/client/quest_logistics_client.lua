@@ -588,6 +588,69 @@ RegisterNetEvent('quest:client:cleanupTrailer', function()
     trailerMonitor.spawnedTrailerNetId = nil
 end)
 
+-- ==============================================================
+-- S6e: 挂车 PVE 隔离（只读服务端 state bag，不新增 net event）
+--   服务端 registerTrailer 写入 questMission / questOwner / questHijackable。
+--   PVE 单（hijackable=false）对**非任务本人**：本地隐藏 + 锁门，不能挂接/交互；
+--   可劫单（黑市/罚没）保持可见，交给既有犯罪流程处理。
+-- ==============================================================
+
+local function localCitizenId()
+    if type(QBCore) ~= 'table' or type(QBCore.Functions) ~= 'table' then return nil end
+    -- 本 build 的 Functions 是**可调用表**：只判 nil + pcall，不写 type(...) == 'function'。
+    local getPlayerData = QBCore.Functions.GetPlayerData
+    if getPlayerData == nil then return nil end
+    local ok, data = pcall(getPlayerData)
+    if ok and type(data) == 'table' then return data.citizenid end
+    return nil
+end
+
+local function enforceQuestTrailerIsolation()
+    local citizenid = localCitizenId()
+    if not citizenid then return end
+    local playerId = PlayerId()
+    local ped = PlayerPedId()
+    if not ped or ped == 0 then return end
+    local playerCoords = GetEntityCoords(ped)
+
+    for _, vehicle in ipairs(GetGamePool('CVehicle')) do
+        if DoesEntityExist(vehicle) then
+            -- 只看附近的任务挂车，避免每次扫描整张地图的车池。
+            local coords = GetEntityCoords(vehicle)
+            if #(coords - playerCoords) <= 300.0 then
+                local state = Entity(vehicle).state
+                if state.questMission == true then
+                    local owner = state.questOwner
+                    local hijackable = state.questHijackable == true
+                    local blocked = (not hijackable)
+                        and type(owner) == 'string' and owner ~= ''
+                        and owner ~= citizenid
+                    if blocked then
+                        pcall(NetworkSetEntityInvisibleToPlayer, vehicle, playerId, true)
+                        pcall(SetEntityLocallyInvisible, vehicle)
+                        pcall(SetVehicleDoorsLockedForPlayer, vehicle, playerId, true)
+                    else
+                        pcall(NetworkSetEntityInvisibleToPlayer, vehicle, playerId, false)
+                        pcall(SetEntityLocallyVisible, vehicle)
+                        pcall(SetVehicleDoorsLockedForPlayer, vehicle, playerId, false)
+                    end
+                end
+            end
+        end
+    end
+end
+
+Citizen.CreateThread(function()
+    while true do
+        Citizen.Wait(2000)
+        local ok, err = pcall(enforceQuestTrailerIsolation)
+        if not ok then
+            print(('[quest-logistics-client] 挂车隔离检查失败: %s'):format(tostring(err)))
+            Citizen.Wait(10000)
+        end
+    end
+end)
+
 print('[quest-logistics-client] 🚛 v0.9: 多生成点安全 + NPC避让 + blip + 归属校验 + cleanup 已就绪')
 
 --- 激活实体追踪

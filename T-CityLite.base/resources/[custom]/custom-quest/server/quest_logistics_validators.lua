@@ -365,6 +365,11 @@ local function findPlayer(source, citizenid)
     return nil
 end
 
+--- S6e：city 模块复用同一份玩家查找（不再复制第 4 份 findPlayer）。
+function QuestLogistics.FindPlayer(source, citizenid)
+    return findPlayer(source, citizenid)
+end
+
 --- 调 Player.Functions.*：本 build 的 Functions 可能是可调用表，只判 nil + pcall。
 local function callMoney(Player, method, ...)
     if type(Player) ~= 'table' or Player.Functions == nil then return false, 'no_player' end
@@ -437,6 +442,25 @@ function SettleLogisticsDeposit(citizenid, questId, reason)
     if not record or not record.charged then return true, 0 end
     if record.refunded then return true, 0 end
 
+    -- S6e 劫货：押金已被 ForfeitLogisticsDeposit 标成没收，FailQuest 的终结算路
+    -- 仍会调到这里 —— 必须退 0，且写审计说明是「没收」而不是「已退」。
+    if record.forfeited then
+        record.refunded = true
+        record.refundedAt = os.time()
+        record.refundReason = tostring(reason or 'forfeited')
+        record.refundAmount = 0
+        if type(QuestDB) == 'table' and type(QuestDB.LogEvent) == 'function' then
+            pcall(QuestDB.LogEvent, citizenid, questId, 'deposit_refund', nil, {
+                amount = 0, forfeited = true,
+                reason = tostring(record.forfeitReason or reason or 'forfeit'),
+            })
+        end
+        print(('[euro] 押金不退（已没收）cid=%s quest=%s 原因=%s'):format(
+            maskCitizenid(citizenid), tostring(questId),
+            tostring(record.forfeitReason or reason or 'forfeit')))
+        return true, 0
+    end
+
     local amount = math.max(0, math.floor(tonumber(record.amount) or 0))
     record.refunded = true
     record.refundedAt = os.time()
@@ -471,6 +495,106 @@ function SettleLogisticsDeposit(citizenid, questId, reason)
         })
     end
     return true, amount
+end
+
+--- S6e 劫货：押金没收（不退）。标 forfeit 后，后续 SettleLogisticsDeposit 不会再退钱。
+--- 幂等：重复调用返回当前状态，不重复写审计。
+---@param citizenid string
+---@param questId string
+---@param reason string|nil
+---@return boolean ok
+---@return number forfeited
+function ForfeitLogisticsDeposit(citizenid, questId, reason)
+    local record = getDepositRecord(citizenid, questId)
+    if not record or not record.charged or record.refunded then return false, 0 end
+    if record.forfeited then
+        return true, math.max(0, math.floor(tonumber(record.amount) or 0))
+    end
+    record.forfeited = true
+    record.forfeitedAt = os.time()
+    record.forfeitReason = tostring(reason or 'forfeit')
+    local amount = math.max(0, math.floor(tonumber(record.amount) or 0))
+    if type(QuestDB) == 'table' and type(QuestDB.LogEvent) == 'function' then
+        pcall(QuestDB.LogEvent, citizenid, questId, 'deposit_forfeit', nil, {
+            amount = amount, reason = record.forfeitReason,
+        })
+    end
+    print(('[euro] 押金没收 cid=%s quest=%s 金额=$%.0f 原因=%s'):format(
+        maskCitizenid(citizenid), tostring(questId), amount, record.forfeitReason))
+    return true, amount
+end
+
+--- S6e 代运：从 B 的银行扣押金（复用 bind 步的同一套幂等账本）。
+---@param citizenid string
+---@param questId string
+---@param amount number
+---@param Player table|nil
+---@return boolean ok
+---@return number shortfall
+---@return string|nil reason
+function ChargeLogisticsDeposit(citizenid, questId, amount, Player)
+    return chargeDeposit(citizenid, questId, amount, Player)
+end
+
+--- S6e 代运：与服务端账本同名的只读入口（探针/其它模块读当前 run 记录）。
+---@param citizenid string
+---@param questId string
+---@return table|nil
+function GetLogisticsRecord(citizenid, questId)
+    return getManifestRecord(citizenid, questId)
+end
+
+function QuestLogistics.GetRunRecord(citizenid, questId)
+    return getManifestRecord(citizenid, questId)
+end
+
+--- S6e 代运：把货单记录从 A 移到 B，并应用转移补丁（计时/里程/次数）。
+--- 只动内存账本；审计/DB 由调用方负责。
+---@param fromCitizenid string
+---@param toCitizenid string
+---@param questId string
+---@param patch table|nil
+---@return table|nil record
+function QuestLogistics.MoveRunRecord(fromCitizenid, toCitizenid, questId, patch)
+    local record = getManifestRecord(fromCitizenid, questId)
+    if not record then return nil end
+    if type(patch) == 'table' then
+        for key, value in pairs(patch) do record[key] = value end
+    end
+    ManifestRecords[fromCitizenid][questId] = nil
+    setManifestRecord(toCitizenid, questId, record)
+
+    -- 货损累计跟着货走（B 接手的是同一车货，不能在这里清零）。
+    local damageRow = CargoDamageRecords[fromCitizenid]
+        and CargoDamageRecords[fromCitizenid][questId]
+    if damageRow then
+        CargoDamageRecords[toCitizenid] = CargoDamageRecords[toCitizenid] or {}
+        CargoDamageRecords[toCitizenid][questId] = damageRow
+        CargoDamageRecords[fromCitizenid][questId] = nil
+    end
+    InsuranceChoices[fromCitizenid] = InsuranceChoices[fromCitizenid] or {}
+    InsuranceChoices[fromCitizenid][questId] = nil
+    return record
+end
+
+--- S6e 代运：载具绑定（车牌/netId/车型/租车费率）跟着单走。
+---@param fromCitizenid string
+---@param toCitizenid string
+---@param questId string
+---@param patch table|nil
+---@return table|nil binding
+function QuestLogistics.MoveRunBinding(fromCitizenid, toCitizenid, questId, patch)
+    local binding = getBinding(fromCitizenid, questId)
+    if binding then
+        if type(patch) == 'table' then
+            for key, value in pairs(patch) do binding[key] = value end
+        end
+        setBinding(toCitizenid, questId, binding)
+        clearBinding(fromCitizenid, questId)
+    end
+    clearValidationAttempts(fromCitizenid, questId)
+    clearValidationAttempts(toCitizenid, questId)
+    return binding
 end
 
 --- 任务终结后清掉货单/押金账本（审计已在收取/退回时落库）。
@@ -1158,6 +1282,25 @@ local function validate_delivery_arrival(src, stepData, questData)
         }
         setManifestRecord(citizenid, questId, record)
         publishManifestToQuestRecord(citizenid, questId, record.manifest)
+    end
+
+    -- S6e：交付点是路检的兜底采样。装货完成时 city 模块已经采过一次；
+    -- 频控/去重在同一处（同一玩家同一单最多 1 次 + 10 分钟冷却），
+    -- 这里重复调用不会重复派警，但能覆盖「装货事件漏了/重启后续跑」的情况。
+    if type(QuestLogisticsCity) == 'table'
+        and type(QuestLogisticsCity.MaybeRoadCheck) == 'function' then
+        local facts = {
+            vehicleClass = binding and binding.vehicleClass or record.vehicleClass,
+        }
+        if type(QuestLogisticsCity.HasLicense) == 'function' then
+            facts.hasHazmat = QuestLogisticsCity.HasLicense(src, 'hazmat')
+        end
+        local okRoad, roadErr = pcall(QuestLogisticsCity.MaybeRoadCheck,
+            src, citizenid, questId, record.manifest, facts)
+        if not okRoad then
+            print(('[logistics-validator] 路检采样失败 quest=%s: %s'):format(
+                questId, tostring(roadErr)))
+        end
     end
 
     local deliveryStepId = stepData.nodeId or stepData.stepId or nil
