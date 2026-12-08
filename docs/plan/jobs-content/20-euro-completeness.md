@@ -215,3 +215,44 @@ manifest = {
 | 押金 | 复用租车押金 | 不押金，只保险 | 新建押金会话 |
 | 时效 | deadline | 交付步记时（更准） | 同 Hermes |
 | 身份键 | `trucking` | career 加 `tracks.trucking` | 先修 `trucking→trucker` 错位（本轮采纳） |
+
+## 13. 坐标审计（2026-12-08）
+
+真机反馈：「验证点在沙滩上，不太合理」→ 定下规矩：**每个欧卡坐标都要能回答「这里为什么能停一辆半挂」**。
+
+证据来源：GTA V 车辆节点图（`gtav-coordinate-lookup` 的 `data/nodes.zip`，21.2 万节点，
+含 `StreetName` / `IsOnWater` / `IsGravelRoad` / `Position`）。工具 `tools/dev/audit_euro_coords.py`
+对每个点取最近节点，按三条硬规则判定：
+
+| 规则 | 阈值 | 拦的是什么 |
+|---|---|---|
+| 最近道路节点距离 | ≤ 60 m | 山坡、沙滩、空地 —— 没有进场路 |
+| 最近节点 `IsOnWater` | 必须 false | 坐标在海里/滩涂 |
+| 与最近节点高差 | ≤ 18 m | 屋顶、峡谷底部、悬空点 |
+
+审计范围 68 点：3 个地址池（sandy 5 / paleto 5 / port 7）+ 25 个泊位 + 12 条装货点 + 5 条固定 `destCoords`。
+结果入库 `tests/architecture/fixtures/euro_coord_audit.json`，**全部 ✅**。
+
+本轮修掉的 3 个无支撑目的地：
+
+| 地址 | 问题（节点图证据） | 处理 |
+|---|---|---|
+| `Chumash 海滨仓库` (-3100, 2800) | 最近节点 z=0（海面），距离 198 m | 删除 |
+| `Zancudo River 仓库` (-1500, 3800) | 最近道路节点在 358 m 外 | 删除 |
+| `Tongva Hills 水坝工地` (1600, 100, 80) | 最近路 75 m 外、高出 91 m（在峡谷底） | 换成 `Paleto 消防站后场` (-380, 6045, 30.5) |
+
+另补 3 个漏建泊位的卸货点（Harmony 内陆物流园 / Harmony 加油站 / Tongva 水坝旧址一带），
+泊位总数 22 → 25，池内每个目的地 300 m 内都有泊位，不再退回圆形兜底。
+
+护栏 `tests/architecture/test_euro_coord_audit.py`：
+① 审计表里有 `problems` 必红；② 新增目的地没进审计表必红；
+③ 泊位坐标与审计表漂移必红；④ 海里的坐标被加回地址池必红。
+
+新增点流程：先跑
+
+```
+python3 tools/dev/audit_euro_coords.py --nodes <nodes.zip> \
+    --out T-CityLite.base/tests/architecture/fixtures/euro_coord_audit.json
+```
+
+`problems` 为空才提交。

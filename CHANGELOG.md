@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(quest): 欧卡坐标全面审计（68 点）—— 每个卸货点都必须能回答「这里为什么能停半挂」
+  - 新增 `tools/dev/audit_euro_coords.py`：用 GTA V 车辆节点图（21.2 万节点）逐点核对
+    三条硬规则 —— 60 m 内有道路节点 / 最近节点不在水上 / 与路面高差 ≤ 18 m；
+    结果入库 `tests/architecture/fixtures/euro_coord_audit.json`（68 点全部 ✅）
+  - 修掉 3 个没有语义支撑的目的地：`Chumash 海滨仓库`(-3100,2800) 坐标在**海里**（最近节点
+    z=0）、`Zancudo River 仓库`(-1500,3800) 最近道路节点在 358 m 外、`Tongva Hills 水坝工地`
+    (1600,100,80) 在峡谷底部（最近路 75 m 外、高差 91 m）→ 换成 `Paleto 消防站后场`(-380,6045,30.5)
+  - 护栏 `tests/architecture/test_euro_coord_audit.py`：新增目的地没进审计表 / 泊位坐标与
+    审计表漂移 / 海里的坐标被加回地址池，三种注入必红
+
 - feat(admin): `/tpwp` —— 地图标点一键传送（管理员），带车、逐 25 m 下降找地面 ——
   qb-core 自带的 `/tpm` 注册成 restricted 命令，本机没配 ACE principal 时**静默不存在**
   （玩家只看到「命令没反应」），且只认标点、没有坐标入口、找不到地面时把人丢在原地不报错。
