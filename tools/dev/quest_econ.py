@@ -120,6 +120,10 @@ GATED_TIERS = {
     "euro_oversized_construction": "mid",
     "euro_timber_haul": "mid",
     "euro_multi_stop_courier": "low",
+    # S6d：分档合同（熟练/专家/资深）都是中技能档；漏登记等于闸门静默失效。
+    "euro_v2_reefer": "mid",
+    "euro_v2_hazmat": "mid",
+    "euro_v2_blackmarket": "mid",
     # 采矿：采集时长由 custom-mining 运行时决定，配置里没有 duration，估算器看不见。
     # 显式登记为 exempt，替代原来的 miner_ 前缀豁免（前缀一改就会静默放水）。
     "miner_mid": "exempt",

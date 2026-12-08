@@ -16,6 +16,25 @@
     professional?: boolean;
   };
 
+  // S6d：货运身份档案（服务端 GetTruckerTier 的只读投影）。
+  type TruckerContract = {
+    id?: string;
+    title?: string;
+    tier_label?: string;
+    required_rep?: number;
+    unlocked?: boolean;
+    remaining?: number;
+  };
+  type TruckerTier = {
+    rank?: string;
+    rank_label?: string;
+    rep?: number;
+    next_rank_label?: string;
+    next_threshold?: number | null;
+    remaining?: number;
+    contracts?: TruckerContract[];
+  };
+
   const RANK_LABELS: Record<string, string> = {
     apprentice: '学徒',
     journeyman: '熟练',
@@ -52,6 +71,21 @@
     careerNextThreshold !== null ? Math.max(0, Math.ceil(careerNextThreshold - careerRepRaw)) : 0,
   );
   const isProfessional = $derived(profile?.professional === true);
+  // S6d：可接合同 = 档位已解锁的分档合同名（冷链/危险品/黑市）+ 下一档差额 rep。
+  const trucker = $derived($playerData?.career?.trucker_tier as TruckerTier | undefined);
+  const unlockedContractNames = $derived(
+    (trucker?.contracts ?? [])
+      .filter((contract) => contract.unlocked === true)
+      .map((contract) => contract.title ?? contract.id ?? '')
+      .filter((name) => name !== ''),
+  );
+  const truckerNextDeficit = $derived.by(() => {
+    if (!trucker || trucker.next_threshold === null || trucker.next_threshold === undefined) return null;
+    const remaining = Number(trucker.remaining);
+    if (Number.isFinite(remaining)) return Math.max(0, Math.ceil(remaining));
+    return Math.max(0, Math.ceil(Number(trucker.next_threshold) - Number(trucker.rep ?? 0)));
+  });
+  const truckerContracts = $derived(trucker?.contracts ?? []);
 
   let successMsg = $state('');
   let errorMsg = $state('');
@@ -127,7 +161,48 @@
           已达最高档位（大师）
         {/if}
       </div>
+      <!-- S6d：货运身份「可接合同」——已解锁的合同名 + 下一档差额 rep。 -->
+      {#if trucker}
+        <div class="profile-contracts">
+          <span class="contracts-label">可接合同：</span>
+          {#if unlockedContractNames.length > 0}
+            <span class="contracts-names">{unlockedContractNames.join('、')}</span>
+          {:else}
+            <span class="contracts-names muted">暂无（先攒货运声望）</span>
+          {/if}
+          {#if truckerNextDeficit !== null}
+            <span class="contracts-next">
+              距下一档（{trucker.next_rank_label} {trucker.next_threshold}）还差 {truckerNextDeficit} rep
+            </span>
+          {:else}
+            <span class="contracts-next">已达最高档位（资深）</span>
+          {/if}
+        </div>
+      {/if}
     </section>
+
+    {#if truckerContracts.length > 0}
+      <!-- S6d：分档货运合同。未达档位的灰显 + 写明差额 rep —— 不隐藏。 -->
+      <section class="contracts-card" aria-label="货运合同">
+        <div class="profile-row">
+          <span class="profile-title">货运合同</span>
+          <span class="profile-rank">{trucker?.rank_label ?? ''}</span>
+        </div>
+        <ul class="contract-list">
+          {#each truckerContracts as contract (contract.id)}
+            <li class="contract-row" class:locked={contract.unlocked !== true}>
+              <span class="contract-name">{contract.title ?? contract.id}</span>
+              <span class="contract-req">{contract.tier_label} · rep {contract.required_rep}</span>
+              {#if contract.unlocked === true}
+                <span class="contract-state unlocked">已解锁</span>
+              {:else}
+                <span class="contract-state locked">还差 {contract.remaining} rep</span>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
 
     <div class="info-tag glass-card">
       💡 Accept public works to earn pocket rewards. Drive safe!
@@ -271,6 +346,39 @@
     font-size: 11px;
     color: #a1a1aa;
   }
+
+  .profile-contracts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 6px;
+    font-size: 10.5px;
+    line-height: 1.5;
+  }
+
+  .contracts-label { color: #a1a1aa; }
+  .contracts-names { color: #bfdbfe; }
+  .contracts-names.muted { color: #9ca3af; }
+  .contracts-next { margin-left: auto; color: #a1a1aa; }
+
+  .contracts-card {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .contract-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
+  .contract-row { display: flex; align-items: baseline; gap: 8px; font-size: 11.5px; }
+  .contract-row.locked { opacity: 0.5; filter: grayscale(1); }
+  .contract-name { font-weight: 600; color: #f4f4f5; }
+  .contract-req { font-size: 10.5px; color: #a1a1aa; }
+  .contract-state { margin-left: auto; font-size: 10.5px; font-weight: 600; }
+  .contract-state.unlocked { color: #86efac; }
+  .contract-state.locked { color: #fca5a5; }
 
   .success-banner {
     background: rgba(34, 197, 94, 0.15);

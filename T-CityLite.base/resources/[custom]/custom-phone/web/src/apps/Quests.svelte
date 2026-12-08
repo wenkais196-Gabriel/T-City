@@ -73,6 +73,42 @@
   );
   const isProfessional = $derived(profile?.professional === true);
 
+  // S6d：分档合同（冷链 / 危险品 / 黑市）的服务端档位投影。
+  // UI 不自己算阈值，只渲染 required/required_rep/remaining/unlocked。
+  type ContractTier = {
+    required?: string;
+    required_label?: string;
+    required_rep?: number;
+    current?: string;
+    current_label?: string;
+    rep?: number;
+    remaining?: number;
+    unlocked?: boolean;
+    multiplier?: number;
+    text?: string;
+  };
+  type TruckerContract = {
+    id?: string;
+    title?: string;
+    tier?: string;
+    tier_label?: string;
+    required_rep?: number;
+    unlocked?: boolean;
+    remaining?: number;
+  };
+  type TruckerTier = {
+    job?: string;
+    rank?: string;
+    rank_label?: string;
+    rep?: number;
+    multiplier?: number;
+    next_rank?: string;
+    next_rank_label?: string;
+    next_threshold?: number | null;
+    remaining?: number;
+    contracts?: TruckerContract[];
+    unlocked_contracts?: string[];
+  };
   type Row = {
     id: string;
     title?: string;
@@ -87,6 +123,8 @@
     remaining_minutes?: number;
     /** 服务端算好的需求清单：每一条都带"满足没有"，UI 只负责显示 */
     requirements?: { kind?: string; text?: string; met?: boolean }[];
+    /** S6d：分档合同的档位信息（未达档位也要显示，不许隐藏） */
+    contract_tier?: ContractTier | null;
   };
   type ActiveRow = {
     quest_id: string;
@@ -142,6 +180,24 @@
   let receiptsError = $state('');
   let taxiStatus: TaxiStatus = $state({});
   let taxiBusy = $state(false);
+  // S6d：货运身份档案（可接合同 / 下一档差额）。服务端 GetTruckerTier 的只读投影；
+  // 初次渲染用手机数据里的快照兜底，进任务页后由 quests/trucker 查询刷新。
+  let truckerTier = $state<TruckerTier | null>(null);
+  const trucker = $derived(
+    truckerTier ?? (($playerData?.career?.trucker_tier as TruckerTier | undefined) ?? null),
+  );
+  const unlockedContractNames = $derived(
+    (trucker?.contracts ?? [])
+      .filter((contract) => contract.unlocked === true)
+      .map((contract) => contract.title ?? contract.id ?? '')
+      .filter((name) => name !== ''),
+  );
+  const truckerNextDeficit = $derived.by(() => {
+    if (!trucker || trucker.next_threshold === null || trucker.next_threshold === undefined) return null;
+    const remaining = Number(trucker.remaining);
+    if (Number.isFinite(remaining)) return Math.max(0, Math.ceil(remaining));
+    return Math.max(0, Math.ceil(Number(trucker.next_threshold) - Number(trucker.rep ?? 0)));
+  });
   // 手机上展开的是 list 内联账单卡（detail pane 在手机上不渲染）。
   let expandedReceiptId = $state<string | null>(null);
   let loading = $state(false);
@@ -156,6 +212,13 @@
   const canAccept = (row: Row) => row.available === true;
   // 不可接的整行不摆出来（4615b03），但需求仍逐条摊在可接的任务上（绿勾 = 你满足了）。
   const acceptable = $derived(rows.filter(canAccept));
+  // S6d：分档合同未达档位时**不隐藏** —— 单独一栏灰显并写明差额 rep。
+  // 只收「档位没解锁」的行；因冷却/进行中等其它原因不可接的仍按旧口径不摆出来。
+  const lockedContracts = $derived(
+    rows.filter(
+      (row) => row.available !== true && row.contract_tier != null && row.contract_tier.unlocked !== true,
+    ),
+  );
   const taxiOnShift = $derived(taxiStatus.driver?.on_shift === true);
   const taxiOffer = $derived(taxiStatus.driver?.offer as TaxiOffer | undefined);
   const taxiDriverActive = $derived(
@@ -281,11 +344,12 @@
   async function refresh() {
     loading = true;
     error = '';
-    const [list, running, bills, taxi] = await Promise.all([
+    const [list, running, bills, taxi, tier] = await Promise.all([
       queryApp('quests', 'list'),
       queryApp('quests', 'active'),
       queryApp('quests', 'receipts'),
       queryApp('quests', 'taxi'),
+      queryApp('quests', 'trucker'),
     ]);
     if (list && list.success && list.data && Array.isArray(list.data.rows)) {
       rows = list.data.rows as Row[];
@@ -307,6 +371,8 @@
       receiptsError = (bills && bills.error) || 'receipt_unavailable';
     }
     taxiStatus = taxi && taxi.success && taxi.data ? (taxi.data as TaxiStatus) : {};
+    const tierData = tier && tier.success ? (tier.data as TruckerTier | undefined) : undefined;
+    truckerTier = tierData && typeof tierData.rank === 'string' ? tierData : null;
     loading = false;
   }
 
@@ -471,6 +537,25 @@
         已达最高档位（大师）
       {/if}
     </div>
+    <!-- S6d：货运身份与「可接合同」——档位已解锁的合同名 + 下一档差额 rep。
+         数据来自服务端 GetTruckerTier；前端只渲染，不算阈值。 -->
+    {#if trucker}
+      <div class="profile-contracts">
+        <span class="contracts-label">可接合同：</span>
+        {#if unlockedContractNames.length > 0}
+          <span class="contracts-names">{unlockedContractNames.join('、')}</span>
+        {:else}
+          <span class="contracts-names muted">暂无（先攒货运声望）</span>
+        {/if}
+        {#if truckerNextDeficit !== null}
+          <span class="contracts-next">
+            距下一档（{trucker.next_rank_label} {trucker.next_threshold}）还差 {truckerNextDeficit} rep
+          </span>
+        {:else}
+          <span class="contracts-next">已达最高档位（资深）</span>
+        {/if}
+      </div>
+    {/if}
   </section>
 
   <!-- 出租车卡片：叫车（乘客）/ 接单（司机，仅在班时可见）。不是新 App，就在任务页里。 -->
@@ -528,7 +613,7 @@
         {#if loading}
           <p class="empty">加载中…</p>
         {:else if tab === 'available'}
-          {#if acceptable.length === 0}
+          {#if acceptable.length === 0 && lockedContracts.length === 0}
             <p class="empty">现在没有能接的任务 —— 换个身份、换个时间段再来看看</p>
           {:else}
             <ul class="list">
@@ -563,6 +648,29 @@
                 </li>
               {/each}
             </ul>
+            {#if lockedContracts.length > 0}
+              <!-- S6d：未达档位的合同灰显 + 写明差额 rep（不是隐藏）。 -->
+              <p class="locked-title">未解锁合同</p>
+              <ul class="list locked-list">
+                {#each lockedContracts as row (row.id)}
+                  <li class="blocked">
+                    <div class="row-head">
+                      <strong>{row.title ?? row.id}</strong>
+                      <span class="chip">
+                        {row.contract_tier?.required_label ?? '档位'} {row.contract_tier?.required_rep ?? ''}
+                      </span>
+                    </div>
+                    {#if row.description}<p class="desc">{row.description}</p>{/if}
+                    <p class="reason">
+                      需 {row.contract_tier?.required_label ?? ''} 档
+                      （rep {row.contract_tier?.required_rep ?? 0}），
+                      当前 rep {row.contract_tier?.rep ?? 0}，
+                      还差 {row.contract_tier?.remaining ?? 0} rep
+                    </p>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
           {/if}
         {:else if tab === 'settled'}
           {#if receiptsErrorText}
@@ -694,6 +802,15 @@
   .pro-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(34,197,94,.16); color: #86efac; }
   .profile-rep { margin-left: auto; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .profile-next { font-size: 10.5px; opacity: 0.7; }
+  .profile-contracts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px;
+    font-size: 10.5px; line-height: 1.5; }
+  .contracts-label { opacity: 0.7; }
+  .contracts-names { color: #bfdbfe; }
+  .contracts-names.muted { color: #9ca3af; }
+  .contracts-next { margin-left: auto; opacity: 0.7; }
+  .locked-title { margin: 10px 0 0; font-size: 11px; opacity: 0.65; }
+  .locked-list li.blocked { opacity: 0.55; filter: grayscale(1); cursor: default; }
+  .locked-list .reason { margin-top: 4px; }
   .taxi-card { background: rgba(251,191,36,.07); border: 1px solid rgba(251,191,36,.22);
     border-radius: 10px; padding: 9px 10px; margin-bottom: 8px; }
   .taxi-head { display: flex; align-items: center; gap: 8px; font-size: 12px; }

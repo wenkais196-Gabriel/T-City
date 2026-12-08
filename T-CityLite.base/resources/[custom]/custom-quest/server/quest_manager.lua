@@ -871,6 +871,18 @@ function QuestManager.TriggerQuest(source, questId, options)
         end
     end
 
+    -- 3b. S6d 货运档位（trucker 四档）：未达 logistics_tier 的合同在接单时拒绝。
+    -- 手机列表用同一套 QuestLogisticsTiers 描述差额，玩家不会点下去才知道接不了。
+    if type(template.logistics_tier) == 'string'
+        and type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.CheckAccess) == 'function' then
+        local Player = QBCore.Functions.GetPlayer(source)
+        local allowed, tierMessage = QuestLogisticsTiers.CheckAccess(Player, template)
+        if not allowed then
+            return false, tierMessage
+        end
+    end
+
     -- 4. 警察数量条件（同步）
     if template.conditions and template.conditions.min_police then
         local policeCount = QBCore.Functions.GetDutyCount('police')
@@ -1050,6 +1062,19 @@ function QuestManager.TriggerQuest(source, questId, options)
         local ok, err = pcall(SetLogisticsInsurance, citizenid, questId, wantInsurance)
         if not ok then
             QuestPrint('⚠️ SetLogisticsInsurance failed: %s → %s (%s)',
+                citizenid, questId, tostring(err))
+        end
+    end
+
+    -- 7c. S6d：运费系数在**接单时**快照。bind 生成 manifest 时写进去，结算只读 manifest；
+    -- 接单之后 rep 升/降都不影响这一趟（"在结算时按实时 rep 算"是明确的反向用例）。
+    if type(template.logistics_manifest) == 'table'
+        and type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.SnapshotAccept) == 'function' then
+        local Player = QBCore.Functions.GetPlayer(source)
+        local ok, err = pcall(QuestLogisticsTiers.SnapshotAccept, citizenid, Player, questId)
+        if not ok then
+            QuestPrint('⚠️ SnapshotAccept failed: %s → %s (%s)',
                 citizenid, questId, tostring(err))
         end
     end
