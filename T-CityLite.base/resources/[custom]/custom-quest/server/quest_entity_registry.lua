@@ -225,9 +225,11 @@ _doRecycle = function(citizenid, questId, entityType, ent)
 
     local trailer = NetworkGetEntityFromNetworkId(ent.netId)
     if trailer and trailer ~= 0 and DoesEntityExist(trailer) then
-        -- 先解冻再删除
+        -- 先解冻再删除。SetEntityInvincible 是客户端原生（服务端恒 nil，直调会抛错
+        -- 并把后面的 DeleteEntity 一起跳过 → 实体泄漏），这里按「有就调」降级。
         FreezeEntityPosition(trailer, false)
-        SetEntityInvincible(trailer, false)
+        local setInvincible = type(SetEntityInvincible) == 'function' and SetEntityInvincible or nil
+        if setInvincible then setInvincible(trailer, false) end
         DeleteEntity(trailer)
         print(('[entity-registry] 🗑️ Recycled: %s | %s | %s | netId=%d'):format(
             citizenid, questId, entityType, ent.netId))
