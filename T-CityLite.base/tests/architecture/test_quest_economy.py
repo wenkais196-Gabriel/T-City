@@ -12,9 +12,10 @@
 估算口径在 `tools/dev/quest_econ.py`（唯一实现，本测试只消费它的结果，不复制公式）：
     路程 = 步骤间直线距离之和 × 1.4（近似绕路）/ 15 m/s + 交互时长 + 25 s 固定开销
 
-模板顶层可以写 `travelMin`（真机实测整趟分钟数）覆盖上面的距离估算。公交的有效速度
+模板顶层可以写 `travelMin`（整趟分钟数）覆盖上面的距离估算。公交的有效速度
 （进站减速 / 停稳 3 s / 起步 / 路口）只有 ~18 km/h，按 54 km/h 估会把 $/h 算高 2–3 倍
-（#570）。只有真机标定过的模板才许填这个字段。
+（#570 真机）。欧卡（S6f #589）按地址池期望路线 ÷（设计速度 50 km/h × 折算 0.60）
+标定。只有有复核依据的模板才许填这个字段。
 
 受闸集合是**显式清单**（`quest_econ.GATED_TIERS`：模板 id → 档位）：登记才受闸，
 清单外一律跳过。改名/换 category 不会让闸门静默失效，新增模板必须同时登记档位。
@@ -82,6 +83,24 @@ EURO_V2_CONTRACTS = {
 }
 
 EXPECTED = {**SHELLS, **BUS_SHIFTS, **EURO_LOGISTICS, **EURO_V2_CONTRACTS}
+
+#: S6f（#589）标定值：设计速度 50 km/h × 实测折算 0.60 = 30 km/h，
+#: 路线按地址池期望值（固定目的地按 destCoords）× 1.4 绕路，再加交互与 25 s 开销。
+#: 这些数字与模板里的 travelMin 一一对应；改线/改价必须同时回来改这里。
+EURO_TRAVEL_MIN = {
+    "euro_trucking_steel": 20.1,
+    "euro_trucking_heavy_trailer": 22.7,
+    "euro_fuel_tanker": 22.1,
+    "euro_container_haul": 20.1,
+    "euro_car_transport": 19.6,
+    "euro_refrigerated": 45.0,
+    "euro_oversized_construction": 12.8,
+    "euro_timber_haul": 22.4,
+    "euro_multi_stop_courier": 3.3,
+    "euro_v2_reefer": 26.4,
+    "euro_v2_hazmat": 18.1,
+    "euro_v2_blackmarket": 23.4,
+}
 
 #: ~0.88 分钟给 $3,000 → 约 204,000 $/h，用来证明闸门真的会红。
 OVERPAID_SHAPE = """
@@ -227,6 +246,7 @@ def test_garbage_items_guard_rejects_a_completion_count():
 
 
 BUS_CONFIG = BASE / "resources/[custom]/custom-quest/config/quests/quest_bus.lua"
+LOGISTICS_CONFIG = BASE / "resources/[custom]/custom-quest/config/quests/quest_logistics.lua"
 
 
 def _bus_block(quest_id: str) -> str:
@@ -237,22 +257,36 @@ def _bus_block(quest_id: str) -> str:
     return block
 
 
-def test_travel_min_override_rejects_fast_and_missing_shapes():
-    """实测口径（#570）的反向控制：快得离谱必须红，删掉覆盖必须回落距离估算。
+def _logistics_block(quest_id: str) -> str:
+    """取 `quest_logistics.lua` 里的单个欧卡模板块。"""
+    block = quest_econ.template_blocks(
+        LOGISTICS_CONFIG.read_text(encoding="utf-8")).get(quest_id)
+    assert block, f"quest_econ 切不出 {quest_id} 的模板块"
+    return block
 
-    正向：只有两条真机标定过的公交模板带 `travel_min`，其它受闸模板仍走默认距离估算。
+
+def test_travel_min_override_rejects_fast_and_missing_shapes():
+    """实测/标定口径的反向控制：快得离谱必须红，删掉覆盖必须回落距离估算。
+
+    正向：两条真机标定的公交模板（#570）+ S6f 的 12 条欧卡模板带 `travel_min`；
+          其它受闸模板仍走默认距离估算。
     反向 1：把 `travelMin` 改成 1 分钟（等效 200+ km/h）→ 该线必须越出上限带。
     反向 2：删掉 `travelMin` → 时长必须回到「距离 / 15 m/s + 交互 + 25 s」，
             且 $/h 会高得离谱 —— 既证明默认路径没坏，也证明闸门会拦住漏标定的模板。
     """
     rows = _rows()
     measured = {name: row for name, row in rows.items() if row.travel_min is not None}
-    assert set(measured) == {"bus_v1_city", "bus_v2_west"}, (
-        f"只有两条真机标定的公交线该用实测口径，实际：{sorted(measured)}")
+    assert set(measured) == {"bus_v1_city", "bus_v2_west", *EURO_TRAVEL_MIN}, (
+        f"只有真机/标定过的模板该用覆盖口径，实际：{sorted(measured)}")
     assert measured["bus_v1_city"].travel_min == 15
     assert measured["bus_v2_west"].travel_min == 29
     assert measured["bus_v1_city"].minutes == pytest.approx(15.0)
     assert measured["bus_v2_west"].minutes == pytest.approx(29.0)
+    for quest_id, expected in EURO_TRAVEL_MIN.items():
+        assert measured[quest_id].travel_min == pytest.approx(expected), (
+            f"{quest_id}: travelMin 标定值变了（{measured[quest_id].travel_min} != {expected}），"
+            "改线/改价必须同步更新 EURO_TRAVEL_MIN 与模板注释")
+        assert measured[quest_id].minutes == pytest.approx(expected)
 
     # 默认路径没被破坏：没标定的受闸模板仍按距离估算。
     default_row = rows["garbage_v1_city"]
@@ -261,14 +295,22 @@ def test_travel_min_override_rejects_fast_and_missing_shapes():
                     + default_row.interact_s + quest_econ.OVERHEAD_S) / 60.0
     assert default_row.minutes == pytest.approx(expected_min)
 
-    for quest_id, measured_min in (("bus_v1_city", 15), ("bus_v2_west", 29)):
-        block = _bus_block(quest_id)
+    cases = (
+        ("bus_v1_city", 15, "quest_bus.lua", _bus_block("bus_v1_city")),
+        ("bus_v2_west", 29, "quest_bus.lua", _bus_block("bus_v2_west")),
+        # S6f：欧卡也要能被同样的反向注入抓住（低技能/中技能各取一条）。
+        ("euro_trucking_steel", EURO_TRAVEL_MIN["euro_trucking_steel"],
+         "quest_logistics.lua", _logistics_block("euro_trucking_steel")),
+        ("euro_v2_hazmat", EURO_TRAVEL_MIN["euro_v2_hazmat"],
+         "quest_logistics.lua", _logistics_block("euro_v2_hazmat")),
+    )
+    for quest_id, measured_min, filename, block in cases:
         _, hi = quest_econ.band_for(rows[quest_id])
 
         # 反向 1：1 分钟跑完整条线 → $/h 远超上限，band_violations 必须抓出来。
         fast = re.sub(r"\btravelMin\s*=\s*[\d.]+", "travelMin = 1", block, count=1)
         assert fast != block and "travelMin = 1" in fast, f"{quest_id} 的覆盖字段形状变了"
-        fast_row = quest_econ.measure(quest_id, "quest_bus.lua", fast)
+        fast_row = quest_econ.measure(quest_id, filename, fast)
         assert fast_row is not None and fast_row.travel_min == 1
         assert fast_row.per_hour_mid > hi + quest_econ.BAND_TOLERANCE, (
             f"{quest_id}: travelMin=1 时 {fast_row.per_hour_mid:.0f} $/h 没有越过上限")
@@ -277,7 +319,7 @@ def test_travel_min_override_rejects_fast_and_missing_shapes():
         # 反向 2：删掉覆盖 → 回落到默认距离估算（含交互与固定开销）。
         fallback = re.sub(r"\s*\btravelMin\s*=\s*[\d.]+\s*,?", "", block, count=1)
         assert fallback != block, f"{quest_id} 的 travelMin 没被删掉"
-        fallback_row = quest_econ.measure(quest_id, "quest_bus.lua", fallback)
+        fallback_row = quest_econ.measure(quest_id, filename, fallback)
         assert fallback_row is not None and fallback_row.travel_min is None
         fallback_min = (fallback_row.distance_m / quest_econ.SPEED_MPS
                         + fallback_row.interact_s + quest_econ.OVERHEAD_S) / 60.0

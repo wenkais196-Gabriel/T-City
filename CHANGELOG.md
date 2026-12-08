@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(euro): S6f 标定与收口（#589）——12 条欧卡模板按「地址池期望单程 × 1.4 绕路
+  ÷（设计速度 50 km/h × 实测折算 0.60 = 30 km/h）+ 交互 + 25 s 开销」填 `travelMin`
+  （地址池模板不再按兜底 destCoords 估时），`par_min` 改为交付段标定值、
+  `hard_limit_min = par × 5/3`；三条 `euro_v2_*` 与存量 9 条按低/中技能带中位重定
+  money（超大件毛收入抬到带上沿以覆盖中位超载罚款，净额仍 ≥3,000 $/h）。
+  `quest_econ` 的 `--check` 23 条受闸全绿。新增架构护栏
+  `tests/architecture/test_euro_manifest_guard.py`：par < hard、units > 0、weight_kg
+  不超车型上限（超大件显式 `overload_allowed`），反向注入 hard < par / units=0 /
+  超重必须红。0 新 net event / 0 新表；S6a–S6f 实施记录与遗留项见
+  `docs/plan/jobs-content/20-euro-completeness.md` §9。
 - feat(euro): S6e 城市关系（#588）——路检复用 `custom-police` 既有
   `police:server:autoAlert`（0 新 net event）：超载 / 危险品无证 / `consignee=police_seized`
   触发，同一玩家同一单最多 1 次，命中后 10 分钟冷却；罚没交付把 `heat` 写进玩家 metadata
