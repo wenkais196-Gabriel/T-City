@@ -546,17 +546,33 @@ local function busDwellNowMs()
     return 0
 end
 
+--- #580：HUD 从「居中提示条」（custom-prompt）改成左上角卡片，
+--- 与热狗 #status / 出租车 #taxi 同锚点同宽度（left/top 26px、width 340px），
+--- 复用同一个 ui_page（html/vendor.html 的 #bus 卡片），不新增资源、不新增 net event。
 local function busDwellRender(nowMs)
     if not busDwellHud then return end
     local view = BusDwellView(busDwellHud, nowMs)
     if view.kind == 'hidden' then
-        pcall(function() exports['custom-prompt']:Hide() end)
+        pcall(function()
+            SendNUIMessage({ action = 'bus', visible = false })
+        end)
         return
     end
+    local hud = busDwellHud
+    local target = math.max(1, math.floor(BusDwellNumber(hud.target, BUS_DWELL_DEFAULT_SEC) + 0.5))
+    local dwell = BusDwellClamp(math.floor(BusDwellNumber(hud.dwell, 0) + 0.001), 0, target)
     pcall(function()
-        exports['custom-prompt']:Show({
-            key = view.kind == 'error' and '!' or '⏱',
-            label = view.text,
+        SendNUIMessage({
+            action = 'bus',
+            visible = true,
+            kind = view.kind,
+            line = hud.line,
+            index = tonumber(hud.index) or 0,
+            total = tonumber(hud.indexTotal) or 0,
+            station = hud.label,
+            dwell = dwell,
+            target = target,
+            text = view.text,
         })
     end)
 end

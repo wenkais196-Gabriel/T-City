@@ -61,6 +61,31 @@
   #taxi .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
     font-size:11px;color:var(--muted)}
 
+  /* 左上：公交班次 HUD（#580）。
+     与热狗 #status / 出租车 #taxi 同锚点同宽度（left/top 26px、width 340px），
+     只把强调色换成公交蓝，避免三种载具的卡片位置/尺寸不一致。 */
+  #bus{position:absolute;left:26px;top:26px;width:340px;
+    max-width:calc(100vw - 52px);max-height:calc(100vh - 52px);overflow:auto;
+    background:var(--card);border:1px solid rgba(96,165,250,.35);border-radius:12px;
+    padding:12px 14px}
+  #bus .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px}
+  #bus .name{font-size:14px;font-weight:600;letter-spacing:.02em}
+  #bus .state{font-size:11px;padding:2px 8px;border-radius:999px;white-space:nowrap;
+    background:rgba(96,165,250,.16);color:#93c5fd}
+  #bus .state.done{background:rgba(74,222,128,.16);color:var(--green)}
+  #bus .state.bad{background:rgba(248,113,113,.16);color:var(--red)}
+  #bus .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:6px 10px;font-size:12px}
+  #bus .grid div{color:var(--muted);white-space:nowrap}
+  #bus .grid b{color:var(--text);font-variant-numeric:tabular-nums;margin-left:4px}
+  #bus .dest{font-size:13px;color:var(--text);margin-top:7px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #bus .track{height:6px;border-radius:3px;background:rgba(255,255,255,.10);margin-top:9px;overflow:hidden}
+  #bus .track i{display:block;height:100%;width:0%;border-radius:3px;
+    background:linear-gradient(90deg,#2563eb,#93c5fd);transition:width .12s linear}
+  #bus .track i.done{background:linear-gradient(90deg,#16a34a,#4ade80)}
+  #bus .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
+    font-size:11px;color:var(--muted)}
+
   /* 底部居中：摆摊预览 */
   #preview{position:absolute;left:50%;bottom:170px;transform:translateX(-50%);
     background:rgba(12,12,14,.88);border-radius:10px;padding:9px 18px;
@@ -150,6 +175,20 @@
   <div class="dest" id="tx-dest"></div>
   <div class="detail" id="tx-detail">—</div>
   <div class="hint" id="tx-hint">在手机「任务」里可取消叫车</div>
+</div>
+
+<div id="bus" class="hide">
+  <div class="top">
+    <span class="name" id="bus-title">公交 · 南环</span>
+    <span class="state" id="bus-state">等待进站</span>
+  </div>
+  <div class="grid">
+    <div>站序<b id="bus-index">1/9</b></div>
+    <div>停稳<b id="bus-dwell">0/3 s</b></div>
+  </div>
+  <div class="dest" id="bus-station">—</div>
+  <div class="track"><i id="bus-bar"></i></div>
+  <div class="hint" id="bus-hint">驶入站台 10 米内</div>
 </div>
 
 <div id="offer" class="hide">
@@ -289,6 +328,32 @@
         if (d.phase === 'completed' || d.phase === 'cancelled' || d.phase === 'error') {
           taxiTimer = setTimeout(() => show($('taxi'), false), 8000);
         }
+      }
+    }
+
+    if (d.action === 'bus') {
+      const panel = $('bus');
+      show(panel, d.visible === true);
+      if (d.visible) {
+        const kind = d.kind || 'waiting';
+        $('bus-title').textContent = d.line ? `公交 · ${d.line}` : '公交班次';
+        $('bus-index').textContent = (d.index || 0) + '/' + (d.total || 0);
+        $('bus-station').textContent = d.station || '—';
+        const target = Math.max(1, d.target || 3);
+        const dwell = Math.max(0, Math.min(target, d.dwell || 0));
+        $('bus-dwell').textContent = dwell + '/' + target + ' s';
+        const badge = $('bus-state');
+        badge.textContent = kind === 'error' ? '校验未通过'
+          : kind === 'dwelling' ? '停稳中' : '等待进站';
+        badge.classList.toggle('bad', kind === 'error');
+        badge.classList.toggle('done', kind === 'dwelling' && dwell >= target);
+        const bar = $('bus-bar');
+        bar.style.width = Math.round((dwell / target) * 100) + '%';
+        bar.classList.toggle('done', kind === 'dwelling' && dwell >= target);
+        $('bus-hint').textContent = kind === 'error'
+          ? (d.text || '到站校验未通过，请稍后再试')
+          : kind === 'dwelling' ? `停稳 ${target} 秒自动发车`
+          : '驶入站台 10 米内自动验站';
       }
     }
 
