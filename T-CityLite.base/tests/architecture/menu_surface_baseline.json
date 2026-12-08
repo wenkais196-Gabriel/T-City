@@ -328,15 +328,15 @@
     ]
   },
   "client_wait_zero": {
-    "total": 218,
+    "total": 223,
     "resources": {
       "qb-core": 21,
       "monitor": 15,
       "qb-target": 13,
       "PolyZone": 13,
       "custom-police": 11,
+      "custom-quest": 11,
       "custom-vehicles": 11,
-      "custom-quest": 10,
       "qb-adminmenu": 10,
       "bob74_ipl": 9,
       "qb-doorlock": 8,
@@ -347,6 +347,7 @@
       "qb-ambulancejob": 5,
       "qb-mechanicjob": 5,
       "[system]": 4,
+      "custom-admin": 4,
       "qb-prison": 4,
       "qb-shops": 4,
       "connectqueue": 4,
@@ -392,8 +393,8 @@
       "resources/[cfx-default]/[system]/baseevents/vehiclechecker.lua:8",
       "resources/[cfx-default]/[system]/hardcap/client.lua:3",
       "resources/[cfx-default]/[system]/rconlog/rconlog_client.lua:17",
-      "resources/[custom]/custom-agent-ops/server/main.lua:1172",
-      "resources/[custom]/custom-director/server/main.lua:1042"
+      "resources/[custom]/custom-admin/client/tp_waypoint.lua:34",
+      "resources/[custom]/custom-admin/client/tp_waypoint.lua:42"
     ]
   }
 }
