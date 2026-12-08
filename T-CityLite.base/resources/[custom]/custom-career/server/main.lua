@@ -144,8 +144,15 @@ local function ComputeProfessionalRank(repEffective)
     end
 end
 
-local function ReadPlayerRep(qbPlayer, repKey)
-    if not qbPlayer or type(repKey) ~= 'string' or repKey == '' then return 0 end
+-- B1（#584）：quest_logistics 历史写的是 `trucking`，而 career 的 rep_gain/jobs
+-- 用的是 `trucker`。读取端先认 `trucker`，读不到（nil 或 0）时回退 `trucking`，
+-- 已有角色的历史 rep 不会因为键名统一而清零。
+local REP_KEY_FALLBACK = {
+    trucker = 'trucking',
+}
+
+--- 读单个 rep 键；键不存在返回 nil（与"存在但为 0"区分，回退判断需要）。
+local function ReadOneRep(qbPlayer, repKey)
     if qbPlayer.Functions and qbPlayer.Functions.GetRep ~= nil then
         local ok, val = pcall(function()
             return qbPlayer.Functions.GetRep(repKey)
@@ -157,9 +164,24 @@ local function ReadPlayerRep(qbPlayer, repKey)
     local metadata = qbPlayer.PlayerData and qbPlayer.PlayerData.metadata
     local repTbl = type(metadata) == 'table' and metadata['rep']
     if type(repTbl) == 'table' then
-        return tonumber(repTbl[repKey]) or 0
+        return tonumber(repTbl[repKey])
     end
-    return 0
+    return nil
+end
+
+local function ReadPlayerRep(qbPlayer, repKey)
+    if not qbPlayer or type(repKey) ~= 'string' or repKey == '' then return 0 end
+    local value = ReadOneRep(qbPlayer, repKey)
+    if value == nil or value == 0 then
+        local legacyKey = REP_KEY_FALLBACK[repKey]
+        if legacyKey then
+            local legacy = ReadOneRep(qbPlayer, legacyKey)
+            if legacy ~= nil and legacy ~= 0 then
+                value = legacy
+            end
+        end
+    end
+    return tonumber(value) or 0
 end
 
 local function GetProfessionalProfile(src)

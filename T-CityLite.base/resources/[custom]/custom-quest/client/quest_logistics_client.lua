@@ -824,6 +824,18 @@ RegisterNetEvent('quest:client:transportHudActivate', function(data)
     TransportTimer.timeLimitSec = (data.timeLimitMin or 15) * 60
     TransportTimer.remainingSec = TransportTimer.timeLimitSec
     TransportTimer.phase = 'normal'
+
+    -- S6a：货单由服务端生成，这里只读渲染；件数/品质/时限判定全在服务端。
+    local manifest = data.manifest
+    if type(manifest) == 'table' then
+        local units = tonumber(manifest.units) or 0
+        local par = tonumber(manifest.par_min) or tonumber(data.timeLimitMin) or 0
+        local hard = tonumber(manifest.hard_limit_min) or 0
+        QBCore.Functions.Notify(
+            ('📦 货单：%s × %d 件｜目标 %d 分钟｜硬上限 %d 分钟'):format(
+                tostring(manifest.cargo or '货物'), units, par, hard),
+            'primary', 8000)
+    end
 end)
 
 RegisterNetEvent('quest:client:transportHudDeactivate', function()

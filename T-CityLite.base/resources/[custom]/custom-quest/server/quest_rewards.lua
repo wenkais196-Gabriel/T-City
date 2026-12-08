@@ -49,44 +49,66 @@ function QuestRewards.GrantRewards(source, rewards, questId)
             end
         end
 
-        -- v0.8a: 货物损伤扣减（CalculateCargoDamagePenalty 来自 logistics_validators）
-        local damageMultiplier = 1.0
-        if CalculateCargoDamagePenalty then
-            local dmgMult, dmgNote = CalculateCargoDamagePenalty(citizenid, questId)
-            if dmgMult and dmgMult < 1.0 then
-                damageMultiplier = dmgMult
-                if dmgNote then
-                    TriggerClientEvent('QBCore:Notify', source, dmgNote, 'error')
-                end
-            end
+        -- S6a：货单三层验收（件数/品质/时限）由 logistics_validators 统一算。
+        -- 有 manifest 时不再叠加旧的 CalculateCargoDamagePenalty / CalculateTimeBonus（会双扣）。
+        local logisticsSettlement = nil
+        if type(BuildLogisticsSettlement) == 'function' then
+            local ok, value = pcall(BuildLogisticsSettlement, citizenid, questId, amount)
+            if ok then logisticsSettlement = value end
         end
 
-        -- v0.8a: 时效奖惩（CalculateTimeBonus 来自 logistics_validators）
-        local timeMultiplier = 1.0
-        if CalculateTimeBonus then
-            local timeMult, timeNote = CalculateTimeBonus(citizenid, questId)
-            if timeMult then
-                timeMultiplier = timeMult
-                if timeNote then
-                    local notifyType = timeMult >= 1.0 and 'success' or 'error'
-                    TriggerClientEvent('QBCore:Notify', source, timeNote, notifyType)
+        local finalAmount
+        if type(logisticsSettlement) == 'table' then
+            finalAmount = math.max(0, math.floor(tonumber(logisticsSettlement.finalAmount) or 0))
+            if finalAmount ~= amount then
+                local note
+                if logisticsSettlement.rejected then
+                    note = '收货方拒收：本趟运费为 $0'
+                else
+                    local formatMoney = type(QuestMoney) == 'function' and QuestMoney or tostring
+                    note = ('📊 货单验收：运费 $%s → 净 $%s'):format(
+                        formatMoney(amount), formatMoney(finalAmount))
+                end
+                TriggerClientEvent('QBCore:Notify', source, note,
+                    finalAmount < amount and 'error' or 'success')
+            end
+        else
+            -- 旧口径：损伤 + 时效倍率（没有 manifest 的模板保持原行为）。
+            local damageMultiplier = 1.0
+            if CalculateCargoDamagePenalty then
+                local dmgMult, dmgNote = CalculateCargoDamagePenalty(citizenid, questId)
+                if dmgMult and dmgMult < 1.0 then
+                    damageMultiplier = dmgMult
+                    if dmgNote then
+                        TriggerClientEvent('QBCore:Notify', source, dmgNote, 'error')
+                    end
                 end
             end
-        end
 
-        -- 应用损伤 + 时效倍率
-        local finalAmount = math.floor(amount * damageMultiplier * timeMultiplier + 0.5)
-        if finalAmount < 1 then finalAmount = 1 end
+            local timeMultiplier = 1.0
+            if CalculateTimeBonus then
+                local timeMult, timeNote = CalculateTimeBonus(citizenid, questId)
+                if timeMult then
+                    timeMultiplier = timeMult
+                    if timeNote then
+                        local notifyType = timeMult >= 1.0 and 'success' or 'error'
+                        TriggerClientEvent('QBCore:Notify', source, timeNote, notifyType)
+                    end
+                end
+            end
 
-        -- 如有修正，追加通知
-        if finalAmount ~= amount then
-            local delta = finalAmount - amount
-            if delta > 0 then
-                TriggerClientEvent('QBCore:Notify', source,
-                    ('📊 时效+货物修正：+$%s'):format(QuestMoney(delta)), 'success')
-            else
-                TriggerClientEvent('QBCore:Notify', source,
-                    ('📊 时效+货物修正：-$%s'):format(QuestMoney(math.abs(delta))), 'error')
+            finalAmount = math.floor(amount * damageMultiplier * timeMultiplier + 0.5)
+            if finalAmount < 1 then finalAmount = 1 end
+
+            if finalAmount ~= amount then
+                local delta = finalAmount - amount
+                if delta > 0 then
+                    TriggerClientEvent('QBCore:Notify', source,
+                        ('📊 时效+货物修正：+$%s'):format(QuestMoney(delta)), 'success')
+                else
+                    TriggerClientEvent('QBCore:Notify', source,
+                        ('📊 时效+货物修正：-$%s'):format(QuestMoney(math.abs(delta))), 'error')
+                end
             end
         end
 

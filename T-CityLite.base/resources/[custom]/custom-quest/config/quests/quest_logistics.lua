@@ -54,7 +54,18 @@ return {
         },
         rewards = {
             money = { type = 'bank', min = 100, max = 120 },
-            rep = { trucking = 50 },
+            rep = { trucker = 50 },
+        },
+        -- S6a 货单（服务端事实源）：接单绑定时生成，交付步按件数/品质/时限验收。
+        logistics_manifest = {
+            cargo = 'steel_coil',
+            units = 12,
+            weight_kg = 24000,
+            hazard = 0,
+            quality = 100,
+            par_min = 12,
+            hard_limit_min = 20,
+            consignee = 'market',
         },
         steps = {
             {
@@ -156,7 +167,17 @@ return {
         },
         rewards = {
             money = { type = 'bank', min = 220, max = 260 },
-            rep = { trucking = 120 },
+            rep = { trucker = 120 },
+        },
+        logistics_manifest = {
+            cargo = 'bridge_girder',
+            units = 1,
+            weight_kg = 40000,
+            hazard = 0,
+            quality = 100,
+            par_min = 20,
+            hard_limit_min = 30,
+            consignee = 'market',
         },
         -- v0.10: trailer 回收由 placement 节点 + QuestEntityRegistry (on_leave 延迟回收) 管理
         entity_tracking = {
@@ -463,7 +484,17 @@ return {
         },
         rewards = {
             money = { type = 'bank', min = 260, max = 300 },
-            rep = { trucking = 180 },
+            rep = { trucker = 180 },
+        },
+        logistics_manifest = {
+            cargo = 'aviation_fuel',
+            units = 1,
+            weight_kg = 30000,
+            hazard = 2,
+            quality = 100,
+            par_min = 20,
+            hard_limit_min = 30,
+            consignee = 'market',
         },
         -- v0.8: 时效 + 货物损伤配置
         logistics_ext = {
@@ -594,7 +625,17 @@ return {
         },
         rewards = {
             money = { type = 'bank', min = 80, max = 100 },
-            rep = { trucking = 80 },
+            rep = { trucker = 80 },
+        },
+        logistics_manifest = {
+            cargo = 'container_goods',
+            units = 1,
+            weight_kg = 24000,
+            hazard = 0,
+            quality = 100,
+            par_min = 15,
+            hard_limit_min = 25,
+            consignee = 'market',
         },
         logistics_ext = {
             time_limit_min = 15,
@@ -724,7 +765,17 @@ return {
         },
         rewards = {
             money = { type = 'bank', min = 140, max = 160 },
-            rep = { trucking = 120 },
+            rep = { trucker = 120 },
+        },
+        logistics_manifest = {
+            cargo = 'vehicles',
+            units = 4,
+            weight_kg = 8000,
+            hazard = 0,
+            quality = 100,
+            par_min = 18,
+            hard_limit_min = 30,
+            consignee = 'market',
         },
         logistics_ext = {
             time_limit_min = 18,
@@ -854,7 +905,18 @@ return {
         },
         rewards = {
             money = { type = 'bank', min = 1500, max = 1700 },
-            rep = { trucking = 60 },
+            rep = { trucker = 60 },
+        },
+        logistics_manifest = {
+            cargo = 'fresh_produce',
+            units = 1,
+            weight_kg = 12000,
+            hazard = 1,
+            temp_c = -18,
+            quality = 100,
+            par_min = 15,
+            hard_limit_min = 25,
+            consignee = 'market',
         },
         logistics_ext = {
             time_limit_min = 15,
@@ -967,7 +1029,17 @@ return {
         },
         rewards = {
             money = { type = 'bank', min = 160, max = 180 },
-            rep = { trucking = 250 },
+            rep = { trucker = 250 },
+        },
+        logistics_manifest = {
+            cargo = 'bridge_beam',
+            units = 1,
+            weight_kg = 80000,
+            hazard = 0,
+            quality = 100,
+            par_min = 25,
+            hard_limit_min = 40,
+            consignee = 'market',
         },
         logistics_ext = {
             time_limit_min = 25,
@@ -1097,7 +1169,17 @@ return {
         },
         rewards = {
             money = { type = 'bank', min = 70, max = 80 },
-            rep = { trucking = 70 },
+            rep = { trucker = 70 },
+        },
+        logistics_manifest = {
+            cargo = 'timber',
+            units = 1,
+            weight_kg = 25000,
+            hazard = 0,
+            quality = 100,
+            par_min = 18,
+            hard_limit_min = 30,
+            consignee = 'market',
         },
         logistics_ext = {
             time_limit_min = 18,
@@ -1235,7 +1317,17 @@ return {
         },
         rewards = {
             money = { type = 'bank', min = 60, max = 90 },
-            rep = { trucking = 30 },
+            rep = { trucker = 30 },
+        },
+        logistics_manifest = {
+            cargo = 'parcels',
+            units = 3,
+            weight_kg = 300,
+            hazard = 0,
+            quality = 100,
+            par_min = 20,
+            hard_limit_min = 30,
+            consignee = 'market',
         },
         logistics_ext = {
             time_limit_min = 20,

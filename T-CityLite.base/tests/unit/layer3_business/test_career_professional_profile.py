@@ -154,6 +154,41 @@ print(string.format('trucker|%s:%s:%s', p2.rep, p2.rep_effective, p2.rank))
     assert float(t_eff) == 90.0 and t_rank == "apprentice"
 
 
+def test_historical_trucking_rep_is_read_by_logistics_profile():
+    """B1（#584）：历史数据写在 `trucking`，读取端按 trucker → trucking 回退。
+
+    只认 trucker 的旧实现会把 450 点历史 rep 读成 0（apprentice），
+    玩家跑完欧卡在职业档案里看不到档位。
+    """
+    got = _run_career_lua("""
+makePlayer(1, 'trucker', 'Trucker', 0, false, false)
+Players[1].PlayerData.metadata.rep = { trucking = 450 }
+Players[1].Functions.GetRep = function(repKey)
+    return Players[1].PlayerData.metadata.rep[repKey] or 0
+end
+local p = exported.GetProfessionalProfile(1)
+print('legacy|' .. tostring(p.rep) .. ':' .. tostring(p.rep_effective) .. ':' .. p.rank)
+""")
+    rep, effective, rank = got["legacy"].split(":")
+    assert rep == "450", f"历史 trucking rep 没被回退读到（读到 {rep}）"
+    assert float(effective) == 270.0, "trucker 的 0.6 系数应继续生效"
+    assert rank == "journeyman", f"450 × 0.6 = 270 应为 journeyman，实际 {rank}"
+
+
+def test_trucker_key_precedence_rejects_the_legacy_override():
+    """反向：两个键都存在时以 trucker 为准，不能被历史 trucking 覆盖。"""
+    got = _run_career_lua("""
+makePlayer(1, 'trucker', 'Trucker', 100, false, false)
+Players[1].PlayerData.metadata.rep = { trucker = 100, trucking = 450 }
+Players[1].Functions.GetRep = function(repKey)
+    return Players[1].PlayerData.metadata.rep[repKey] or 0
+end
+local p = exported.GetProfessionalProfile(1)
+print('both|' .. tostring(p.rep))
+""")
+    assert got["both"] == "100", "trucker 存在时不应再回退 trucking"
+
+
 def test_professional_flag_and_callable_table_getrep():
     got = _run_career_lua("""
 -- expert + clean record + callable-table GetRep -> professional = true
