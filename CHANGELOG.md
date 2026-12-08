@@ -37,6 +37,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     未命中/服务未就绪/调用失败回退原 config 判定（identity 的 deny 不是硬拒绝）
   - 闸门：`tests/unit/layer3_business/test_identity_org.py`（纯函数探针、迁移契约、
     种子漂移、读者命中/回退、四类反向注入）
+- fix(cert): 证书授予先扣费后授权 + 吊销不可自助买回（#542 S4a）
+  - `custom-certificates:GrantLicense`：`held` 返回 `already_held`；`suspended/revoked`
+    返回 `license_<status>_use_reinstate` 且不改状态（恢复只走 `ReinstateLicense`）；
+    `IssueCertificate` 的 `unclaimed → held` 写入失败不再返回成功
+  - `qb-cityhall:server:requestId`：证件申领改为「状态校验 → 扣费 → 发物 → 授权」；
+    revoked/suspended 在扣费前拒绝；AddItem 失败退款；GrantLicense 失败先 RemoveItem 退物再退款；
+    held 补办不再重复 GrantLicense（原来第二次必然 `already_held` 并打错误日志）
+  - 探针：新增 `T-CityLite.base/tests/unit/layer3_business/fixtures/cert_grant_probe.lua`，
+    扩展 `T-CityLite.base/tests/unit/layer3_business/fixtures/cityhall_probe.lua`；
+    用例 `T-CityLite.base/tests/unit/layer3_business/test_cert_grant_paths.py`
+  - 反向注入：扣费移回授权之后 / GrantLicense 放行 revoked / 去掉 AddItem 失败退款，三种改法均红
 
 - feat(identity): S1 统一身份真相与授权审计（#539）
   - 新增 `[system]/core-identity`：建 `identity_office` / `identity_qualification` /

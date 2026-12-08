@@ -15,8 +15,9 @@ plan_status: 1
 ```plan-status
 S1 | wip | - | 2026-12-08
 S2 | todo | - | -
-S3 | wip | - | 2026-12-08
-S4 | todo | - | -
+S3 | done | #623 | 2026-12-08
+S4a | wip | - | 2026-12-08
+S4b | todo | - | -
 S5 | todo | - | -
 S6 | todo | - | -
 S7 | todo | - | -
@@ -122,8 +123,9 @@ S8 | todo | - | -
 | **S1** | 统一身份真相 + `authority_audit` | 无 | 建权威、回填、投影、不改行为 |
 | **S2** | `Can()` + 策略表 + 影子模式 | S1 | 5 个代表动词先接，证明等价 |
 | **S3** | 组织实体 + 多归属 | S1 | 一人多组织、资产按 org |
-| **S4** | 资质/许可统一 + 授予路径修复 | S1 | skill/permit 生命周期；堵漏洞 |
-| **S5** | 平民技能门禁替换 | S3、S4 | 采矿/酿酒/热狗等已有 loop |
+| **S4a** | 证书授予路径堵漏（#542 前半） | S1 | 先扣费后授权、吊销不可自助买回、失败回滚 |
+| **S4b** | 资质/许可统一（#542 剩余） | S1 | skill/permit 生命周期；metadata 投影 |
+| **S5** | 平民技能门禁替换 | S3、S4b | 采矿/酿酒/热狗等已有 loop |
 | **S6** | 公职 office + 安全分支 | S2、S3 | LSPD/LSSD/FIB + 辖区 + 执勤 |
 | **S7** | 法律/行政/财政分支 | S4、S6 | 检察官/法警、市长预算、treasury |
 | **S8** | 投影与客户端 | S3、S4、S6 | 手机身份卡、JobBoard、MDT |
@@ -138,11 +140,12 @@ S1 ──► S2 ───────────────┐
         └─────────────────┘
 ```
 
-- **S1 是唯一链头**；S2/S3/S4 可在 S1 合并后并行。
-- S5 依赖 S3（组织/配额）与 S4（skill/permit）。
+- **S1 是唯一链头**；S2/S3/S4a、S4b 可在 S1 合并后并行。
+- S5 依赖 S3（组织/配额）与 S4b（skill/permit）。
 - S6 依赖 S2（`Can()`）与 S3（office 绑定 org）。
-- S7 依赖 S4（bar 资质）与 S6（office 模型）。
-- S8 依赖 S3/S4/S6 的投影字段。
+- S7 依赖 S4b（bar 资质）与 S6（office 模型）。
+- S8 依赖 S3/S4b/S6 的投影字段。
+- S4a（授予路径堵漏）不依赖 S2/S3，可与 S4b 分开合并；S4b 才建 qualification 服务。
 
 ---
 
@@ -227,7 +230,8 @@ S1 ──► S2 ───────────────┐
 | S1 | `[system]/core-identity/**`、迁移、fixture、table_owners | `custom-police/**`、`custom-justice/**` |
 | S2 | core-identity 的 can.lua、config/policy.lua | 各业务资源的权威判定（只加 shadow 探针） |
 | S3 | core-identity 的 org.lua、identity_org 迁移 | 产业/银行钱路径 |
-| S4 | core-identity 的 qualification.lua、certificates 适配 | 公职 office 逻辑 |
+| S4a | certificates / cityhall 的授予路径 | 公职 office 逻辑、钱网关 |
+| S4b | core-identity 的 qualification.lua、certificates 适配 | 公职 office 逻辑 |
 | S5 | `custom-mining/**`、quest 的已存在 loop | 新玩法内容 |
 | S6 | core-identity 的 office.lua、custom-police 服务端 | `custom-justice/**`、经济 |
 | S7 | `custom-justice/**`、`city_treasury_service.lua` 的权限入口 | `custom-police/**` |
@@ -246,7 +250,8 @@ S1 ──► S2 ───────────────┐
 | S1 | #539 | open（链头） |
 | S2 | #540 | blocked by S1 |
 | S3 | #541 | blocked by S1 |
-| S4 | #542 | blocked by S1 |
+| S4a | #542 | wip（授予路径） |
+| S4b | #542 | todo（资质统一，剩余） |
 | S5 | #543 | blocked by S3/S4 |
 | S6 | #544 | blocked by S2/S3 |
 | S7 | #545 | blocked by S4/S6 |
