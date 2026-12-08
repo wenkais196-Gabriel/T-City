@@ -1,7 +1,8 @@
--- server/main.lua — S1 回填 / 登录补全 / 投影入口
+-- server/main.lua — S1 回填 / 登录补全 / 投影入口 + S2 影子模式接线
 --
--- 行为不变量：identity_authority_mode 默认 off。S1 只写新表与 metadata.identity，
--- 不改任何旧判定；误设成 shadow/enforce 也只打 warning 并按 off 跑（S2 才实现）。
+-- 行为不变量：S2 不切换任何判定。identity_authority_mode 默认 shadow：
+-- 旧判定继续决定结果，影子探针只并行计算并写差异审计。
+-- off = 探针完全不跑；enforce 在 S2 未实现，只打 warning 并按 shadow 运行。
 --
 -- 回填口径（D9）：只从 metadata.cert_status / metadata.licences 生成 qualification；
 -- identity_office 保持 0 行（D8），job/gang → office 留给 S6。
@@ -9,13 +10,17 @@
 
 IdentityMain = IdentityMain or {}
 
-local mode = GetConvar('identity_authority_mode', 'off')
-if mode ~= 'off' then
-    print(('[core-identity] identity_authority_mode=%s 在 S1 尚未实现，按 off 运行'):format(
+local mode = GetConvar('identity_authority_mode', 'shadow')
+if mode == 'enforce' then
+    print('[core-identity] identity_authority_mode=enforce 在 S2 未实现，按 shadow 运行（不改变任何判定）')
+    mode = 'shadow'
+elseif mode ~= 'off' and mode ~= 'shadow' then
+    print(('[core-identity] identity_authority_mode=%s 未知，按 off 运行'):format(
         tostring(mode)))
     mode = 'off'
 end
 IdentityMain.mode = mode
+IdentityShadow.SetMode(mode)
 
 local PAGE_SIZE_FALLBACK = 500
 
@@ -227,6 +232,7 @@ if Bus and Bus.RegisterService then
     Bus.RegisterService('identity', {
         Get = getIdentity,
         Mode = function() return mode end,
+        Shadow = IdentityShadow.Check,
     })
 end
 

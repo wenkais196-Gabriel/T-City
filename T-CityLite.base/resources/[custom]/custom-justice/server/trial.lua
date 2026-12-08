@@ -213,6 +213,14 @@ end
 RegisterNetEvent('justice:server:startTrial', function(caseId)
     local src = source
     local Judge = QBCore.Functions.GetPlayer(src)
+    local judgeAllowed = Judge ~= nil and Judge.PlayerData.job.name == 'judge'
+    local judgeReason = nil
+    if not judgeAllowed then judgeReason = 'not_judge' end
+    -- S2 影子探针：旧判定继续决定结果，探针失败静默。
+    pcall(function()
+        exports['core-identity']:service_identity_Shadow(
+            src, 'justice.sentence', judgeAllowed, judgeReason, nil, nil)
+    end)
     if not Judge or Judge.PlayerData.job.name ~= 'judge' then
         notify(src, 'justice_judge_only', 'error')
         return
@@ -240,6 +248,14 @@ QBCore.Commands.Add('trial', '开庭审判案件 (法官)', {
 }, true, function(source, args)
     local src = source
     local Judge = QBCore.Functions.GetPlayer(src)
+    local judgeAllowed = Judge ~= nil and Judge.PlayerData.job.name == 'judge'
+    local judgeReason = nil
+    if not judgeAllowed then judgeReason = 'not_judge' end
+    -- S2 影子探针：旧判定继续决定结果，探针失败静默。
+    pcall(function()
+        exports['core-identity']:service_identity_Shadow(
+            src, 'justice.sentence', judgeAllowed, judgeReason, nil, nil)
+    end)
     if not Judge or Judge.PlayerData.job.name ~= 'judge' then
         notify(src, 'justice_judge_only', 'error')
         return

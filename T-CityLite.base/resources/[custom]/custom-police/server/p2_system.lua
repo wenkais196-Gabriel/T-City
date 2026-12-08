@@ -1277,6 +1277,11 @@ function ArrestSubmit(source, params)
     local actorPlayer = QBCore.Functions.GetPlayer(tonumber(source) or 0)
     local actor = actorPlayer and actorPlayer.PlayerData
     local allowed, reason = PolicePolicy.Can(actor, 'arrest.create')
+    -- S2 影子探针：旧判定继续决定结果，探针失败静默。
+    pcall(function()
+        exports['core-identity']:service_identity_Shadow(
+            source, 'police.arrest', allowed, reason, nil, nil)
+    end)
     if not allowed then return fail(reason or 'forbidden') end
     if type(params) ~= 'table' then return fail('invalid_params') end
 

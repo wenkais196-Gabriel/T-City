@@ -4,7 +4,7 @@ type: plan
 status: draft
 system: identity
 owner: hermes
-updated: 2026-12-06
+updated: 2026-12-08
 review_by: 2027-06-30
 stage: D
 ---
@@ -156,6 +156,29 @@ uv run --with pytest python -m pytest tests/architecture/test_net_event_auth.py 
 - 不切换任何 verb 到 `enforce`。
 - 不改 client UI；不新增 net event。
 - 不接 S6 的全部警种。
+
+---
+
+### S2 落地记录（2026-12-08）
+
+S2 只做影子，不切换任何判定。落地口径：
+
+- 判定入口 `IdentityCore.Can(actor, verb, target, ctx, policy)`，实现在
+  `T-CityLite.base/resources/[system]/core-identity/server/can.lua`；策略表在
+  `T-CityLite.base/resources/[system]/core-identity/config/policy.lua`，只登记五个 verb，
+  未登记 verb 返回 `not_policy`。
+- 影子探针 `IdentityShadow.Check` 在
+  `T-CityLite.base/resources/[system]/core-identity/server/shadow.lua`：
+  `identity_authority_mode=shadow` 时并行计算，差异写 `authority_audit` 的
+  `shadow.<verb>` / `info` / `shadow_mismatch` 行（`INSERT IGNORE`，context 不含 PII），
+  不改旧结果、失败只打一行日志。
+- `identity.cfg` 默认 `shadow`；`off` 一键回退；`enforce` 在 S2 只打 warning 并按
+  `shadow` 运行，不改变任何判定。
+- 五个 verb 的调用点：`police.arrest`、`police.cite`、`justice.sentence`、`cert.issue`、
+  `document.verify`；`/plea` 不接（独立动词 `justice.plea`，S7 处理）。
+- 测试：`T-CityLite.base/tests/unit/layer3_business/test_identity_can.py` 与
+  `T-CityLite.base/tests/unit/layer3_business/fixtures/identity_can_probe.lua`；
+  反向注入覆盖 duty / agency / not_policy / ShadowCompare 四类形状。
 
 ---
 

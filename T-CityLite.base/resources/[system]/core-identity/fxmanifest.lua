@@ -1,8 +1,9 @@
--- fxmanifest.lua — core-identity（S1 / #539）
+-- fxmanifest.lua — core-identity（S1 / #539，S2 / #540）
 --
 -- 统一身份真相：identity_office / identity_qualification / authority_audit。
--- S1 只写不判，identity_authority_mode 默认 off；没有 client 脚本、没有 net event。
--- 加载顺序与 server_scripts 一致：identity.lua 必须是纯函数（探针直接加载）。
+-- S2 增加动词化判定（can.lua / config/policy.lua）与影子探针（shadow.lua）；
+-- 默认 identity_authority_mode=shadow，旧判定仍决定结果。没有 client 脚本、没有 net event。
+-- 加载顺序与 server_scripts 一致：identity.lua / can.lua 必须是纯函数（探针直接加载）。
 
 fx_version 'cerulean'
 game 'gta5'
@@ -16,9 +17,12 @@ server_scripts {
     '@oxmysql/lib/MySQL.lua',
     '@core-framework/server/db.lua',
     'config.lua',
+    'config/policy.lua',
     'server/identity.lua',
+    'server/can.lua',
     'server/projection.lua',
     'server/reconcile.lua',
+    'server/shadow.lua',
     'server/main.lua',
     'server/commands.lua',
 }

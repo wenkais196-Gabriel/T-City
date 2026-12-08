@@ -307,6 +307,19 @@
           "returns": "'off'|'shadow'（S1/S2；enforce 未实现）",
           "failure": "-",
           "reviewed": true
+        },
+        "Shadow": {
+          "args": [
+            "src",
+            "verb",
+            "legacyAllowed",
+            "legacyReason",
+            "target",
+            "ctx"
+          ],
+          "returns": "'allow'|'deny'|'not_policy', reason（nil）",
+          "failure": "nil（探针失败只打日志，不改变旧判定）",
+          "reviewed": true
         }
       }
     },
@@ -1623,12 +1636,13 @@
     "reason": "全仓 0 个 Bus.Plugin.Register 调用"
   },
   "review": {
-    "external_call_sites": 42,
+    "external_call_sites": 48,
     "allowlisted_call_sites": 11,
     "services": [
       "atmosphere",
       "cartel",
       "economy",
+      "identity",
       "job",
       "market",
       "notify",
