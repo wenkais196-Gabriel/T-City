@@ -527,6 +527,24 @@
           "failure": "unverified",
           "reviewed": false
         },
+        "GetSupply": {
+          "args": [
+            "cargo"
+          ],
+          "returns": "table（{ cargo=string, supply=number（1.00 均衡；<1 缺货）, trend=number（最近注入百分点）}）",
+          "failure": "无失败返回（未知 cargo 返回 supply=1.00 / trend=0）",
+          "reviewed": true
+        },
+        "InjectSupply": {
+          "args": [
+            "cargo",
+            "deltaPercent",
+            "opts"
+          ],
+          "returns": "true, effectiveDelta:number（实际生效百分点；供给顶到上下限时可能小于请求值）, nil",
+          "failure": "false, 0, 'invalid_cargo' | 'forbidden_caller' | 'invalid_delta' | 'daily_cap'",
+          "reviewed": true
+        },
         "Sell": {
           "args": [
             "source",
@@ -1170,9 +1188,9 @@
           "args": [
             "orgId"
           ],
-          "returns": "unverified",
-          "failure": "unverified",
-          "reviewed": false
+          "returns": "table|nil（{ label, type, jobs|gang, storage = { maxSlots, maxWeight } }）",
+          "failure": "nil（组织不存在）",
+          "reviewed": true
         },
         "GetOrgStorage": {
           "args": [
@@ -1186,9 +1204,9 @@
           "args": [
             "orgId"
           ],
-          "returns": "unverified",
-          "failure": "unverified",
-          "reviewed": false
+          "returns": "string（orgstorage-<orgId>）",
+          "failure": "无失败返回（任何 orgId 都会格式化）",
+          "reviewed": true
         },
         "ListAllStorages": {
           "args": [],
@@ -1584,7 +1602,7 @@
     "reason": "全仓 0 个 Bus.Plugin.Register 调用"
   },
   "review": {
-    "external_call_sites": 38,
+    "external_call_sites": 42,
     "allowlisted_call_sites": 11,
     "services": [
       "atmosphere",

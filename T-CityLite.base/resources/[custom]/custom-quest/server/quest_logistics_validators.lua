@@ -574,14 +574,31 @@ function BuildLogisticsSettlement(citizenid, questId, baseAmount)
     local acceptance = acceptanceFor(citizenid, questId, record)
     record.acceptance = acceptance
 
+    -- S6b：交付去向影响结算基数（police_seized 拿黑市价）。仓单/供给注入已在
+    -- 交付步由 QuestLogisticsCargo.SettleDelivery 完成，这里只算钱。
+    local outletBase = baseAmount
+    local outlet = record.manifest.consignee or 'market'
+    if type(QuestLogisticsCargo) == 'table'
+        and type(QuestLogisticsCargo.OutletBaseAmount) == 'function' then
+        local ok, value = pcall(QuestLogisticsCargo.OutletBaseAmount, record.manifest, baseAmount)
+        if ok and tonumber(value) then outletBase = math.max(0, math.floor(value)) end
+        if type(QuestLogisticsCargo.ConsigneeOf) == 'function' then
+            local okName, name = pcall(QuestLogisticsCargo.ConsigneeOf, record.manifest)
+            if okName and type(name) == 'string' then outlet = name end
+        end
+    end
+
     local deposit = getDepositRecord(citizenid, questId)
-    local settled = QuestLogistics.ComputeSettlement(acceptance, baseAmount, {
+    local settled = QuestLogistics.ComputeSettlement(acceptance, outletBase, {
         charge = deposit and deposit.charged and deposit.amount or 0,
         refund = deposit and deposit.refunded and deposit.refundAmount or 0,
     })
     settled.manifest = record.manifest
     settled.questId = questId
     settled.citizenid = citizenid
+    settled.outlet = outlet
+    settled.marketBaseAmount = outletBase
+    settled.blackMarketBonus = math.max(0, outletBase - math.max(0, math.floor(tonumber(baseAmount) or 0)))
 
     local detail = {}
     if acceptance.missingUnits and acceptance.missingUnits > 0 then
@@ -945,6 +962,18 @@ local function validate_delivery_arrival(src, stepData, questData)
     print(('[logistics-validator] ACCEPT: quest=%s units=%d/%d quality=%d elapsed=%.1f/%s reject=%s'):format(
         questId, acceptance.deliveredUnits, acceptance.units, math.floor(acceptance.quality),
         acceptance.elapsedMin, tostring(acceptance.hardLimitMin), tostring(acceptance.rejected)))
+
+    -- S6b：交付去向三分支（market / storage / police_seized）。幂等由货单记录保证；
+    -- 拒绝/无货单的模板（航空等）由 SettleDelivery 自己跳过。
+    if type(QuestLogisticsCargo) == 'table'
+        and type(QuestLogisticsCargo.SettleDelivery) == 'function' then
+        local okOutlet, outletOrErr = pcall(QuestLogisticsCargo.SettleDelivery,
+            citizenid, questId, record, acceptance)
+        if not okOutlet then
+            print(('[logistics-validator] 交付去向结算失败 quest=%s: %s'):format(
+                questId, tostring(outletOrErr)))
+        end
+    end
 
     if record.enforced ~= false and acceptance.rejected == 'cargo_rejected' then
         if type(QuestManager) == 'table' and type(QuestManager.FailQuest) == 'function' then
