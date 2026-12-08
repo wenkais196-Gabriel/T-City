@@ -59,6 +59,23 @@ local function normalizeQuals(projection, metadata)
     return quals
 end
 
+---S2 兼容映射：cert.issue 的 ctx.qual_id 仍可能传 legacy 键
+---（driver / pilot / heavy），而投影 quals 用规范键
+---（drive.light / air.fixed / drive.heavy）。未知键原样返回；
+---nil / 非字符串返回 nil。S4b 把调用点改成规范键后可以删除本函数。
+---@param qualId string|nil
+---@return string|nil
+function IdentityCore.NormalizeQualId(qualId)
+    if type(qualId) ~= 'string' then
+        return nil
+    end
+    local mapped = configTable('QualMap')[qualId]
+    if type(mapped) == 'string' then
+        return mapped
+    end
+    return qualId
+end
+
 ---D11 瞬态 actor 视图：job → office，投影 → quals。不写库、不落 office 行。
 ---nil / 畸形输入安全：返回 nil 或一个字段缺省最少的表，从不抛错。
 ---@param playerData table|nil PlayerData
@@ -170,8 +187,15 @@ function IdentityCore.Can(actor, verb, target, ctx, policy)
             return 'deny', 'qual_missing'
         end
 
+        -- S2 兼容：cert.issue 仍传 legacy 键（driver/pilot/heavy），
+        -- 先归一到规范 qual_id；S4b 调用点改键后可删掉这一步。
+        local normalizedQualId = IdentityCore.NormalizeQualId(qualId)
+        if type(normalizedQualId) ~= 'string' then
+            return 'deny', 'qual_missing'
+        end
+
         local quals = type(actor.quals) == 'table' and actor.quals or {}
-        local qual = quals[qualId]
+        local qual = quals[normalizedQualId]
         if type(qual) ~= 'table' then
             return 'deny', 'qual_missing'
         end

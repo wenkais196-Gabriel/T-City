@@ -334,6 +334,44 @@ local legacyQualActor = makeActor('unemployed', 0, false, {
 expectDecision('cert_legacy_fallback_allows',
     legacyQualActor, 'cert.issue', { qual_id = 'drive.light' }, 'allow', nil)
 
+-- S2 兼容映射：cert.issue 调用的 ctx.qual_id 仍是 legacy 键
+-- （driver / pilot / heavy），投影 quals 是规范键。
+local aliasDriverActor = makeActor('unemployed', 0, false, {}, {
+    class = 'civilian',
+    quals = { ['drive.light'] = { status = 'active', kind = 'permit' } },
+})
+expectDecision('cert_legacy_driver_aliases_to_drive_light',
+    aliasDriverActor, 'cert.issue', { qual_id = 'driver' }, 'allow', nil)
+
+local aliasPilotActor = makeActor('unemployed', 0, false, {}, {
+    class = 'civilian',
+    quals = { ['air.fixed'] = { status = 'active', kind = 'permit' } },
+})
+expectDecision('cert_legacy_pilot_aliases_to_air_fixed',
+    aliasPilotActor, 'cert.issue', { qual_id = 'pilot' }, 'allow', nil)
+
+local aliasHeavyActor = makeActor('unemployed', 0, false, {}, {
+    class = 'civilian',
+    quals = { ['drive.heavy'] = { status = 'active', kind = 'permit' } },
+})
+expectDecision('cert_legacy_heavy_aliases_to_drive_heavy',
+    aliasHeavyActor, 'cert.issue', { qual_id = 'heavy' }, 'allow', nil)
+
+expectDecision('cert_alias_missing_still_denied',
+    aliasDriverActor, 'cert.issue', { qual_id = 'business' }, 'deny', 'qual_missing')
+
+local okNilNorm, nilNorm = pcall(IdentityCore.NormalizeQualId, nil)
+local okNumberNorm, numberNorm = pcall(IdentityCore.NormalizeQualId, 42)
+local okUnknownNorm, unknownNorm = pcall(IdentityCore.NormalizeQualId, 'business')
+local okKnownNorm, knownNorm = pcall(IdentityCore.NormalizeQualId, 'driver')
+check('normalize_qual_id_is_safe',
+    okNilNorm and nilNorm == nil
+        and okNumberNorm and numberNorm == nil
+        and okUnknownNorm and unknownNorm == 'business'
+        and okKnownNorm and knownNorm == 'drive.light',
+    ('nil=%s number=%s unknown=%s known=%s'):format(
+        tostring(nilNorm), tostring(numberNorm), tostring(unknownNorm), tostring(knownNorm)))
+
 -- ==============================================================
 -- 6. Can()：document.verify
 -- ==============================================================
