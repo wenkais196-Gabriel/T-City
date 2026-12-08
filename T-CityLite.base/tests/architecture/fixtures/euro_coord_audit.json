@@ -789,23 +789,6 @@
    "problems": []
   },
   {
-   "kind": "pickup",
-   "key": "euro_trucking_heavy_trailer",
-   "x": 900.0,
-   "y": -3150.0,
-   "z": 6.0,
-   "node": {
-    "x": 883.25,
-    "y": -3154.75,
-    "z": 4.91,
-    "street": "Buccaneer Way",
-    "gravel": false,
-    "water": false
-   },
-   "dist_m": 17.4,
-   "problems": []
-  },
-  {
    "kind": "dest",
    "key": "euro_trucking_heavy_trailer",
    "x": -1000.0,
@@ -1160,6 +1143,142 @@
     "water": false
    },
    "dist_m": 16.6,
+   "problems": []
+  },
+  {
+   "kind": "garage_take",
+   "key": "porttruckdepot",
+   "x": 894.0,
+   "y": -3146.0,
+   "z": 5.0,
+   "node": {
+    "x": 883.0,
+    "y": -3140.0,
+    "z": 5.0,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 12.5,
+   "problems": []
+  },
+  {
+   "kind": "garage_spawn",
+   "key": "porttruckdepot#1",
+   "x": 876.0,
+   "y": -3136.0,
+   "z": 5.0,
+   "node": {
+    "x": 883.0,
+    "y": -3140.0,
+    "z": 5.0,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 8.1,
+   "problems": []
+  },
+  {
+   "kind": "garage_spawn",
+   "key": "porttruckdepot#2",
+   "x": 876.0,
+   "y": -3148.0,
+   "z": 5.0,
+   "node": {
+    "x": 879.0,
+    "y": -3148.25,
+    "z": 4.97,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 3.0,
+   "problems": []
+  },
+  {
+   "kind": "garage_spawn",
+   "key": "porttruckdepot#3",
+   "x": 876.0,
+   "y": -3160.0,
+   "z": 5.0,
+   "node": {
+    "x": 873.25,
+    "y": -3155.25,
+    "z": 4.97,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 5.5,
+   "problems": []
+  },
+  {
+   "kind": "garage_take",
+   "key": "rigdepot",
+   "x": 2334.42,
+   "y": 3118.62,
+   "z": 48.2,
+   "node": {
+    "x": 2325.0,
+    "y": 3116.25,
+    "z": 47.12,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 9.7,
+   "problems": []
+  },
+  {
+   "kind": "garage_spawn",
+   "key": "rigdepot#1",
+   "x": 2324.57,
+   "y": 3117.79,
+   "z": 48.21,
+   "node": {
+    "x": 2325.0,
+    "y": 3116.25,
+    "z": 47.12,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 1.6,
+   "problems": []
+  },
+  {
+   "kind": "garage_take",
+   "key": "dumborigparking",
+   "x": 161.23,
+   "y": -3188.73,
+   "z": 5.97,
+   "node": {
+    "x": 178.0,
+    "y": -3184.0,
+    "z": 4.59,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 17.4,
+   "problems": []
+  },
+  {
+   "kind": "garage_spawn",
+   "key": "dumborigparking#1",
+   "x": 167.0,
+   "y": -3203.89,
+   "z": 5.94,
+   "node": {
+    "x": 178.0,
+    "y": -3208.25,
+    "z": 4.62,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 11.8,
    "problems": []
   }
  ]

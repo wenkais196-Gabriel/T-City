@@ -31,6 +31,13 @@
 --   - 非阻塞冷却 (cooldown=0，只防刷不阻碍)
 --   - 租赁载具仅记录、不影响 quest 生命周期，抽成在结算时自动扣除
 
+-- ── 欧卡公司总站（港口货运公司）────────────────────────────────
+-- 对标「出租车从出租车公司出发 / 公交从总站出发」：接单 + 验车 + 取车都在总站，
+-- 装货仍在各自货主的货场（货主地址见 step_load_* 的 coords）。
+-- 坐标经 GTA 车辆节点图核对：最近道路节点 (883.25,-3154.75,4.91)，距离 17.4 m。
+-- 车库见 qb-garages 的 porttruckdepot（同在总站院子内，可存放大车车头）。
+local TRUCK_DEPOT = { x = 900.0, y = -3150.0, z = 5.0 }
+
 return {
     -- ==========================================================
     -- 任务 1：C级/B级 — 工业钢材配送
@@ -81,10 +88,10 @@ return {
             {
                 id = 'step_check_in',
                 title = '绑定货运卡车',
-                description = '开入码头装货圈，验证您的私家卡车，或在此处租车',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 900.0, y = -3150.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 20.0,
                     duration = 3000,
                     label = '验证货运载具',
@@ -213,10 +220,10 @@ return {
             {
                 id = 'step_check_in',
                 title = '绑定重型拖头',
-                description = '驾驶您的私家半挂拖车头进入验证区。或在此处租车。',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 900.0, y = -3150.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 20.0,
                     duration = 3000,
                     label = '验证重型拖头',
@@ -556,10 +563,10 @@ return {
             {
                 id = 'step_bind_tanker',
                 title = '绑定油罐拖头',
-                description = '驾驶半挂拖头进入港口油库验证区。自有拖头享受 100% 收益。',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 700.0, y = -2900.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 25.0,
                     duration = 3000,
                     label = '验证油罐拖头',
@@ -703,10 +710,10 @@ return {
             {
                 id = 'step_bind_container',
                 title = '绑定集装箱拖头',
-                description = '驾驶半挂拖头进入港口堆场验证区。',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 800.0, y = -3100.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 25.0,
                     duration = 3000,
                     label = '验证集装箱拖头',
@@ -985,10 +992,10 @@ return {
             {
                 id = 'step_bind_reefer',
                 title = '绑定冷藏箱货',
-                description = '驾驶冷藏箱货进入码头冷库验证区。',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 1000.0, y = -3000.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 20.0,
                     duration = 3000,
                     label = '验证冷藏箱货',
@@ -1423,10 +1430,10 @@ return {
             {
                 id = 'step_v2r_bind',
                 title = '绑定冷链箱货',
-                description = '驾驶冷藏箱货进入码头冷库验证区。自有车辆享受 100% 收益。',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 1000.0, y = -3000.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 20.0,
                     duration = 3000,
                     label = '验证冷链箱货',
@@ -1548,10 +1555,10 @@ return {
             {
                 id = 'step_v2h_bind',
                 title = '绑定危险品拖头',
-                description = '驾驶半挂拖头进入港口油库验证区。系统会在线核验危险品运输许可。',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 700.0, y = -2900.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 25.0,
                     duration = 3000,
                     label = '验证危险品拖头',
@@ -1698,10 +1705,10 @@ return {
             {
                 id = 'step_v2b_bind',
                 title = '绑定黑市拖头',
-                description = '驾驶半挂拖头进入港口货场验证区。这趟货不挂任何公司抬头。',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 800.0, y = -3100.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 25.0,
                     duration = 3000,
                     label = '验证黑市拖头',
