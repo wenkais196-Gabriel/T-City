@@ -193,7 +193,7 @@ CreateThread(function()
 
         state.snapshotCount = state.snapshotCount + 1
         local prevSnap = state.cashFlow.hourlySnapshots[prevHourKey]
-        print(('[Dashboard] 📊 Hourly snapshot #%d | In: $%.0f | Out: $%.0f | Sink: $%.0f')
+        print(('[Dashboard] 📊 Hourly snapshot #%.0f | In: $%.0f | Out: $%.0f | Sink: $%.0f')
             :format(state.snapshotCount,
                     state.cashFlow.totalInflow - (prevSnap and prevSnap.inflow or 0),
                     state.cashFlow.totalOutflow - (prevSnap and prevSnap.outflow or 0),
