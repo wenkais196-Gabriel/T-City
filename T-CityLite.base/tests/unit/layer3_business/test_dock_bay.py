@@ -101,7 +101,7 @@ dock, dist, reason = QuestEntityPlacement.SelectDock(
 emit('DOCK_STEEL', dock and dock.id or 'nil')
 emit('DOCK_STEEL_REASON', reason)
 
--- 合成表：hazmat 在 1000 m 外、general 就在脚下 —— 证明映射优先于距离
+-- 合成表 A：hazmat 在 1000 m 外、general 就在脚下 —— 距离优先（1 km 外不算本次卸货点）
 local SYNTH = {
     { id = 'near_general', cargo = 'general', x = 0.0, y = 0.0 },
     { id = 'far_hazmat', cargo = 'hazmat', x = 1000.0, y = 0.0 },
@@ -110,6 +110,17 @@ dock = QuestEntityPlacement.SelectDock('hazmat_chemicals', 0.0, 0.0, SYNTH)
 emit('SYNTH_HAZMAT', dock and dock.id or 'nil')
 dock = QuestEntityPlacement.SelectDock('steel_coil', 0.0, 0.0, SYNTH)
 emit('SYNTH_STEEL', dock and dock.id or 'nil')
+
+-- 合成表 B：两个泊位都在 300 m 内，货种匹配的那个稍远 —— 货种优先于「谁更近」
+local SYNTH2 = {
+    { id = 'near_general', cargo = 'general', x = 0.0, y = 0.0 },
+    { id = 'near_hazmat', cargo = 'hazmat', x = 60.0, y = 0.0 },
+}
+dock, _, reason = QuestEntityPlacement.SelectDock('hazmat_chemicals', 0.0, 0.0, SYNTH2)
+emit('SYNTH2_HAZMAT', dock and dock.id or 'nil')
+emit('SYNTH2_HAZMAT_REASON', reason or 'nil')
+dock, _, reason = QuestEntityPlacement.SelectDock('steel_coil', 0.0, 0.0, SYNTH2)
+emit('SYNTH2_STEEL', dock and dock.id or 'nil')
 
 -- ── GenerateDropZone：货种命中 → 带 dockId/heading/length/width，radius 保留 ──
 local zone = QuestEntityPlacement.GenerateDropZone(
@@ -301,19 +312,22 @@ def test_client_obb_matches_server_for_the_four_shapes(tmp_path: Path) -> None:
 
 def _cargo_problems(results: dict[str, str]) -> list[str]:
     expected = {
-        "DOCK_HAZMAT": "dock_hazmat_plant",       # hazmat_chemicals → hazmat
-        "DOCK_HAZMAT_REASON": "cargo",
-        "DOCK_STEEL": "dock_la_mesa_dc",          # steel_coil → general，取最近
+        "DOCK_HAZMAT": "dock_la_mesa_dc",       # 目的地是 La Mesa：300 m 内只有它（化工厂在 620 m 外）
+        "DOCK_HAZMAT_REASON": "nearest",        # 附近没有 hazmat 泊位 → 退最近
+        "DOCK_STEEL": "dock_la_mesa_dc",        # steel_coil → general，命中货种
         "DOCK_STEEL_REASON": "cargo",
-        "SYNTH_HAZMAT": "far_hazmat",             # 映射优先于距离
+        "SYNTH_HAZMAT": "near_general",         # 距离优先：1000 m 外的 hazmat 不算本次卸货点
         "SYNTH_STEEL": "near_general",
-        "GEN_HAZMAT_DOCK": "dock_hazmat_plant",   # GenerateDropZone 真的用了选出的泊位
+        "SYNTH2_HAZMAT": "near_hazmat",         # 都在 300 m 内 → 货种优先（化工厂别和普货混停）
+        "SYNTH2_HAZMAT_REASON": "cargo",
+        "SYNTH2_STEEL": "near_general",
+        "GEN_HAZMAT_DOCK": "dock_la_mesa_dc",    # GenerateDropZone 真的用了选出的泊位
         "GEN_HAZMAT_HEADING": "yes",
         "GEN_HAZMAT_LENGTH": "14.0",
         "GEN_HAZMAT_WIDTH": "4.0",
         "GEN_HAZMAT_RADIUS": "15.0",
-        "GEN_HAZMAT_CENTER": "644.77,-2754.62",
-        "GEN_NEAREST_DOCK": "dock_la_mesa_dc",    # 无货种 → 最近泊位（≤3 km）
+        "GEN_HAZMAT_CENTER": "878.36,-2183.84",
+        "GEN_NEAREST_DOCK": "dock_la_mesa_dc",  # 无货种 → 最近泊位（≤300 m）
         "GEN_FALLBACK_DOCK": "nil",               # 无泊位 → 旧圆判定
         "GEN_FALLBACK_RADIUS": "15.0",
         "GEN_FALLBACK_DIST": "15.0",
@@ -364,8 +378,9 @@ def test_client_marker_has_three_color_states(tmp_path: Path) -> None:
 def test_alignment_cannot_degrade_to_distance_only(tmp_path: Path) -> None:
     mutant = _mutant(
         tmp_path, "server/quest_entity_placement.lua",
-        "return inside, delta <= DOCK_ALIGN_TOLERANCE_DEG, delta, shortfall",
-        "return inside, true, delta, shortfall")
+        "local aligned = delta <= DOCK_ALIGN_TOLERANCE_DEG\n"
+        "        or delta >= (180.0 - DOCK_ALIGN_TOLERANCE_DEG)",
+        "local aligned = true")
     problems = _math_problems(_server_results(tmp_path, mutant))
     assert any("TURNED" in item for item in problems), (
         "把 aligned 恒 true 后，转角 30° 仍被判为对齐 —— 朝向闸门没有生效：\n"
@@ -378,8 +393,8 @@ def test_dock_selection_cannot_ignore_cargo(tmp_path: Path) -> None:
         "local bucket = cargoKey and CARGO_TO_DOCK[cargoKey] or nil",
         "local bucket = nil")
     problems = _cargo_problems(_server_results(tmp_path, mutant))
-    assert any("DOCK_HAZMAT" in item or "SYNTH_HAZMAT" in item for item in problems), (
-        "选泊位无视 cargo（直接取最近）后，危化品货单仍能选中 hazmat 泊位 ——"
+    assert any("SYNTH2_HAZMAT" in item for item in problems), (
+        "选泊位无视 cargo 后，300 m 内的化工厂泊位被普货泊位顶掉 ——"
         "映射没有在保护任何东西：\n" + "\n".join(problems))
 
 

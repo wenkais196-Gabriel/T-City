@@ -22,8 +22,9 @@ local TRAILER_HALF_LENGTH_M = 8.0
 -- 朝向容差（度）。客户端 quest_entity_placement.lua / HUD 用同一个 20°，改这里要同步改两边。
 local DOCK_ALIGN_TOLERANCE_DEG = 20.0
 
--- 货种匹配不到时「最近泊位」的最远接受距离（米）；超过就退回圆判定。
-local DOCK_NEAREST_MAX_M = 3000.0
+--- 泊位必须贴任务目的地：超出这个半径的泊位不可能是本次卸货点（否则交付校验
+--- 要求玩家在 destCoords 附近，而卸货区在几公里外，两者互相矛盾）。
+local DOCK_MAX_DIST_FROM_DEST_M = 300.0
 
 -- 货种 → 泊位 cargo 分类（具名常量；值必须与 config/quests/cargo_docks.json 的 cargo 一致）。
 -- 为什么要有这层映射：manifest 里的 cargo 是业务货名（steel_coil / aviation_fuel / fresh_produce…），
@@ -102,7 +103,11 @@ local function NearestDock(docks, x, y)
     return best, bestDist
 end
 
---- 按「货种匹配 → 3 km 内最近 → 无」的顺序选泊位（纯函数，docks 可注入便于测试）。
+--- 按「目的地 300 m 内 → 货种优先 → 最近 → 无」选泊位（纯函数，docks 可注入便于测试）。
+---
+--- 为什么必须先按**距离**筛：卸货区必须贴任务目的地，否则交付校验（玩家要在 destCoords 附近）
+--- 和卸货区（泊位在哪就在哪）会互相矛盾 —— 玩家在 Grapeseed 交货却被告知去港口卸柜。
+--- 所以货种只决定「同样近的几个泊位里选哪个」，不能把泊位拉到几公里外。
 ---@param cargo string|nil 业务货名（manifest.cargo）
 ---@param x number 任务目的地 x
 ---@param y number 任务目的地 y
@@ -114,26 +119,36 @@ function QuestEntityPlacement.SelectDock(cargo, x, y, docks)
     docks = docks or DockList()
     if type(docks) ~= 'table' or #docks == 0 then return nil, nil, 'none' end
 
+    -- 1. 只保留目的地附近的泊位（超出这个半径就不可能是本次卸货点）
+    local near = {}
+    for _, dock in ipairs(docks) do
+        local dx, dy = (tonumber(dock.x) or 0.0) - x, (tonumber(dock.y) or 0.0) - y
+        local dist = math.sqrt(dx * dx + dy * dy)
+        if dist <= DOCK_MAX_DIST_FROM_DEST_M then
+            near[#near + 1] = { dock = dock, dist = dist }
+        end
+    end
+    if #near == 0 then return nil, nil, 'none' end
+
+    -- 2. 附近有同货种泊位就优先它（化工厂/油库/冷库这类别和普货混停）
     local cargoKey = type(cargo) == 'string' and cargo:lower() or nil
     local bucket = cargoKey and CARGO_TO_DOCK[cargoKey] or nil
     if bucket then
         local matches = {}
-        for _, dock in ipairs(docks) do
-            if tostring(dock.cargo or ''):lower() == bucket then
-                matches[#matches + 1] = dock
+        for _, entry in ipairs(near) do
+            if tostring(entry.dock.cargo or ''):lower() == bucket then
+                matches[#matches + 1] = entry
             end
         end
         if #matches > 0 then
-            local dock, dist = NearestDock(matches, x, y)
-            return dock, dist, 'cargo'
+            table.sort(matches, function(a, b) return a.dist < b.dist end)
+            return matches[1].dock, matches[1].dist, 'cargo'
         end
     end
 
-    local dock, dist = NearestDock(docks, x, y)
-    if dock and dist <= DOCK_NEAREST_MAX_M then
-        return dock, dist, 'nearest'
-    end
-    return nil, dist, 'none'
+    -- 3. 附近没有对应货种的泊位：退一步用最近的（记 nearest，调用方会打日志）
+    table.sort(near, function(a, b) return a.dist < b.dist end)
+    return near[1].dock, near[1].dist, 'nearest'
 end
 
 -- ==============================================================
@@ -155,7 +170,7 @@ end
 ---@param heading number 挂车朝向（度）
 ---@param dock table {x, y, heading, length, width}
 ---@return boolean inside 中心在矩形内（含 1.0 m 纵向 / 0.75 m 横向余量）
----@return boolean aligned 朝向差 ≤ 20°
+---@return boolean aligned 朝向差 ≤ 20°（**双向**：正向入位/倒车入位都算，见下）
 ---@return number deltaDeg 朝向差（0–180）
 ---@return number shortfallM 到矩形边界还差多少米（已在矩形内 = 0）
 function QuestEntityPlacement.CheckDockBay(coords, heading, dock)
@@ -171,7 +186,11 @@ function QuestEntityPlacement.CheckDockBay(coords, heading, dock)
     local overY = math.max(0.0, math.abs(localY) - halfWidth)
     local shortfall = math.sqrt(overX * overX + overY * overY)
     local delta = QuestEntityPlacement.HeadingDelta(heading, dock.heading)
-    return inside, delta <= DOCK_ALIGN_TOLERANCE_DEG, delta, shortfall
+    -- 双向容差：泊位长轴的 0° 和 180° 是同一条线。玩家可能倒进去（车头朝外）
+    -- 也可能一把开进去（车头朝里），两种都该算对齐 —— 只认单向会让一半人「怎么停都不对」。
+    local aligned = delta <= DOCK_ALIGN_TOLERANCE_DEG
+        or delta >= (180.0 - DOCK_ALIGN_TOLERANCE_DEG)
+    return inside, aligned, delta, shortfall
 end
 
 -- ==============================================================

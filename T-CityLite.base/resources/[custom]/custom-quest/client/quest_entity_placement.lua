@@ -49,7 +49,11 @@ function QuestPlacementDockState(coords, heading, zone)
         local overY = math.max(0.0, math.abs(localY) - halfWidth)
         local shortfall = math.sqrt(overX * overX + overY * overY)
         local delta = QuestPlacementHeadingDelta(heading, zone.heading)
-        return inside, delta <= DOCK_ALIGN_TOLERANCE_DEG, delta, shortfall
+        -- 双向容差（与服务端 CheckDockBay 同口径）：0° 与 180° 是同一条长轴，
+        -- 倒进去 / 一把开进去都算对齐。
+        local aligned = delta <= DOCK_ALIGN_TOLERANCE_DEG
+            or delta >= (180.0 - DOCK_ALIGN_TOLERANCE_DEG)
+        return inside, aligned, delta, shortfall
     end
 
     -- 旧数据：圆判定 + 挂车半长余量（与服务端兜底口径一致）
