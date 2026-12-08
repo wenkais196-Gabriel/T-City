@@ -308,6 +308,7 @@ office 没有绑定 org、office 的 agency 与 org 不匹配。
 | `air.fixed` | permit | 硬拦 | 机场/机库生成 |
 | `air.rotary` | permit | 硬拦 | 直升机生成、医疗/警用豁免 |
 | `weapon` | permit | 硬拦 | 枪店购买、携枪检查 |
+| `hazmat` | permit | 硬拦 | 危险品运输（危化货运合同） |
 | `fish` | permit | 硬拦 + 配额 | 钓鱼点 |
 | `hunt` | permit | 硬拦 + 配额 | 狩猎点 |
 | `mining` | skill | 硬拦 + 配额 | 矿点、冶炼 |
@@ -467,6 +468,9 @@ custom-industry 的 `OrgWhitelist`（只列 2 个组织）。新增一个机关�
 | `identity_org` | `org_id` PK | label、type、parent_org_id、status | admin / migration |
 | `identity_org_member` | `(org_id, citizenid)` PK；`(citizenid, is_primary)` 生成列 UNIQUE | post、rank、status、joined_at、left_at、is_primary | org boss / identity service |
 | `authority_audit` | `id` PK；`ref` UNIQUE | actor_citizenid、actor_office_id、verb、target_type、target_id、decision、reason、context_json、created_at | identity service |
+
+S1 只建 `identity_office` 表、不写任何行（决策 D8）：S1 还没有 org/agency/jurisdiction，
+回填会造出「无 org 绑定的孤儿权力」；office 行由 S6 的任命服务写入。
 
 `active_branch` 用生成列：`IF(status='active', branch, NULL)`，再建 `UNIQUE(citizenid, active_branch)`；
 MariaDB 允许多个 NULL，于是「每分支最多一个 active office」由 DB 兜底，不靠 Lua 先读后写。

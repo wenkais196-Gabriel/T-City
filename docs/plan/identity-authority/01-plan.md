@@ -13,7 +13,7 @@ plan_status: 1
 # 计划：身份 / 公职 / 资质 —— 施工路线（S1–S8）
 
 ```plan-status
-S1 | todo | - | 2026-12-06
+S1 | wip | - | 2026-12-08
 S2 | todo | - | -
 S3 | todo | - | -
 S4 | todo | - | -
@@ -41,6 +41,9 @@ S8 | todo | - | -
 | **D5** | 资质存储 | **表 + metadata 投影** | 需要唯一键、过期、issuer、审计 | 先只做主表，投影后续补 |
 | **D6** | 辖区 | `city / county / state / federal / water / base` | 县警/FIB/军队要分权 | 先只做 city/county |
 | **D7** | 迁移方式 | **投影先行 + 影子模式 + 逐 verb enforce** | 可回滚、可测试 | `identity_authority_mode=off` |
+| **D8** | S1 的 office 回填 | **只建表，0 行** | S1 没有 org/agency/jurisdiction；回填会造「无 org 绑定的孤儿权力」（设计 §4.4） | office 行由 S6 的任命服务写入 |
+| **D9** | legacy 资质映射 | `driver→drive.light`、`heavy→drive.heavy`、`pilot→air.fixed`、`boat→boat`、`weapon→weapon`、`hazmat→hazmat`；`held→active`，`unclaimed` 不建行，`suspended/revoked` 原样；`business` 不回填；`driver` 标 `grandfathered=1` | 现有语义能一一对上；`business` 没有消费点 | 新增资质先登记 `Config.QuaidCatalog` |
+| **D10** | S1 对账范围 | **只对账 qualification**；job/gang→office 留给 S6 | S1 不建 office 行（D8），对账没有可比对象 | S6 增加 office 对账 |
 
 决策写进 `CHANGELOG.md` 与设计稿 §16；若你要改，改的是参数与顺序，不是目标模型。
 

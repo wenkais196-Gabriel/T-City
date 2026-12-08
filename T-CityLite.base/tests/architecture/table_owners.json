@@ -13,7 +13,8 @@
     "custom-agent-client",
     "story-engine",
     "tcity-dashboard",
-    "custom-industry"
+    "custom-industry",
+    "core-identity"
   ],
   "owners": [
     {
@@ -99,6 +100,13 @@
         "industry_sales",
         "industry_state",
         "industry_cycle_results"
+      ]
+    },
+    {
+      "owner": "core-identity",
+      "tables": [
+        "identity_*",
+        "authority_audit"
       ]
     }
   ],

@@ -14,7 +14,7 @@ review_by: 2027-02-28
 
 # 管理员命令清单
 
-共 **364** 条命令。`权限` 列是扫描器从调用里读到的判定；`—` 表示没读到（**新命令默认不该是 `—`**）。
+共 **366** 条命令。`权限` 列是扫描器从调用里读到的判定；`—` 表示没读到（**新命令默认不该是 `—`**）。
 
 > 本表**只记身份**（命令名 + 所属资源 + API + 权限），不记 `文件:行号`：行号是派生数据，改一行注释就会漂移，而它一漂移闸门就红 —— 一天里为此多跑三次 CI。需要定位时用 `rg` 现场查。
 
@@ -28,7 +28,7 @@ review_by: 2027-02-28
 |---|---|
 | — | 167 |
 | QBCore | 108 |
-| restricted=true | 44 |
+| restricted=true | 46 |
 | job/gang 判定 | 35 |
 | handler 内判定 | 10 |
 
@@ -74,6 +74,13 @@ review_by: 2027-02-28
 | `testgate` | RegisterCommand | — |
 | `testslide` | RegisterCommand | — |
 | `tpgates` | RegisterCommand | — |
+
+### core-identity
+
+| 命令 | API | 权限 |
+|---|---|---|
+| `identity_backfill` | RegisterCommand | restricted=true |
+| `identity_status` | RegisterCommand | restricted=true |
 
 ### custom-admin
 

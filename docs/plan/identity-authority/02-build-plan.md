@@ -56,12 +56,13 @@ stage: D
    `test_cross_resource_writes.py` 的 `RESOURCE_DIRS`、`identity.cfg`、`boot.json`（放在 `core.cfg` 之后）。
 2. **资源骨架**：`core-identity` 依赖 qb-core / core-framework；`Bus.Identity` 注册；
    `identity_authority_mode` convar 默认 `off`。
-3. **回填**：从 `players.job/gang` 生成 `identity_office`（仅公职类 job 先建 office 草稿）/
-   `identity_org` 暂不建（S3）；从 `metadata.licences`/`cert_status` 生成 `identity_qualification`。
-4. **投影**：`PlayerData.metadata.identity`、`metadata.licences`、`cert_status`；
-   `PlayerData.job/gang` 仍由 qb-core 写，S1 **不接管**。
-5. **对账**：定时/登录时比较「新表 vs legacy」，差异写 `authority_audit` 的 `reconcile` 行；
-   只记录，不修正。
+3. **回填**：`identity_office` 建表但 **0 行**（D8：S1 没有 org/agency/jurisdiction，
+   回填会造孤儿权力；office 行由 S6 任命服务写入）；`identity_org` 暂不建（S3）；
+   从 `metadata.cert_status` / `metadata.licences` 生成 `identity_qualification`（D9）。
+4. **投影**：只写 `PlayerData.metadata.identity`；`metadata.licences`、`cert_status`、
+   `PlayerData.job/gang` 仍由 qb-core / custom-certificates 写，S1 **不接管**。
+5. **对账**：登录时只比较 qualification（D10；job/gang → office 的对账留给 S6），
+   差异写 `authority_audit` 的 `reconcile` 行；只记录，不修正；S1 不跑定时任务。
 6. **测试**：迁移幂等、回填行数、投影等价、表 owner、启动 wiring、`off` 模式无行为变化。
 
 ### 验收
