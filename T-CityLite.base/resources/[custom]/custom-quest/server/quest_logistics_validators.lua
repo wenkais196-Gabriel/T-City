@@ -1184,19 +1184,9 @@ local function serverDeliveredUnits(src, citizenid, questId, manifest, stepData)
     local entity = NetworkGetEntityFromNetworkId(netId)
     if not entity or entity == 0 or not DoesEntityExist(entity) then return 0, true end
 
-    -- 换柜：当前挂着的必须就是登记的那一节挂车。
-    local ped = GetPlayerPed(src)
-    local veh = ped and ped ~= 0 and GetVehiclePedIsIn(ped, false) or 0
-    if not veh or veh == 0 then return 0, true end
-    if type(GetVehicleTrailerVehicle) == 'function' then
-        local trailer = GetVehicleTrailerVehicle(veh)
-        if not trailer or trailer == 0 then return 0, true end
-        local attachedNetId = 0
-        if type(NetworkGetNetworkIdFromEntity) == 'function' then
-            attachedNetId = NetworkGetNetworkIdFromEntity(trailer) or 0
-        end
-        if attachedNetId ~= netId then return 0, true end
-    end
+    -- 挂车还在（实体存在且没被回收）就算扛着货。
+    -- 这里**不能**调 GetVehicleTrailerVehicle / GetVehiclePedIsIn：它们是客户端原生，
+    -- 服务端调用会抛 'attempt to call a nil value'，整条交付校验直接算失败（真机踩过）。
     return units, false
 end
 
@@ -1236,10 +1226,15 @@ local function validate_delivery_arrival(src, stepData, questData)
         local vehicleNetId = questData.vehicleNetId
         local vehInfo = getPlayerVehicle(src, vehicleNetId)
         if vehInfo then
-            local ped = GetPlayerPed(src)
-            local veh = GetVehiclePedIsIn(ped, false)
-            local trailer = GetVehicleTrailerVehicle(veh)
-            if not trailer or trailer == 0 then
+            -- 服务端没有 GetVehicleTrailerVehicle（客户端原生）：挂车是否存在只能问登记表。
+            -- 之前这里直调原生，交付步每次都抛 nil call，整条校验器算失败 → 永远交不了货。
+            local trailerNetId = QuestEntityRegistry.GetNetId(citizenid, questId, 'trailer')
+            local trailerEntity = 0
+            if type(trailerNetId) == 'number' and trailerNetId > 0 then
+                trailerEntity = NetworkGetEntityFromNetworkId(trailerNetId) or 0
+            end
+            local trailerAlive = trailerEntity ~= 0 and DoesEntityExist(trailerEntity) == true
+            if not trailerAlive then
                 if not manifestRecord then
                     return false, '拖车斗丢失！请重新挂接挂车后再交付'
                 end
