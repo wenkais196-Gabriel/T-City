@@ -86,12 +86,27 @@ local function CargoHudProgress()
 end
 
 local function CargoHudCountdownSec()
+    -- 交付时限（par_min）由 TransportTimer 维护：装载完成时 transportHudActivate 起算，
+    -- 每秒递减、归零后进入 overtime。这是玩家真正会被结算的那个时间。
+    -- 之前误读 GetLogisticsCountdown（脱钩/下车/超高的**违规**倒计时，不违规就一直停在
+    -- 初值 150 秒），所以卡片像「不走」。
+    local ok, info = pcall(function()
+        return exports['custom-quest']:GetTransportTimer()
+    end)
+    if not ok or type(info) ~= 'table' or info.active ~= true then return nil end
+    local remaining = CargoHudNumber(info.remainingSec)
+    if not remaining then return nil end
+    return math.floor(remaining)
+end
+
+--- 违规倒计时（脱钩 / 下车 / 超高）——只在违规时才有值，用作胶囊的红色告警。
+local function CargoHudViolationSec()
     local ok, info = pcall(function()
         return exports['custom-quest']:GetLogisticsCountdown()
     end)
-    if not ok or type(info) ~= 'table' then return nil end
+    if not ok or type(info) ~= 'table' or info.ticking ~= true then return nil end
     local remaining = CargoHudNumber(info.remainingSec)
-    if not remaining then return nil end
+    if not remaining or remaining <= 0 then return nil end
     return math.floor(remaining)
 end
 
@@ -122,7 +137,14 @@ end
 
 local function CargoHudView()
     local leftSec = CargoHudCountdownSec()
-    -- 归零优先：任务马上失败，胶囊先显示「超时」。
+
+    -- 违规（脱钩/下车/超高）优先于一切：这时脱钩倒计时在走，走完直接判失败。
+    local violationSec = CargoHudViolationSec()
+    if violationSec then
+        return { state = ('违规 %ds'):format(violationSec), kind = 'bad', leftSec = leftSec }
+    end
+
+    -- 交付时限归零：任务已进入 overtime，结算会按超时扣。
     if leftSec ~= nil and leftSec <= 0 then
         return { state = '超时', kind = 'bad', leftSec = leftSec }
     end
@@ -138,9 +160,9 @@ local function CargoHudHint(view, damagePct)
         local manifest = cargoHud.manifest
         local hard = type(manifest) == 'table' and CargoHudNumber(manifest.hard_limit_min)
         if hard and hard > 0 then
-            return ('运送中 · 硬上限 %d 分钟'):format(math.floor(hard))
+            return ('运送中 · 超 %d 分钟开始扣运费'):format(math.floor(hard))
         end
-        return '保持运输状态，违规会倒计时'
+        return '保持运输状态，脱钩/下车会触发违规倒计时'
     end
     if damagePct >= 40 then return '货损偏高，注意平稳驾驶' end
     return '驶入装货点，按 E 装货'
