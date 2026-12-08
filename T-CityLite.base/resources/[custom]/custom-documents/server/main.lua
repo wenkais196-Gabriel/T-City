@@ -157,6 +157,23 @@ QBCore.Functions.CreateCallback('custom-documents:server:verifyPlayer', function
             break
         end
     end
+
+    -- S2 影子探针：legacy 口径 = job ∈ Config.PoliceJobs + grade≥min + onduty。
+    -- 探针不改旧判定、失败静默。
+    local onDuty = Player.PlayerData.job.onduty and true or false
+    local legacyAllowed = allowed and onDuty
+    local legacyReason = nil
+    if not allowed then
+        legacyReason = 'no_office'
+    elseif not onDuty then
+        legacyReason = 'off_duty'
+    end
+    pcall(function()
+        exports['core-identity']:service_identity_Shadow(
+            src, 'document.verify', legacyAllowed, legacyReason, nil,
+            { target = targetSrc })
+    end)
+
     if not allowed then
         cb({ error = '你不是执法人员，无权查验证照' })
         return

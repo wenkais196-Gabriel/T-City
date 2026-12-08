@@ -10,8 +10,9 @@
   active_branch 生成列、S1 不写 identity_office、资源里没有 net event、
   投影不碰 licences/cert_status/job、boot.json 顺序与 table_owners 登记。
 
-S1 的行为不变量：`identity_authority_mode=off`，旧判定一个都不改。
-这里只证明「新逻辑只写不判」的静态边界，真机启动另见报告的 ⛔ 段。
+S1 的纯函数不变量保持不变。S2 起 `identity.cfg` 默认 `shadow`：影子只并行计算，
+旧判定仍决定结果；Can()/策略/影子的用例在 test_identity_can.py。
+这里只证明 S1「新逻辑只写不判」的静态边界，真机启动另见报告的 ⛔ 段。
 
 反向校验（本文件内，内存字符串）：把迁移里的 UNIQUE 删掉后
 ``migration_problems`` 必须报错；把 INSERT INTO identity_office 喂给
@@ -54,9 +55,12 @@ SERVER_SCRIPTS = (
     "'@oxmysql/lib/MySQL.lua'",
     "'@core-framework/server/db.lua'",
     "'config.lua'",
+    "'config/policy.lua'",
     "'server/identity.lua'",
+    "'server/can.lua'",
     "'server/projection.lua'",
     "'server/reconcile.lua'",
+    "'server/shadow.lua'",
     "'server/main.lua'",
     "'server/commands.lua'",
 )
@@ -299,9 +303,9 @@ def test_config_keeps_s1_defaults():
     ).group(1), "business 幽灵键不得回填"
 
 
-def test_identity_cfg_is_off_by_default_and_ensured():
+def test_identity_cfg_is_shadow_by_default_and_ensured():
     cfg = IDENTITY_CFG.read_text(encoding="utf-8")
-    assert 'set identity_authority_mode "off"' in cfg
+    assert 'set identity_authority_mode "shadow"' in cfg
     assert re.search(r"^\s*ensure\s+core-identity\s*$", cfg, re.M)
     assert "identity_authority_mode" in (
         RESOURCE / "server" / "main.lua"

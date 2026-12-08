@@ -173,6 +173,30 @@ local function IssueCertificate(source, certType)
     if not player then return false, 'player not found' end
 
     local licences = GetLicences(player)
+
+    -- S2 影子探针：legacy 口径 = licences[certType]==true 且 cert_status 不是
+    -- suspended/revoked。新判定从 metadata.identity.quals 读（S1 的 DB 派生投影），
+    -- 两边数据源不同，才测得出漂移。探针不改旧判定、失败静默。
+    local legacyCertStatus = GetCertStatus(player) or {}
+    local legacyStatus = legacyCertStatus[certType] or 'unclaimed'
+    local legacyLicence = licences ~= nil and licences[certType] == true
+    local legacyAllowed = legacyLicence
+        and legacyStatus ~= 'suspended'
+        and legacyStatus ~= 'revoked'
+    local legacyReason = nil
+    if not legacyLicence then
+        legacyReason = 'qual_missing'
+    elseif legacyStatus == 'suspended' then
+        legacyReason = 'qual_suspended'
+    elseif legacyStatus == 'revoked' then
+        legacyReason = 'qual_revoked'
+    end
+    pcall(function()
+        exports['core-identity']:service_identity_Shadow(
+            source, 'cert.issue', legacyAllowed, legacyReason, nil,
+            { qual_id = certType })
+    end)
+
     if not licences or not licences[certType] then
         return false, ('you do not have %s authority — contact police or career system'):format(certType)
     end

@@ -38,6 +38,11 @@ end
 function P1.IssueCitation(source, params)
     local actor = pd(source)
     local allowed, reason = PolicePolicy.Can(actor, 'citation.issue')
+    -- S2 影子探针：旧判定继续决定结果，探针失败静默。
+    pcall(function()
+        exports['core-identity']:service_identity_Shadow(
+            source, 'police.cite', allowed, reason, nil, nil)
+    end)
     if not allowed then return false, reason end
 
     local target = tostring(params and params.citizenid or ''):sub(1, 50)
