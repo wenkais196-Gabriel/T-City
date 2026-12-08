@@ -28,8 +28,7 @@ local cargoHud = {
 
 local function CargoHudNumber(value)
     local number = tonumber(value)
-    if not number or number ~= number then return nil end
-    return number
+    return (number == number) and number or nil
 end
 
 local function CargoHudCoords(value)
@@ -50,7 +49,6 @@ local function CargoHudFindStep(steps, stepId)
     for _, step in ipairs(steps) do
         if type(step) == 'table' and step.id == stepId then return step end
     end
-    return nil
 end
 
 --- 当前步骤的目标点：装货点 / 目的地 / 挂车生成点（缺字段时保留上一个点）。
@@ -172,17 +170,11 @@ local function CargoHudSignature(payload)
     if type(payload) ~= 'table' then return 'nil' end
     if payload.visible ~= true then return 'hidden' end
     return table.concat({
-        'cargo',
-        tostring(payload.title or ''),
-        tostring(payload.state or ''),
-        tostring(payload.stateKind or ''),
-        tostring(payload.plate or ''),
-        tostring(payload.leftSec or ''),
-        tostring(payload.distM or ''),
-        tostring(payload.damagePct or ''),
-        tostring(payload.targetLabel or ''),
-        tostring(payload.progress or ''),
-        tostring(payload.hint or ''),
+        'cargo', tostring(payload.title or ''), tostring(payload.state or ''),
+        tostring(payload.stateKind or ''), tostring(payload.plate or ''),
+        tostring(payload.leftSec or ''), tostring(payload.distM or ''),
+        tostring(payload.damagePct or ''), tostring(payload.targetLabel or ''),
+        tostring(payload.progress or ''), tostring(payload.hint or ''),
     }, CARGO_HUD_SIGNATURE_SEP)
 end
 
@@ -200,17 +192,10 @@ local function CargoHudFlush(force)
 end
 
 local function CargoHudReset()
-    cargoHud.active = false
-    cargoHud.questId = nil
-    cargoHud.title = nil
-    cargoHud.steps = {}
-    cargoHud.stepId = nil
-    cargoHud.stepTitle = nil
-    cargoHud.targetCoords = nil
-    cargoHud.targetLabel = nil
-    cargoHud.manifest = nil
-    cargoHud.plate = nil
-    cargoHud.lastDamagePct = 0
+    cargoHud.active, cargoHud.questId, cargoHud.title = false, nil, nil
+    cargoHud.steps, cargoHud.stepId, cargoHud.stepTitle = {}, nil, nil
+    cargoHud.targetCoords, cargoHud.targetLabel = nil, nil
+    cargoHud.manifest, cargoHud.plate, cargoHud.lastDamagePct = nil, nil, 0
     CargoHudFlush(true)
 end
 
