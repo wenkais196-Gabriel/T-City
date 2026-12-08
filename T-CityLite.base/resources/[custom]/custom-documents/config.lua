@@ -56,6 +56,12 @@ Config.Documents = {
         fields = { 'type', 'firstname', 'lastname' },
         presentText = '{firstname} {lastname} 出示了重型载具执照',
     },
+    hazmat_license = {
+        label = 'Hazardous Materials License',
+        icon = 'fas fa-radiation',
+        fields = { 'type', 'firstname', 'lastname' },
+        presentText = '{firstname} {lastname} 出示了危险品运输许可',
+    },
     weaponlicense = {
         label = 'Weapon License',
         icon = 'fas fa-gun',

@@ -222,6 +222,13 @@ RegisterNetEvent('qb-cityhall:server:requestId', function(item, hall)
         info.type = 'Heavy Vehicle License'
         info.serial = ('cert-heavy-%s'):format(Player.PlayerData.citizenid)
         info.citizenid = Player.PlayerData.citizenid
+    elseif item == 'hazmat_license' then
+        info.firstname = Player.PlayerData.charinfo.firstname
+        info.lastname = Player.PlayerData.charinfo.lastname
+        info.birthdate = Player.PlayerData.charinfo.birthdate
+        info.type = 'Hazardous Materials License'
+        info.serial = ('cert-hazmat-%s'):format(Player.PlayerData.citizenid)
+        info.citizenid = Player.PlayerData.citizenid
     else
         return false
     end
@@ -233,7 +240,22 @@ RegisterNetEvent('qb-cityhall:server:requestId', function(item, hall)
         return
     end
 
-    -- 🔧 P1 修复: cert_status 已在 GrantLicense 中由 custom-certificates 统一管理
+    -- 买证 = 实物 + 元数据两步。第二步（licences/cert_status 标志）漏了的话，
+    -- `custom-certificates:HasLicense` 永远读到 false：玩家手里有证件照片，
+    -- 却接不了要求 heavy/hazmat 的工作（欧卡 12 条模板都挂在 min_license 上）。
+    local certType = type(itemInfo.metadata) == 'string' and itemInfo.metadata or nil
+    if certType then
+        local ok, granted, err = pcall(function()
+            return exports['custom-certificates']:GrantLicense(source, certType)
+        end)
+        if not ok or granted ~= true then
+            print(('[qb-cityhall] 发证元数据失败 item=%s type=%s err=%s'):format(
+                tostring(item), tostring(certType),
+                tostring(ok and err or granted)))
+        else
+            TriggerClientEvent('custom-certificates:client:ForceRefreshCache', source)
+        end
+    end
 
     TriggerClientEvent('qb-inventory:client:ItemBox', src, QBCore.Shared.Items[item], 'add')
     TriggerClientEvent('QBCore:Notify', src,

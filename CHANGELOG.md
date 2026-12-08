@@ -19,6 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(license): 执照目录补齐 `hazmat` + 市政厅买证真正写元数据 —— S6c 的危险品货单查
+  `HasLicense(src, 'hazmat')`，但 `custom-certificates` 的发证白名单只有
+  driver/pilot/boat/heavy/weapon，`GrantLicense` 永远返回「invalid certificate type」，
+  危险品单在真机上必然接不了；同时 `qb-cityhall` 买证只发物品、不写 `licences.<type>`
+  （注释说由 GrantLicense 统一管理，调用在重构中丢了），玩家买了重型载具执照仍然
+  过不了欧卡 12 条模板的 `min_license = 'heavy'`。改动：证书类型加 `hazmat`
+  （物品 `hazmat_license`）+ 市政厅出售项与 info 分支 + 购买成功后调
+  `custom-certificates:GrantLicense` 并刷新客户端缓存 + `/givemelicense` 支持
+  `hazmat` + 手机任务需求把执照 key 翻译成中文（重型载具执照等）。新增架构护栏
+  `tests/architecture/test_license_catalog.py`：任务要求的执照必须在发证白名单里、
+  证件物品必须有定义、市政厅必须调发证导出（三条反向注入必红）。
+  0 新 net event / 0 新表。
 - feat(euro): S6f 标定与收口（#589）——12 条欧卡模板按「地址池期望单程 × 1.4 绕路
   ÷（设计速度 50 km/h × 实测折算 0.60 = 30 km/h）+ 交互 + 25 s 开销」填 `travelMin`
   （地址池模板不再按兜底 destCoords 估时），`par_min` 改为交付段标定值、
