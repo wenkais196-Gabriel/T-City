@@ -175,9 +175,12 @@ end
 ---@return number shortfallM 到矩形边界还差多少米（已在矩形内 = 0）
 function QuestEntityPlacement.CheckDockBay(coords, heading, dock)
     local dx, dy = coords.x - dock.x, coords.y - dock.y
-    local rad = math.rad(-(tonumber(dock.heading) or 0.0))
-    local localX = dx * math.cos(rad) - dy * math.sin(rad)   -- 沿泊位长轴
-    local localY = dx * math.sin(rad) + dy * math.cos(rad)   -- 横轴
+    -- GTA 朝向约定：0°=北(+y)、90°=东(+x)，所以**前向**是 (sin h, cos h)，不是 (cos h, sin h)。
+    -- 用错约定会让每辆车都恰好差 90°（真机：HUD 一直显示「对齐 90°」，判定永远不过）。
+    local h = math.rad(tonumber(dock.heading) or 0.0)
+    local sinH, cosH = math.sin(h), math.cos(h)
+    local localX = dx * sinH + dy * cosH    -- 沿泊位长轴（车头方向）
+    local localY = dx * cosH - dy * sinH    -- 横轴
     local halfLength = (tonumber(dock.length) or 14.0) / 2 + 1.0
     local halfWidth = (tonumber(dock.width) or 4.0) / 2 + 0.75
     local inside = math.abs(localX) <= halfLength
