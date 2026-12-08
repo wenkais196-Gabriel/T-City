@@ -475,6 +475,52 @@ RegisterCommand('quest_reenode', function(source, args)
     end)
 end, true)
 
+-- ══════════════════════════════════════════════════════════════
+-- 重连 / 重启后把「进行中的节点」重新挂上
+-- ══════════════════════════════════════════════════════════════
+-- 为什么需要：placement（卸货区）、reach、interact 这些节点是**客户端**持有的。
+-- 玩家掉线重连、或服务端 restart custom-quest 之后节点就没了，而任务记录还停在那一步
+-- → 表现为「任务卡在交付步，怎么弄都不动」（2026-12-08 真机：集装箱单）。
+-- 这里在玩家载入后重放当前节点，让状态自愈；重放本身幂等（节点事件会先清理旧视觉）。
+local function rearmCurrentNode(source)
+    local Player = QBCore.Functions.GetPlayer(source)
+    if not Player then return end
+    local citizenid = Player.PlayerData.citizenid
+    QuestDB.GetActiveQuests(citizenid, function(quests)
+        local q = quests and quests[1]
+        if not q then return end
+        local template = QuestRegistry.GetTemplate(q.quest_id)
+        if not template then return end
+        local step
+        for _, s in ipairs(template.steps or {}) do
+            if s.id == q.current_step then step = s break end
+        end
+        if not step then return end
+        -- 只重放「客户端持有」的节点类型：placement / interact / reach。
+        -- validator、script_trigger、auto 这些由服务端自己推进，重放它们会重复推进步骤或重复发奖。
+        local CLIENT_NODE_TYPES = { placement = true, interact = true, reach = true }
+        if not CLIENT_NODE_TYPES[tostring(step.type)] then
+            print(('[quest-rearm] ⏭ 跳过非客户端节点: quest=%s step=%s type=%s')
+                :format(q.quest_id, step.id, tostring(step.type)))
+            return
+        end
+        print(('[quest-rearm] ♻️ 重挂节点: src=%d quest=%s step=%s type=%s')
+            :format(source, q.quest_id, step.id, tostring(step.type)))
+        QuestNodes.ExecuteNode(source, q.quest_id, step.id, step.type, step.data)
+    end)
+end
+
+AddEventHandler('QBCore:Server:PlayerLoaded', function(Player)
+    local source = Player and Player.PlayerData and Player.PlayerData.source
+    if not source then return end
+    -- 等客户端脚本就位（这个事件早于部分客户端资源）
+    SetTimeout(4000, function()
+        if QBCore.Functions.GetPlayer(source) then
+            rearmCurrentNode(source)
+        end
+    end)
+end)
+
 -- v0.7.0: 回调: 请求 Nonce Token（客户端用）
 -- ==============================================================
 

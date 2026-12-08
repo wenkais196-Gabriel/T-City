@@ -84,3 +84,32 @@ def test_closing_node_after_send_is_rejected():
     assert broken != text, "反向控制没生效"
     problems = placement_problems(client_text=broken)
     assert any("关节点" in item for item in problems), problems
+
+
+# ── 重连后状态自愈：客户端持有的节点必须重挂，但不能重放服务端推进的节点 ──────
+
+
+def _rearm_block() -> str:
+    source = (QUEST / "server" / "main.lua").read_text(encoding="utf-8")
+    match = re.search(
+        r"local function rearmCurrentNode\(source\).*?\nend\n", source, re.S
+    )
+    assert match, "custom-quest 没有 rearmCurrentNode（重连后节点不会自愈）"
+    return match.group(0)
+
+
+def test_reconnect_rearms_client_side_nodes_only():
+    block = _rearm_block()
+    for node_type in ("placement", "interact", "reach"):
+        assert f"{node_type} = true" in block, f"重挂白名单缺 {node_type}"
+    for server_type in ("validator", "script_trigger", "auto"):
+        assert f"{server_type} = true" not in block, (
+            f"重挂白名单里出现了服务端推进的节点 {server_type} —— 会重复推进/重复发奖"
+        )
+    assert "QuestNodes.ExecuteNode" in block
+
+
+def test_rearm_is_wired_to_player_loaded():
+    source = (QUEST / "server" / "main.lua").read_text(encoding="utf-8")
+    assert "QBCore:Server:PlayerLoaded" in source
+    assert "rearmCurrentNode(source)" in source
