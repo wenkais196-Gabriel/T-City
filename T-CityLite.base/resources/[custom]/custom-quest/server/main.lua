@@ -693,6 +693,18 @@ exports('GetAvailableQuests', function(source)
     end) or {}
 end)
 
+-- 9b2. S6d：货运身份档位（手机职业档案卡「可接合同」的数据源）。
+-- 只读：原始 rep、当前档位、下一档差额、分档合同清单。手机端只渲染，不自己算档位。
+exports('GetTruckerTier', function(source)
+    if type(QuestLogisticsTiers) ~= 'table'
+        or type(QuestLogisticsTiers.ProfileForSource) ~= 'function' then
+        return nil
+    end
+    return phoneReadFailSoft('GetTruckerTier', function()
+        return QuestLogisticsTiers.ProfileForSource(source)
+    end)
+end)
+
 -- 9c. 手机任务详情：步骤只给标题与类型，不暴露坐标等执行细节
 exports('GetQuestDetail', function(source, questId)
     if not QuestAvailability then return nil, 'unavailable' end

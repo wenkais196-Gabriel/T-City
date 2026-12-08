@@ -190,6 +190,17 @@ QBCore.Functions.CreateCallback('phone:server:getPhoneData', function(source, cb
 
     local identity = PhoneIdentity.Resolve(source)
 
+    -- S6d：货运档位是「当前身份之外」的维度（unemployed 也能跑欧卡），单独取一份
+    -- 给 JobBoard/Quests 的职业档案卡渲染「可接合同」。资源缺失/导出异常时保持 nil。
+    if type(identity) == 'table' then
+        local okTier, tier = pcall(function()
+            return exports['custom-quest']:GetTruckerTier(source)
+        end)
+        if okTier and type(tier) == 'table' then
+            identity.trucker_tier = tier
+        end
+    end
+
     local data = {
         success = true,
         playerData = {

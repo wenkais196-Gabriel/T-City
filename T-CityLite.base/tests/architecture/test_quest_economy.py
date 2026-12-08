@@ -74,7 +74,14 @@ EURO_LOGISTICS = {
     "euro_multi_stop_courier": "low",
 }
 
-EXPECTED = {**SHELLS, **BUS_SHIFTS, **EURO_LOGISTICS}
+#: S6d 分档合同 3 条：熟练/专家/资深，统一中技能档（3,000–4,500 ±400）。
+EURO_V2_CONTRACTS = {
+    "euro_v2_reefer": "mid",
+    "euro_v2_hazmat": "mid",
+    "euro_v2_blackmarket": "mid",
+}
+
+EXPECTED = {**SHELLS, **BUS_SHIFTS, **EURO_LOGISTICS, **EURO_V2_CONTRACTS}
 
 #: ~0.88 分钟给 $3,000 → 约 204,000 $/h，用来证明闸门真的会红。
 OVERPAID_SHAPE = """
@@ -114,14 +121,14 @@ def test_quest_economy_gate_rejects_out_of_band_templates(monkeypatch):
     assert quest_econ.GATED_TIERS.get("miner_mid") == "exempt", (
         "miner_mid 必须显式登记为 exempt（配置里没有 duration，估算器看不见采矿时长）")
 
-    # ---- 2) 真实仓库：受闸集合严格一致，20 条全在各自档位带内 ----
+    # ---- 2) 真实仓库：受闸集合严格一致，23 条全在各自档位带内 ----
     # 清单外的不许被自动收编，清单内的也不许漏
     gated = {name: row for name, row in rows.items() if quest_econ.is_gated(row)}
     assert set(gated) == set(EXPECTED), (
         f"受闸集合不对：多出 {sorted(set(gated) - set(EXPECTED))}，"
         f"缺少 {sorted(set(EXPECTED) - set(gated))}")
-    assert len(gated) == 20, (
-        f"受闸条数应为 20（9 旧壳/环卫 + 2 公交 + 9 欧卡物流），实际 {len(gated)}"
+    assert len(gated) == 23, (
+        f"受闸条数应为 23（9 旧壳/环卫 + 2 公交 + 9 欧卡物流 + 3 分档合同），实际 {len(gated)}"
     )
     assert "miner_mid" not in gated, "miner_mid 是显式豁免，不该受 $/h 闸门约束"
     assert quest_econ.is_exempt(rows["miner_mid"])

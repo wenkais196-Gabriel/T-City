@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(euro): S6d 身份（#587）——`custom-quest` 新增货运四档（学徒 0 / 熟练 417 /
+  专家 1,667 / 资深 4,167 原始 rep = 已拍板 0/250/1000/2500 ÷ `rep_gain.trucker` 0.6），
+  读取键 `trucker` 回退历史 `trucking`；运费系数 ×1.00/1.05/1.10/1.15 **在接单时快照**
+  写入 `manifest.freight_multiplier`，结算只读 manifest（不按实时 rep 重算）。
+  存量 9 条欧卡模板不加门槛（V6 3:0）；新增 3 条分档合同 `euro_v2_reefer`（熟练）、
+  `euro_v2_hazmat`（专家 + hazmat 许可）、`euro_v2_blackmarket`（资深，
+  `consignee=police_seized`），三条都进 `quest_econ` 受闸（23 条全绿）。手机 Quests
+  职业档案卡新增「可接合同」一行（已解锁合同名 + 下一档差额 rep），JobBoard 卡同步；
+  未达档位的合同在任务列表灰显并写明差额 rep（不隐藏）。0 新 net event / 0 新表。
 - feat(euro): S6c 风险与成本（#586）——超载罚款（manifest 载重上限表 → 每超 1,000 kg/公里 $3，
   结算扣、账单新增「超载罚款」行）；危险品许可（`manifest.hazard >= 2` 接单时要求
   `custom-certificates:HasLicense(source, 'hazmat')`，无证提示「需要危险品运输许可」；

@@ -59,6 +59,10 @@ QuestLogisticsCargo.ITEMS = {
     bridge_beam     = cargoItem('bridge_beam', '桥梁预制梁段', 500, '欧卡超大件货单'),
     timber          = cargoItem('timber', '原木', 500, '欧卡木材货单'),
     parcels         = cargoItem('parcels', '快递包裹', 100, '欧卡多站快递货单'),
+    -- S6d 分档合同：新货种必须在这里登记，否则交付入仓 AddItem 会静默失败。
+    frozen_goods    = cargoItem('frozen_goods', '医药冷链', 200, '欧卡冷链专线货单'),
+    hazmat_chemicals = cargoItem('hazmat_chemicals', '危险化学品', 500, '欧卡危险品专线货单'),
+    seized_goods    = cargoItem('seized_goods', '罚没物资', 500, '欧卡黑市货源货单'),
 }
 
 --- 把缺失的货种物品注册进 QBShared.Items（qb-core 既有 AddItems export）。

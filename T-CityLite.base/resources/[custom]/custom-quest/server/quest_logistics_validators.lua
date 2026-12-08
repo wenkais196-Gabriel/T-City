@@ -185,8 +185,9 @@ end
 --- 没写就按现有 logistics_ext / 里程推算。
 ---@param template table|nil
 ---@param questId string
+---@param citizenid string|nil 传了就按接单快照写运费系数（S6d）；省略 = ×1.00
 ---@return LogisticsManifest
-function QuestLogistics.BuildManifest(template, questId)
+function QuestLogistics.BuildManifest(template, questId, citizenid)
     local cfg = type(template) == 'table' and type(template.logistics_manifest) == 'table'
         and template.logistics_manifest or {}
     local ext = type(template) == 'table' and type(template.logistics_ext) == 'table'
@@ -222,6 +223,17 @@ function QuestLogistics.BuildManifest(template, questId)
     end
     local temp = tonumber(cfg.temp_c)
     if temp == nil then temp = tonumber(ext.temp_c) end
+
+    -- S6d：运费系数取接单时快照（TriggerQuest 写入），bind 只负责落进 manifest。
+    -- 没有快照（重启后续跑 / 探针直接 bind）时由 tiers 模块按当前 rep 补一份。
+    local freight = nil
+    if type(template) == 'table' and type(template.logistics_manifest) == 'table'
+        and type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.FreightFields) == 'function' then
+        local ok, fields = pcall(QuestLogisticsTiers.FreightFields, citizenid, questId)
+        if ok and type(fields) == 'table' then freight = fields end
+    end
+
     return {
         cargo = cfg.cargo or ext.cargo or tostring(questId),
         units = math.max(0, math.floor(tonumber(cfg.units) or 1)),
@@ -235,6 +247,10 @@ function QuestLogistics.BuildManifest(template, questId)
         hard_limit_min = math.max(par, hard),
         consignee = cfg.consignee or 'market',
         insured = cfg.insured == true,
+        freight_multiplier = freight and tonumber(freight.multiplier) or 1.0,
+        freight_tier = freight and freight.tier or nil,
+        freight_tier_label = freight and freight.tier_label or nil,
+        freight_rep = freight and freight.rep or nil,
     }
 end
 
@@ -462,6 +478,11 @@ function ClearLogisticsManifest(citizenid, questId)
     if ManifestRecords[citizenid] then ManifestRecords[citizenid][questId] = nil end
     if DepositRecords[citizenid] then DepositRecords[citizenid][questId] = nil end
     if InsuranceChoices[citizenid] then InsuranceChoices[citizenid][questId] = nil end
+    -- S6d：接单时的运费系数快照随货单一起清，下一趟重新按当时的 rep 快照。
+    if type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.ClearSnapshot) == 'function' then
+        pcall(QuestLogisticsTiers.ClearSnapshot, citizenid, questId)
+    end
 end
 -- [quest-logistics-manifest-store] end
 
@@ -676,14 +697,16 @@ local function moneyOrNone(value)
 end
 
 --- 结算日志字段（#551 口径）：账单行与这里一一对应；金额 %.0f，未触发写 none。
---- S6c 增加「超载罚款 / 保险费」两行。
+--- S6c 增加「超载罚款 / 保险费」两行；S6d 增加货运档位与运费系数（×1.00–1.15）。
 ---@param settlement table
 ---@return string
 function QuestLogistics.SettlementFields(settlement)
     settlement = type(settlement) == 'table' and settlement or {}
-    return ('运费=$%.0f 货损扣减=%s 超时扣减=%s 超载罚款=%s 保险费=%s '
+    return ('运费=$%.0f 档位=%s 系数=×%.2f 货损扣减=%s 超时扣减=%s 超载罚款=%s 保险费=%s '
         .. '押金扣除=%s 押金退回=%s 净=$%.0f'):format(
         math.floor(tonumber(settlement.baseAmount) or 0),
+        settlement.freightTierLabel or settlement.freightTier or 'none',
+        tonumber(settlement.freightMultiplier) or 1.0,
         moneyOrNone(settlement.damageDeduction),
         moneyOrNone(settlement.timeDeduction),
         moneyOrNone(settlement.overloadFine),
@@ -732,13 +755,20 @@ function BuildLogisticsSettlement(citizenid, questId, baseAmount)
     local acceptance = acceptanceFor(citizenid, questId, record)
     record.acceptance = acceptance
 
+    -- S6d：运费系数在**接单时**快照并写进 manifest，这里只读 manifest。
+    -- 绝不按实时 rep 重算：接单后升档/掉档不能让这一趟的账单漂移。
+    local multiplier = tonumber(record.manifest.freight_multiplier) or 1.0
+    if multiplier < 0 then multiplier = 0 end
+    local rawBase = math.max(0, math.floor(tonumber(baseAmount) or 0))
+    local freightBase = math.floor(rawBase * multiplier + 0.5)
+
     -- S6b：交付去向影响结算基数（police_seized 拿黑市价）。仓单/供给注入已在
     -- 交付步由 QuestLogisticsCargo.SettleDelivery 完成，这里只算钱。
-    local outletBase = baseAmount
+    local outletBase = freightBase
     local outlet = record.manifest.consignee or 'market'
     if type(QuestLogisticsCargo) == 'table'
         and type(QuestLogisticsCargo.OutletBaseAmount) == 'function' then
-        local ok, value = pcall(QuestLogisticsCargo.OutletBaseAmount, record.manifest, baseAmount)
+        local ok, value = pcall(QuestLogisticsCargo.OutletBaseAmount, record.manifest, freightBase)
         if ok and tonumber(value) then outletBase = math.max(0, math.floor(value)) end
         if type(QuestLogisticsCargo.ConsigneeOf) == 'function' then
             local okName, name = pcall(QuestLogisticsCargo.ConsigneeOf, record.manifest)
@@ -760,7 +790,12 @@ function BuildLogisticsSettlement(citizenid, questId, baseAmount)
     settled.citizenid = citizenid
     settled.outlet = outlet
     settled.marketBaseAmount = outletBase
-    settled.blackMarketBonus = math.max(0, outletBase - math.max(0, math.floor(tonumber(baseAmount) or 0)))
+    -- S6d：账单/日志要能看出这趟按哪一档计算；blackMarketBonus 只算去向溢价。
+    settled.rawBaseAmount = rawBase
+    settled.freightMultiplier = multiplier
+    settled.freightTier = record.manifest.freight_tier
+    settled.freightTierLabel = record.manifest.freight_tier_label
+    settled.blackMarketBonus = math.max(0, outletBase - freightBase)
 
     local detail = {}
     if acceptance.missingUnits and acceptance.missingUnits > 0 then
@@ -780,6 +815,11 @@ function BuildLogisticsSettlement(citizenid, questId, baseAmount)
     end
     if (settled.insurancePremium or 0) > 0 then
         settled.insuranceDetail = '运费 8%'
+    end
+    if (settled.freightMultiplier or 1.0) ~= 1.0 then
+        settled.freightDetail = ('%s档 ×%.2f'):format(
+            record.manifest.freight_tier_label or record.manifest.freight_tier or '货运',
+            settled.freightMultiplier)
     end
 
     record.settlement = settled
@@ -942,7 +982,7 @@ local function validate_logistics_vehicle(src, stepData, questData)
 
     -- S6a：货单在 bind 步生成，挂到 quest 记录（服务端事实源；客户端只读渲染）。
     local template = questTemplate(citizenid, questId)
-    local manifest = QuestLogistics.BuildManifest(template, questId)
+    local manifest = QuestLogistics.BuildManifest(template, questId, citizenid)
     -- S6c：接单时勾选的保险写进 manifest（审计与账单都以这条记录为准）。
     if GetLogisticsInsurance(citizenid, questId) then
         manifest.insured = true
@@ -1101,7 +1141,7 @@ local function validate_delivery_arrival(src, stepData, questData)
     if not record then
         -- 兜底（重启后续跑等）：补建货单；没有开始时间 → 时效层不判定。
         local template = questTemplate(citizenid, questId)
-        local fallbackManifest = QuestLogistics.BuildManifest(template, questId)
+        local fallbackManifest = QuestLogistics.BuildManifest(template, questId, citizenid)
         if GetLogisticsInsurance(citizenid, questId) then
             fallbackManifest.insured = true
         end

@@ -23,6 +23,7 @@ local QBCore = exports['qb-core']:GetCoreObject()
 
 local REASONS = {
     tags = 'You do not meet the requirements for this quest',
+    tier = 'Your freight rank is not high enough for this contract',
     police = 'Not enough officers on duty',
     license = 'You do not hold the required license',
     hazmat = 'You do not hold the hazardous materials license',
@@ -181,6 +182,17 @@ function QuestAvailability.Evaluate(source, template, activeIds)
     -- 1. 职业 / 标签（逐项列出）
     for _, entry in ipairs(tagRequirements(source, template.required_tags)) do add(entry) end
 
+    -- 1b. S6d 货运档位：与 TriggerQuest 的 logistics_tier 闸同一套判定/文案。
+    -- 资源内模块（同资源），缺失时跳过（与其它可选依赖同一策略）。
+    if type(template.logistics_tier) == 'string'
+        and type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.DescribeForTemplate) == 'function' then
+        local tier = QuestLogisticsTiers.DescribeForTemplate(source, template)
+        if type(tier) == 'table' then
+            add({ kind = 'tier', text = tier.text, met = tier.unlocked == true })
+        end
+    end
+
     local conditions = type(template.conditions) == 'table' and template.conditions or {}
 
     -- 2. 在勤警力（min_police = 0 不是约束，别拿"≥ 0（当前 0）"这种废话占玩家的眼睛）
@@ -294,7 +306,7 @@ function QuestAvailability.Evaluate(source, template, activeIds)
     end
 
     -- 第二遍：按需求顺序给出"最早失败的那一项"作为 reason
-    for _, kind in ipairs({ 'tags', 'police', 'license', 'hazmat', 'arc', 'arc_disabled', 'arc_done', 'choice', 'active', 'cooldown' }) do
+    for _, kind in ipairs({ 'tags', 'tier', 'police', 'license', 'hazmat', 'arc', 'arc_disabled', 'arc_done', 'choice', 'active', 'cooldown' }) do
         for _, req in ipairs(requirements) do
             if req.kind == kind and not req.met then
                 return false, kind, kind == 'license' and conditions.min_license or nil, requirements
@@ -350,6 +362,12 @@ function QuestAvailability.List(source)
                 template = QuestRegistry.GetTemplate(entry.id) or entry
             end
             local ok, reason, detail, requirements = QuestAvailability.Evaluate(source, template, activeIds)
+            local contractTier = nil
+            if type(template.logistics_tier) == 'string'
+                and type(QuestLogisticsTiers) == 'table'
+                and type(QuestLogisticsTiers.DescribeForTemplate) == 'function' then
+                contractTier = QuestLogisticsTiers.DescribeForTemplate(source, template)
+            end
             rows[#rows + 1] = {
                 id = entry.id,
                 title = entry.title,
@@ -365,6 +383,8 @@ function QuestAvailability.List(source)
                 reason_text = ok == true and nil or (unmetText(requirements) or (reason and REASONS[reason])),
                 remaining_minutes = reason == 'cooldown' and detail or nil,
                 requirements = requirements,
+                -- S6d：分档合同的结构化档位信息（未达档位也要显示，不许隐藏）。
+                contract_tier = contractTier,
             }
         end
     end
@@ -393,6 +413,12 @@ function QuestAvailability.Detail(source, questId)
             type = step.type,
         }
     end
+    local contractTier = nil
+    if type(template.logistics_tier) == 'string'
+        and type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.DescribeForTemplate) == 'function' then
+        contractTier = QuestLogisticsTiers.DescribeForTemplate(source, template)
+    end
 
     return {
         id = template.id,
@@ -409,6 +435,7 @@ function QuestAvailability.Detail(source, questId)
         reason_text = ok == true and nil or (unmetText(requirements) or (reason and REASONS[reason])),
         remaining_minutes = reason == 'cooldown' and detail or nil,
         requirements = requirements,
+        contract_tier = contractTier,
     }
 end
 

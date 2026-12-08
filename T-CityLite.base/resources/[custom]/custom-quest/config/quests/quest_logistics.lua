@@ -1313,6 +1313,405 @@ return {
         },
     },
 
+    -- ══════════════════════════════════════════════════════════
+    -- 🚛 S6d 分档合同（epic #587）：身份（trucker 四档）解锁，不在存量 9 条上加门槛
+    --
+    --   阈值 = 已拍板 0/250/1000/2500 ÷ rep_gain.trucker 0.6：417 / 1,667 / 4,167
+    --   运费系数 ×1.05 / ×1.10 / ×1.15 在**接单时**快照进 manifest（server/quest_logistics_tiers.lua）。
+    --   三条都进 tools/dev/quest_econ.py 受闸，$/h 落在中技能带。
+    -- ══════════════════════════════════════════════════════════
+
+    -- ==========================================================
+    -- 任务 12：熟练档 — 冷链专线（医药温控）
+    -- ==========================================================
+    {
+        id = 'euro_v2_reefer',
+        title = '冷链专线 · 医药温控',
+        description = '熟练货运司机的温控专线：从码头冷库装运医药冷链，全程保持 -18°C 送往佩立托湾诊所。',
+        category = 'logistics',
+        level = 3,
+        logistics_tier = 'journeyman',
+        conditions = {
+            cooldown_hours = 0,
+            min_license = 'driver',
+        },
+        vehicle_requirement = {
+            allowed_classes = { 10, 11 },
+            fallback_model = 'benson',
+            rental_fee_percent = 18,
+            rental_deposit = 500,
+        },
+        rewards = {
+            money = { type = 'bank', min = 900, max = 1000 },
+            rep = { trucker = 90 },
+        },
+        logistics_manifest = {
+            cargo = 'frozen_goods',
+            units = 1,
+            weight_kg = 14000,
+            max_weight_kg = 18000,
+            class_limits = { [10] = 18000, [11] = 9000 },
+            hazard = 1,
+            temp_c = -18,
+            quality = 100,
+            par_min = 15,
+            hard_limit_min = 25,
+            consignee = 'market',
+        },
+        steps = {
+            {
+                id = 'step_v2r_bind',
+                title = '绑定冷链箱货',
+                description = '驾驶冷藏箱货进入码头冷库验证区。自有车辆享受 100% 收益。',
+                type = 'validator',
+                data = {
+                    coords = { x = 1000.0, y = -3000.0, z = 6.0 },
+                    radius = 20.0,
+                    duration = 3000,
+                    label = '验证冷链箱货',
+                    in_vehicle = true,
+                    validator_id = 'validate_logistics_vehicle',
+                    validator_data = {
+                        allowed_classes = { 10, 11 },
+                        fallback_model = 'benson',
+                        rental_fee_percent = 18,
+                        rental_deposit = 500,
+                    },
+                },
+            },
+            {
+                id = 'step_v2r_load',
+                title = '装载医药冷链',
+                description = '在冷库装载区按 E 键装载温控医药，检查温控机组是否运转。',
+                type = 'interact',
+                data = {
+                    coords = { x = 1000.0, y = -3000.0, z = 6.0 },
+                    radius = 15.0,
+                    duration = 5000,
+                    label = '装载医药冷链...',
+                    in_vehicle = true,
+                    animDict = 'anim@amb@clubhouse@tutorial@bkr_tut_ig3@',
+                    animName = 'machinic_loop_mechandplayer',
+                },
+            },
+            {
+                id = 'step_v2r_deliver',
+                title = '温控运抵佩立托湾',
+                description = '保持 -18°C 驶往佩立托湾诊所。碰撞会破坏温控，收货方按品质扣款。',
+                type = 'validator',
+                data = {
+                    coords = { x = -400.0, y = 6100.0, z = 31.0 },
+                    radius = 12.0,
+                    duration = 2000,
+                    label = '冷链交付校验中...',
+                    in_vehicle = true,
+                    validator_id = 'validate_delivery_arrival',
+                    validator_data = {
+                        destCoords = { x = -400.0, y = 6100.0, z = 31.0 },
+                        use_bound_vehicle = true,
+                    },
+                },
+            },
+            {
+                id = 'step_v2r_unload',
+                title = '冷链签收',
+                description = '车内按 E 键完成温控交接与冷链签收单。',
+                type = 'interact',
+                data = {
+                    coords = { x = -400.0, y = 6100.0, z = 31.0 },
+                    radius = 10.0,
+                    duration = 4000,
+                    label = '冷链签收中...',
+                    in_vehicle = true,
+                    animDict = 'anim@amb@clubhouse@tutorial@bkr_tut_ig3@',
+                    animName = 'machinic_loop_mechandplayer',
+                },
+            },
+        },
+    },
+
+    -- ==========================================================
+    -- 任务 13：专家档 — 危险品专线（需 hazmat 许可）
+    -- ==========================================================
+    {
+        id = 'euro_v2_hazmat',
+        title = '危险品专线 · 化工槽罐',
+        description = '专家货运司机的危险品专线：挂接化工槽罐从港口油库运往桑迪海岸。必须持危险品运输许可。',
+        category = 'logistics',
+        level = 4,
+        logistics_tier = 'expert',
+        conditions = {
+            cooldown_hours = 0,
+            min_license = 'heavy',
+        },
+        vehicle_requirement = {
+            allowed_classes = { 10 },
+            fallback_model = 'phantom',
+            rental_fee_percent = 25,
+            rental_deposit = 1500,
+        },
+        rewards = {
+            money = { type = 'bank', min = 700, max = 800 },
+            rep = { trucker = 150 },
+        },
+        logistics_manifest = {
+            cargo = 'hazmat_chemicals',
+            units = 1,
+            weight_kg = 28000,
+            max_weight_kg = 32000,
+            class_limits = { [10] = 32000 },
+            hazard = 2,
+            quality = 100,
+            par_min = 18,
+            hard_limit_min = 28,
+            consignee = 'market',
+        },
+        entity_tracking = {
+            trailer = {
+                bind_step = 'step_v2h_hook',
+                release_step = 'step_v2h_unload',
+                detach_countdown_sec = 150,
+            },
+            truck = {
+                bind_step = 'step_v2h_bind',
+                require_in_steps = { 'step_v2h_deliver' },
+                exit_countdown_sec = 150,
+            },
+        },
+        steps = {
+            {
+                id = 'step_v2h_bind',
+                title = '绑定危险品拖头',
+                description = '驾驶半挂拖头进入港口油库验证区。系统会在线核验危险品运输许可。',
+                type = 'validator',
+                data = {
+                    coords = { x = 700.0, y = -2900.0, z = 6.0 },
+                    radius = 25.0,
+                    duration = 3000,
+                    label = '验证危险品拖头',
+                    in_vehicle = true,
+                    validator_id = 'validate_logistics_vehicle',
+                    validator_data = {
+                        allowed_classes = { 10 },
+                        fallback_model = 'phantom',
+                        rental_fee_percent = 25,
+                        rental_deposit = 1500,
+                    },
+                },
+            },
+            {
+                id = 'step_v2h_hook',
+                title = '挂接化工槽罐',
+                description = '化工槽罐已放置在油库空地。请开车前往并倒车挂接。',
+                type = 'custom_event',
+                data = {
+                    event_name = 'trailer_hooked',
+                    trailer_model = 'tanker2',
+                    spawn_coords = { x = 715.0, y = -2915.0, z = 6.0, heading = 135.0 },
+                    backup_coords = {
+                        { x = 730.0, y = -2915.0, z = 6.0, heading = 135.0 },
+                        { x = 715.0, y = -2930.0, z = 6.0, heading = 135.0 },
+                        { x = 700.0, y = -2915.0, z = 6.0, heading = 135.0 },
+                    },
+                },
+            },
+            {
+                id = 'step_v2h_load',
+                title = '装载危险化学品',
+                description = '保持挂车连接，在装载区按 E 键灌装危险化学品，确认接地与警示标志。',
+                type = 'interact',
+                data = {
+                    coords = { x = 700.0, y = -2900.0, z = 6.0 },
+                    radius = 18.0,
+                    duration = 6000,
+                    label = '灌装危险化学品...',
+                    in_vehicle = true,
+                    animDict = 'anim@amb@clubhouse@tutorial@bkr_tut_ig3@',
+                    animName = 'machinic_loop_mechandplayer',
+                },
+            },
+            {
+                id = 'step_v2h_deliver',
+                title = '运抵桑迪海岸',
+                description = '拖带化工槽罐驶往桑迪海岸。危险品运输碰撞会污染货物，务必平稳驾驶。',
+                type = 'validator',
+                data = {
+                    coords = { x = 1700.0, y = 3200.0, z = 40.0 },
+                    radius = 12.0,
+                    duration = 3000,
+                    label = '危险品交付校验中...',
+                    in_vehicle = true,
+                    validator_id = 'validate_delivery_arrival',
+                    validator_data = {
+                        destCoords = { x = 1700.0, y = 3200.0, z = 40.0 },
+                        use_bound_vehicle = true,
+                        require_trailer = true,
+                    },
+                },
+            },
+            {
+                id = 'step_v2h_unload',
+                title = '脱钩交接危化品',
+                description = '将槽罐驶入绿色卸货区，系统自动脱钩回收。槽罐将在你离开后消失。',
+                type = 'placement',
+                data = {
+                    dropzone = {
+                        relative_to_step = 'step_v2h_deliver',
+                        search_radius = { min = 15, max = 40 },
+                        zone_radius = 15.0,
+                    },
+                    action = 'detach_trailer',
+                    freeze_on_place = true,
+                    invincible_on_place = true,
+                    duration = 6000,
+                    label = '危化品交接中...',
+                    in_vehicle = true,
+                },
+            },
+        },
+    },
+
+    -- ==========================================================
+    -- 任务 14：资深档 — 黑市货源（罚没物资，consignee = police_seized）
+    -- ==========================================================
+    {
+        id = 'euro_v2_blackmarket',
+        title = '黑市货源 · 罚没物资转运',
+        description = '资深货运司机的黑市货源：把罚没物资从港口货场转运到城外仓库。按黑市价结算，但会进入路检关注名单。',
+        category = 'logistics',
+        level = 5,
+        logistics_tier = 'master',
+        conditions = {
+            cooldown_hours = 0,
+            min_license = 'heavy',
+        },
+        vehicle_requirement = {
+            allowed_classes = { 10 },
+            fallback_model = 'phantom',
+            rental_fee_percent = 25,
+            rental_deposit = 1500,
+        },
+        rewards = {
+            money = { type = 'bank', min = 700, max = 800 },
+            rep = { trucker = 220 },
+        },
+        logistics_manifest = {
+            cargo = 'seized_goods',
+            units = 1,
+            weight_kg = 18000,
+            max_weight_kg = 22000,
+            class_limits = { [10] = 22000 },
+            hazard = 0,
+            quality = 100,
+            par_min = 20,
+            hard_limit_min = 32,
+            consignee = 'police_seized',
+        },
+        entity_tracking = {
+            trailer = {
+                bind_step = 'step_v2b_hook',
+                release_step = 'step_v2b_unload',
+                detach_countdown_sec = 150,
+            },
+            truck = {
+                bind_step = 'step_v2b_bind',
+                require_in_steps = { 'step_v2b_deliver' },
+                exit_countdown_sec = 150,
+            },
+        },
+        steps = {
+            {
+                id = 'step_v2b_bind',
+                title = '绑定黑市拖头',
+                description = '驾驶半挂拖头进入港口货场验证区。这趟货不挂任何公司抬头。',
+                type = 'validator',
+                data = {
+                    coords = { x = 800.0, y = -3100.0, z = 6.0 },
+                    radius = 25.0,
+                    duration = 3000,
+                    label = '验证黑市拖头',
+                    in_vehicle = true,
+                    validator_id = 'validate_logistics_vehicle',
+                    validator_data = {
+                        allowed_classes = { 10 },
+                        fallback_model = 'phantom',
+                        rental_fee_percent = 25,
+                        rental_deposit = 1500,
+                    },
+                },
+            },
+            {
+                id = 'step_v2b_hook',
+                title = '挂接罚没物资拖车',
+                description = '罚没物资拖车已放置在货场角落。请开车前往并倒车挂接。',
+                type = 'custom_event',
+                data = {
+                    event_name = 'trailer_hooked',
+                    trailer_model = 'trailers3',
+                    spawn_coords = { x = 820.0, y = -3115.0, z = 6.0, heading = 90.0 },
+                    backup_coords = {
+                        { x = 835.0, y = -3115.0, z = 6.0, heading = 90.0 },
+                        { x = 820.0, y = -3130.0, z = 6.0, heading = 90.0 },
+                        { x = 805.0, y = -3115.0, z = 6.0, heading = 90.0 },
+                    },
+                },
+            },
+            {
+                id = 'step_v2b_load',
+                title = '装载罚没物资',
+                description = '车内按 E 键完成罚没物资的铅封与清点，不要留下任何单据。',
+                type = 'interact',
+                data = {
+                    coords = { x = 800.0, y = -3100.0, z = 6.0 },
+                    radius = 15.0,
+                    duration = 6000,
+                    label = '铅封罚没物资...',
+                    in_vehicle = true,
+                    animDict = 'anim@amb@clubhouse@tutorial@bkr_tut_ig3@',
+                    animName = 'machinic_loop_mechandplayer',
+                },
+            },
+            {
+                id = 'step_v2b_deliver',
+                title = '运抵城外仓库',
+                description = '拖带罚没物资驶往城外仓库。小心路检——这批货的终点是警局证物仓。',
+                type = 'validator',
+                data = {
+                    coords = { x = 1700.0, y = 4900.0, z = 42.0 },
+                    radius = 12.0,
+                    duration = 3000,
+                    label = '黑市交付校验中...',
+                    in_vehicle = true,
+                    validator_id = 'validate_delivery_arrival',
+                    validator_data = {
+                        destCoords = { x = 1700.0, y = 4900.0, z = 42.0 },
+                        use_bound_vehicle = true,
+                        require_trailer = true,
+                    },
+                },
+            },
+            {
+                id = 'step_v2b_unload',
+                title = '脱钩交货',
+                description = '将拖车驶入绿色卸货区，系统自动脱钩回收。货会直接进警局证物仓。',
+                type = 'placement',
+                data = {
+                    dropzone = {
+                        relative_to_step = 'step_v2b_deliver',
+                        search_radius = { min = 15, max = 40 },
+                        zone_radius = 15.0,
+                    },
+                    action = 'detach_trailer',
+                    freeze_on_place = true,
+                    invincible_on_place = true,
+                    duration = 6000,
+                    label = '黑市交货中...',
+                    in_vehicle = true,
+                },
+            },
+        },
+    },
+
     -- ==========================================================
     -- 任务 11：多站经停快递 (Lv.1 — 新手入门)
     -- 坐标来源: qb-shops GO Postal HQ (69.09,127.68,79.21) + dream-postal 真实送件点

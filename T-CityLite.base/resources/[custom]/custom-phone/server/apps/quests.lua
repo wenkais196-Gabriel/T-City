@@ -65,6 +65,13 @@ PhoneApps.Register({
             if type(rows) ~= 'table' then return { rows = {}, count = 0, error = 'quest_unavailable' } end
             return { rows = rows, count = #rows }
         end,
+        -- S6d：货运身份档位 + 分档合同解锁状态（职业档案卡「可接合同」一行）。
+        -- 只读投影：档位/差额/系数都由 custom-quest 计算，手机端不复制规则。
+        trucker = function(source)
+            local tier = questExport('GetTruckerTier', source)
+            if type(tier) ~= 'table' then return { error = 'tier_unavailable' } end
+            return tier
+        end,
         detail = function(source, params)
             local questId = validQuestId(params and params.quest_id)
             if not questId then return { rows = {}, count = 0, error = 'bad_id' } end
