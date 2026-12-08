@@ -2,9 +2,9 @@
 
 > 由 `python tools/docs_lifecycle.py --index` 生成。规范：[`standards/doc-lifecycle.md`](standards/doc-lifecycle.md)。
 
-**文档总数**：365 ｜ **已登记**：365 ｜ **未登记**：0
+**文档总数**：367 ｜ **已登记**：367 ｜ **未登记**：0
 
-**状态分布**：✅ active 203 ・ 🟡 draft 30 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 205 ・ 🟡 draft 30 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
@@ -197,7 +197,7 @@
 | [custom-phone 性能与职业 App 接口设计](agent/phone/DESIGN.md) | spec | ✅ active | 2026-10-31 | 2027-04-30 | ★ | `docs/agent/phone/DESIGN.md` |
 | [v0.4 自研手机系统（custom-phone）](archive/QBCore_Lite_versions/v0.4-custom-phone.md) | spec | 📦 archived | 2026-10-23 | 2027-04-30 |  | `docs/archive/QBCore_Lite_versions/v0.4-custom-phone.md` |
 
-### quest（23）
+### quest（25）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
@@ -212,9 +212,11 @@
 | [S5：公交班次完整化（epic #473 第 5 片）](plan/jobs-content/18-bus-slice-s5.md) | plan | ✅ active | 2026-12-06 | 2027-03-31 |  | `docs/plan/jobs-content/18-bus-slice-s5.md` |
 | [公交双环线 + 对向站（S5c）](plan/jobs-content/19-bus-route-design.md) | plan | 📌 final | 2026-12-08 | 2027-06-30 |  | `docs/plan/jobs-content/19-bus-route-design.md` |
 | [欧卡物流完整化（epic #473 下一片 · 三方综合）](plan/jobs-content/20-euro-completeness.md) | plan | 🟡 draft | 2026-12-08 | 2027-06-30 |  | `docs/plan/jobs-content/20-euro-completeness.md` |
+| [欧卡 S6e：城市关系（#588）](plan/jobs-content/20-euro-s6e-city.md) | plan | ✅ active | 2026-12-08 | 2027-06-30 |  | `docs/plan/jobs-content/20-euro-s6e-city.md` |
 | [任务节点与 UX 调研：以「热狗摊」为样本](plan/jobs-content/07-quest-ux-research.md) | research | ✅ active | 2026-11-14 | 2027-02-28 |  | `docs/plan/jobs-content/07-quest-ux-research.md` |
 | [成熟职业脚本调研：官方 9 个 job 的玩法循环拆解](plan/jobs-content/08-mature-scripts-survey.md) | research | ✅ active | 2026-11-14 | 2027-02-28 |  | `docs/plan/jobs-content/08-mature-scripts-survey.md` |
 | [热狗线坐标表（S0 踏勘结果）](plan/jobs-content/12-hotdog-coordinates.md) | research | ✅ active | 2026-11-14 | 2027-02-28 |  | `docs/plan/jobs-content/12-hotdog-coordinates.md` |
+| [欧卡 S6c — 危险品许可（hazmat）迁移 / 回滚说明](plan/jobs-content/20-euro-s6c-hazmat-migration.md) | runbook | ✅ active | 2026-12-08 | 2027-06-30 |  | `docs/plan/jobs-content/20-euro-s6c-hazmat-migration.md` |
 | [T-City Lite — 通用任务模板系统设计](../T-CityLite.base/docs/design/mission-template-design.md) | spec | 🟡 draft | 2026-11-16 | 2027-04-30 |  | `T-CityLite.base/docs/design/mission-template-design.md` |
 | [🎭 T-City · 中东翻版剧情线 — 叙事设计全案](07_narrative/middle-east-narrative-design.md) | spec | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/07_narrative/middle-east-narrative-design.md` |
 | [T-City 职业、资质与组织任务重构讨论蓝图 (v1.0)](archive/QBCore_Lite_versions/career/careers_quest_designe/career_task_discussion_blueprint.md) | spec | 📦 archived | 2026-10-23 | 2027-04-30 |  | `docs/archive/QBCore_Lite_versions/career/careers_quest_designe/career_task_discussion_blueprint.md` |
