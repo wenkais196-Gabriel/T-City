@@ -424,11 +424,17 @@ def _marker_problems(text: str) -> list[str]:
     # 必须有点阵：DockLocalToWorld + 多处 DrawMarker
     if "DockLocalToWorld" not in text:
         problems.append("没有局部坐标→世界坐标的转换（点阵拼不出旋转矩形）")
-    if text.count("DrawMarker(") < 6:
-        problems.append("DrawMarker 调用太少，看不出是点阵拼的矩形")
-    # 角柱让朝向可读
-    if "0.5, 0.5, 2.4" not in text:
+    # 点阵：必须有一个 dot() 助手 + 按行列循环布点（不是手写十几个 DrawMarker）
+    if "local function dot(" not in text:
+        problems.append("没有 dot() 布点助手")
+    if "for i = 0, cols" not in text or "for j = 0, rows" not in text:
+        problems.append("没有按长度/宽度行列布点（点阵会随泊位加长变稀疏）")
+    # 角柱让长轴可读
+    if "0.55, 2.6" not in text:
         problems.append("没有四角立柱（远处看不出长轴朝向）")
+    # 车头方向指引（玩家要求：方向也得做标识）
+    if "chevron(" not in text:
+        problems.append("没有车头方向指示（V 形箭头）")
     return problems
 
 
@@ -466,3 +472,24 @@ def test_heading_convention_is_gta_not_math():
         assert "dx * math.cos(rad) - dy * math.sin(rad)" not in text, (
             f"{relative} 里还留着旧的数学约定旋转"
         )
+
+
+# ── 朝向只是建议，不能拦交付 ──────────────────────────────────────────
+
+
+def test_alignment_is_advisory_not_a_gate():
+    """2026-12-08 玩家要求：落在区内就算卸好，车头方向只作提示。
+
+    真机症状（改之前）：半挂在新手手里 20° 容差根本对不齐，一直弹「车没摆正」。
+    """
+    server = (QUEST / "server/quest_entity_placement.lua").read_text(encoding="utf-8")
+    client = (QUEST / "client/quest_entity_placement.lua").read_text(encoding="utf-8")
+    assert "if inside and not aligned then" not in server, (
+        "服务端又把「没摆正」当成了拒绝条件"
+    )
+    assert "if not inside or not aligned then" not in client, (
+        "客户端又把「没摆正」当成不推进的条件"
+    )
+    # 只保留 inside 作为门槛
+    assert "if not inside then" in server
+    assert "if not inside then" in client

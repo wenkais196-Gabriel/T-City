@@ -160,64 +160,61 @@ local function DrawDockMarker(zone, r, g, b)
 
     local halfLength = zone.length / 2
     local halfWidth = zone.width / 2
+    local STEP = 2.5      -- 点阵间距（米）：按米布点，泊位加长后不会变稀疏
 
-    -- ① 内部浅填充（3 × 5 个小圆盘）：给出「这是一块地」的体积感
-    for i = -2, 2 do
-        for j = -1, 1 do
-            local lx = halfLength * i / 2.5
-            local ly = halfWidth * j / 1.3
-            local x, y = DockLocalToWorld(zone, lx, ly)
-            DrawMarker(1, x, y, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                2.4, 2.4, 0.25, r, g, b, 38, false, false, 0, false, nil, nil, false)
+    --- 一个泊位点（小圆盘）。alpha 由调用方决定粗细。
+    local function dot(lx, ly, scale, height, alpha)
+        local wx, wy = DockLocalToWorld(zone, lx, ly)
+        DrawMarker(1, wx, wy, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            scale, scale, height, r, g, b, alpha, false, false, 0, false, nil, nil, false)
+    end
+
+    -- ① 内部浅填充：整块地面都能看出「这是泊位」，不再靠脑补
+    local rows = math.max(2, math.floor(zone.width / STEP))
+    local cols = math.max(2, math.floor(zone.length / STEP))
+    for i = 0, cols do
+        local lx = -halfLength + zone.length * (i / cols)
+        for j = 0, rows do
+            local ly = -halfWidth + zone.width * (j / rows)
+            dot(lx, ly, 2.6, 0.18, 30)
         end
     end
 
-    -- ② 边框：两条长边各 7 点 + 两条短边各 3 点
-    for i = -3, 3 do
-        local lx = halfLength * i / 3
-        for _, ly in ipairs({ -halfWidth, halfWidth }) do
-            local x, y = DockLocalToWorld(zone, lx, ly)
-            DrawMarker(1, x, y, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                1.0, 1.0, 0.35, r, g, b, 165, false, false, 0, false, nil, nil, false)
-        end
+    -- ② 边框：沿两条长边 / 两条短边按米布点（亮点，轮廓清晰）
+    for i = 0, cols do
+        local lx = -halfLength + zone.length * (i / cols)
+        dot(lx, -halfWidth, 1.1, 0.4, 170)
+        dot(lx, halfWidth, 1.1, 0.4, 170)
     end
+    for j = 1, rows - 1 do
+        local ly = -halfWidth + zone.width * (j / rows)
+        dot(-halfLength, ly, 1.1, 0.4, 170)
+        dot(halfLength, ly, 1.1, 0.4, 170)
+    end
+
+    -- ③ 四角立柱：远处一眼看出这是一条「带子」而不是一个圈
     for _, lx in ipairs({ -halfLength, halfLength }) do
-        for j = -1, 1 do
-            local ly = halfWidth * j
-            local x, y = DockLocalToWorld(zone, lx, ly)
-            DrawMarker(1, x, y, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                1.0, 1.0, 0.35, r, g, b, 165, false, false, 0, false, nil, nil, false)
-        end
-    end
-
-    -- ③ 四角立柱：远处也能看出长轴朝向（矩形最容易被看见的部分）
-    for _, lx in ipairs({ -halfLength, halfLength }) do
         for _, ly in ipairs({ -halfWidth, halfWidth }) do
-            local x, y = DockLocalToWorld(zone, lx, ly)
-            DrawMarker(1, x, y, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                0.5, 0.5, 2.4, r, g, b, 190, false, false, 0, false, nil, nil, false)
+            dot(lx, ly, 0.55, 2.6, 200)
         end
     end
 
-    local ax, ay = DockAxis(zone)
-    local lineZ = (zone.z or 0.0) + 0.05
+    -- ④ 车头朝向指引：入口端画 3 个 V 形箭头（从外指向里），两端都画，
+    --    因为判定双向接受（倒进去 / 开进去都行）。
+    local function chevron(outerLx, dir)
+        for k = 0, 2 do
+            local lx = outerLx + dir * (k * 1.6)
+            local spread = halfWidth * (0.85 - k * 0.18)
+            local scale = 1.0 - k * 0.15
+            dot(lx, -spread, scale, 0.5, 210)
+            dot(lx, spread, scale, 0.5, 210)
+        end
+    end
+    chevron(-halfLength - 5.0, 1)
+    chevron(halfLength + 5.0, -1)
 
-    -- ④ 长轴中线 + 入口箭头（细线保留，只在近距离补充方向感）
-    DrawLine(
-        zone.x - ax * (halfLength - 0.5), zone.y - ay * (halfLength - 0.5), lineZ,
-        zone.x + ax * (halfLength - 0.5), zone.y + ay * (halfLength - 0.5), lineZ,
-        r, g, b, 150)
-
-    local tipX = zone.x - ax * (halfLength + 0.2)
-    local tipY = zone.y - ay * (halfLength + 0.2)
-    local tailX = zone.x - ax * (halfLength + 4.0)
-    local tailY = zone.y - ay * (halfLength + 4.0)
-    DrawLine(tailX, tailY, lineZ, tipX, tipY, lineZ, r, g, b, 200)
-    local px, py = -ay, ax                       -- 横向
-    DrawLine(tipX, tipY, lineZ,
-        tipX + ax * 1.5 + px * 0.9, tipY + ay * 1.5 + py * 0.9, lineZ, r, g, b, 200)
-    DrawLine(tipX, tipY, lineZ,
-        tipX + ax * 1.5 - px * 0.9, tipY + ay * 1.5 - py * 0.9, lineZ, r, g, b, 200)
+    -- 中线不再用 DrawLine（只有 1 px，远看就是一条细线）：
+    -- 长度方向的中线由 ① 的填充点阵体现，方向感由 ④ 的 chevron 提供。
 end
 
 -- ==============================================================
@@ -307,8 +304,9 @@ Citizen.CreateThread(function()
             end
         end
 
-        local inside, aligned = QuestPlacementDockState(checkCoords, checkHeading, zone)
-        if not inside or not aligned then
+        -- 只判「在区内」（朝向不拦交付；对齐只影响标记颜色与提示）
+        local inside = QuestPlacementDockState(checkCoords, checkHeading, zone)
+        if not inside then
             goto placement_end
         end
 
