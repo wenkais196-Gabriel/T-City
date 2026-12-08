@@ -58,6 +58,12 @@ def tpwp_problems(
         problems.append("客户端没有找地面高度（会卡屋顶/落虚空）")
     if "GetFirstBlipInfoId(8)" not in client:
         problems.append("客户端没有读地图标点")
+    # 找地面必须先把 ped 挪到目标列再探（第一版只在原地探 → 任何标点都报「找不到地面」）
+    if "SetPedCoordsKeepVehicle(ped, x, y, Z_START)" not in client:
+        problems.append("找地面时没有把 ped 挪到目标列 —— 目标区域没加载，永远找不到地面")
+    # 找不到地面时必须回原处（否则 ped 停在 950 m 高空，解冻就是自由落体）
+    if "from.x, from.y, from.z" not in client:
+        problems.append("失败路径没有把人放回原处 —— 会从高空坠落")
 
     if "client/tp_waypoint.lua" not in manifest:
         problems.append("fxmanifest 没有加载 client/tp_waypoint.lua")
