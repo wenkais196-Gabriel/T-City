@@ -188,4 +188,5 @@ luac.out
 **/.agy-runs/
 
 # 泊位采集草稿（/dockhere 产出，人工审过才并进 cargo_docks.json）
-T-CityLite.base/resources/[custom]/custom-quest/config/quests/cargo_docks.draft.json
+# 方括号在 gitignore 里是字符集，必须转义成字面量 \[custom\]，否则永远匹配不到
+T-CityLite.base/resources/\[custom\]/custom-quest/config/quests/cargo_docks.draft.json
