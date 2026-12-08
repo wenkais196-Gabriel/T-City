@@ -1581,6 +1581,9 @@ return {
         category = 'logistics',
         level = 5,
         logistics_tier = 'master',
+        -- S6e：只有黑市单允许被劫（另有 consignee=police_seized 的兜底判定）。
+        -- 存量 9 条 + euro_v2_reefer 等 PVE 单不写这个字段 = 默认 false。
+        hijackable = true,
         conditions = {
             cooldown_hours = 0,
             min_license = 'heavy',

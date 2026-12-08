@@ -251,6 +251,17 @@ function QuestLogisticsCargo.SettleDelivery(citizenid, questId, record, acceptan
         end
     end
 
+    -- S6e：罚没货源交付 = 进警局证物 + 玩家进「关注名单」（metadata.heat）。
+    -- heat 只影响下一次路检概率，不新表；即使证物仓入仓失败也照样标记（货已经交出）。
+    if consignee == 'police_seized' and not (acceptance and acceptance.rejected) then
+        outlet.evidence = true
+        if type(QuestLogisticsCity) == 'table'
+            and type(QuestLogisticsCity.MarkPlayerHeat) == 'function' then
+            local okHeat, heated = pcall(QuestLogisticsCity.MarkPlayerHeat, citizenid)
+            outlet.heat = okHeat and heated == true
+        end
+    end
+
     print(('[euro] 交付去向 cid=%s quest=%s consignee=%s owner=%s cargo=%s units=%d '
         .. 'stored=%s injected=%s skipped=%s'):format(
         tostring(citizenid), tostring(questId), consignee, tostring(outlet.owner),

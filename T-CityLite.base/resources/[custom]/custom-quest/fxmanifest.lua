@@ -102,6 +102,7 @@ server_scripts {
     'server/bus_shift.lua',                 -- S5a #554：公交班次（押金/模板交班时限/四结局回收）
     'server/quest_logistics_cargo.lua',       -- S6b: 交付去向三分支（market/storage/police_seized）+ 货场仓单
     'server/quest_logistics_tiers.lua',       -- S6d: 货运身份四档 + 运费系数快照 + 合同解锁
+    'server/quest_logistics_city.lua',        -- S6e: 路检 / 罚没 heat / 代运 / 劫货隔离
     'server/quest_logistics_validators.lua',
     'server/quest_entity_tracker.lua',       -- v0.9: 实体追踪（脱钩/下车倒计时）
     'server/quest_entity_registry.lua',       -- v0.10: 实体注册表 + 延迟回收策略

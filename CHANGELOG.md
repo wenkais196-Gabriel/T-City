@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(euro): S6e 城市关系（#588）——路检复用 `custom-police` 既有
+  `police:server:autoAlert`（0 新 net event）：超载 / 危险品无证 / `consignee=police_seized`
+  触发，同一玩家同一单最多 1 次，命中后 10 分钟冷却；罚没交付把 `heat` 写进玩家 metadata
+  （0 新表），下次抽查概率从 0 提高到 50%。代运 `/transfercargo`：仅「装货后、交付前」，
+  B 必须同档位且持有所需执照（含 hazmat），押金 A 退/B 扣、计时与里程从转移点重新计，
+  每单最多 1 次。劫货 `/hijackcargo` + `HijackLogisticsCargo` export：只有黑市单
+  （`euro_v2_blackmarket` / `consignee=police_seized`）可劫，劫走后货单作废、押金没收不退；
+  存量 9 条 + `euro_v2_reefer` 等 PVE 挂车在 state bag 标 `hijackable=false`，客户端对
+  非任务本人隐藏并锁门。新增 S6e 探针 + 3 条反向用例。
 - feat(euro): S6d 身份（#587）——`custom-quest` 新增货运四档（学徒 0 / 熟练 417 /
   专家 1,667 / 资深 4,167 原始 rep = 已拍板 0/250/1000/2500 ÷ `rep_gain.trucker` 0.6），
   读取键 `trucker` 回退历史 `trucking`；运费系数 ×1.00/1.05/1.10/1.15 **在接单时快照**

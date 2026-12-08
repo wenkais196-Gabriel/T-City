@@ -520,6 +520,7 @@ local REASON_ZH = {
     bus_spawn_failed = '班次车辆没准备好',
     cargo_rejected = '货物品质不达标，收货方拒收（押金已退）',
     delivery_overdue = '超过硬性时限，收货方拒收（押金已退）',
+    cargo_hijacked = '货物被劫，货单作废（押金不退）',
     unknown = '未知原因',
 }
 local function reasonZh(reason)

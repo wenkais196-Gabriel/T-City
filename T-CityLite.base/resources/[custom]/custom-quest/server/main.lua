@@ -963,6 +963,17 @@ RegisterNetEvent('quest:server:registerTrailer', function(questId, trailerNetId,
         forceAfterSec = 60,
     })
 
+    -- S6e: 把归属/可劫状态写进实体 state bag。PVE 单 hijackable=false，
+    -- 客户端 watchdog 会对非任务本人隐藏挂车并锁门（服务端权威判定在 city 模块）。
+    if type(QuestLogisticsCity) == 'table'
+        and type(QuestLogisticsCity.MarkTrailer) == 'function' then
+        local marked, markErr = pcall(QuestLogisticsCity.MarkTrailer,
+            citizenid, questId, netId, trailerModel)
+        if not marked then
+            print(('[trailer-tracker] ⚠️ S6e 挂车标记失败: %s'):format(tostring(markErr)))
+        end
+    end
+
     print(('[trailer-tracker] 📋 registered: %s | %s | netId=%d | model=%s'):format(
         citizenid, questId, netId, trailerModel or 'unknown'))
 end)
