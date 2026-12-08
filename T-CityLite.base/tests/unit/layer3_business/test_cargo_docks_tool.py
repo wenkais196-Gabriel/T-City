@@ -99,3 +99,13 @@ def test_writing_into_tracked_file_is_detected():
     assert broken != text, "反向控制没生效"
     problems = dock_tool_problems(tool_text=broken)
     assert any("无法 review" in item for item in problems), problems
+
+
+def test_generated_ids_do_not_collide():
+    """自增 id 的前缀判定必须真的生效（真机撞过：两个地点共用一个 id）。"""
+    tool = _read(TOOL)
+    assert "string.find(tostring(existing.id), '^dock_measured_')" in tool, (
+        "自增 id 的计数又用回 sub(1,15) 之类的写法 —— 'dock_measured_' 是 14 字符，"
+        "多带一位数字会让判断恒假，结果每次都是 dock_measured_01"
+    )
+    assert ":sub(1, 15)" not in tool.split("dock_measured")[0][-200:], "旧的 sub 判定还在"
