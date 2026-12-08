@@ -13,10 +13,10 @@ plan_status: 1
 # 计划：身份 / 公职 / 资质 —— 施工路线（S1–S8）
 
 ```plan-status
-S1 | wip | - | 2026-12-08
-S2 | todo | - | -
+S1 | done | #621 | 2026-12-08
+S2 | done | #624 | 2026-12-08
 S3 | done | #623 | 2026-12-08
-S4a | wip | - | 2026-12-08
+S4a | done | #622 | 2026-12-08
 S4b | todo | - | -
 S5 | todo | - | -
 S6 | todo | - | -
@@ -246,16 +246,16 @@ S1 ──► S2 ───────────────┐
 
 | 片 | Issue | 状态 |
 |---|---|---|
-| Epic | #538 | open |
-| S1 | #539 | open（链头） |
-| S2 | #540 | blocked by S1 |
-| S3 | #541 | blocked by S1 |
-| S4a | #542 | wip（授予路径） |
+| Epic | #538 | open（S1/S2/S3/S4a 已合并） |
+| S1 | #539 | done（PR #621） |
+| S2 | #540 | done（PR #624） |
+| S3 | #541 | done（PR #623） |
+| S4a | #542 | done（PR #622，授予路径） |
 | S4b | #542 | todo（资质统一，剩余） |
-| S5 | #543 | blocked by S3/S4 |
+| S5 | #543 | blocked by S3/S4b |
 | S6 | #544 | blocked by S2/S3 |
-| S7 | #545 | blocked by S4/S6 |
-| S8 | #546 | blocked by S3/S4/S6 |
+| S7 | #545 | blocked by S4b/S6 |
+| S8 | #546 | blocked by S3/S4b/S6 |
 
 > 已回填；本文与各 issue、epic 路线图双向可查。
 
@@ -263,7 +263,7 @@ S1 ──► S2 ───────────────┐
 
 ## 12. 下一步
 
-1. Epic #538 + S1 #539 已建；S1 是唯一可开工的链头。
-2. S1 合并后再解锁 S2/S3/S4；S5–S8 保持 `status:blocked`。
-3. 每片一个 PR、一个 worktree；合并前跑 §5 的闸门。
-4. 若你要改 D1（先公职），回 `D1=A` 即可；其余决策已按推荐代拍。
+1. S1/S2/S3/S4a 已合并；S4b 是下一个可开工的切片（资质统一 + skill/permit + driver 迁移）。
+2. S5 等 S3（已满足）与 S4b；S6 等 S2/S3（已满足）；S7 等 S4b/S6；S8 等 S3/S4b/S6。
+3. 每片一个 PR；合并前跑 §5 的闸门，实机项见桌面清单。
+4. 若要改 D1（先公职），回 `D1=A` 即可；其余决策已按推荐代拍。
