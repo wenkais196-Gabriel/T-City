@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(euro): S6b 市场出口（#585）——`custom-market` 新增 `GetSupply` / `InjectSupply`
+  （单次 ±5% 钳制、同日正向 +15% 上限、只允许任务服务端调用）；交付去向三分支
+  market / storage / police_seized（前两者入 trucking_co 货场仓单，罚没入 lspd 仓并按
+  黑市价结算）；供给系数回馈买入/卖出价（±5%，冷链缺货再 +5% 溢价）。
 - fix(bus): NPC 乘客落地高度与生成时机（#581）——`GetGroundZFor_3dCoord` 返回 `(found, z)`，
   旧代码把布尔当 z 用导致人从空中掉落；改为站点成为当前站即生成候车人，60 m 仅决定何时走向车门。
 - feat(bus): 停靠 HUD 移到左上角卡片（#580），与热狗 `#status`、出租车 `#taxi` 同锚点 26/26/340。
