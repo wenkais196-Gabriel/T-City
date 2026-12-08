@@ -29,11 +29,10 @@ LIMIT ? OFFSET ?
 ]]
 
 local SQL_INSERT_QUAL = [[
-INSERT INTO `identity_qualification`
+INSERT IGNORE INTO `identity_qualification`
     (`ref`, `citizenid`, `qual_id`, `kind`, `status`, `issuer`,
      `issued_at`, `evidence_ref`, `grandfathered`)
 VALUES (?, ?, ?, ?, ?, ?, NOW(), ?, ?)
-ON DUPLICATE KEY UPDATE `updated_at` = `updated_at`
 ]]
 
 local SQL_SELECT_QUALS = [[

@@ -11,8 +11,8 @@
 --   * authority_audit          —— 授权审计。回填与对账写 info 行，不写 PII。
 --
 -- 幂等：只有 CREATE TABLE IF NOT EXISTS，没有 DROP、没有 ALTER 现有表；
--- 同一文件可以连跑两次。回填 INSERT 在运行时使用 ON DUPLICATE KEY UPDATE，
--- 由 (citizenid, qual_id) 与 ref 两个唯一键兜底。
+-- 同一文件可以连跑两次。回填 INSERT 在运行时使用 INSERT IGNORE，
+-- 由 (citizenid, qual_id) 与 ref 两个唯一键兜底（重复执行不新增行）。
 --
 -- active_branch 是 STORED 生成列：status='active' 时等于 branch，否则 NULL；
 -- MariaDB 允许唯一键里出现多个 NULL，于是「同一 citizenid 每个 branch 最多一个
