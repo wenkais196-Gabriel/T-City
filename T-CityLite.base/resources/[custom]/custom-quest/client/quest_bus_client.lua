@@ -733,9 +733,14 @@ local function BusNpcPlatformPoint(station, forwardOffset, rightM)
             x, y, z = tonumber(safe.x) or x, tonumber(safe.y) or y, tonumber(safe.z) or z
         end
     end
+    -- 2026-12-08 真机：NPC 从空中掉下来（听到坠落惨叫）。原因是
+    -- GetGroundZFor_3dCoord 返回 (found, z)，旧写法把 found(bool) 当成 z，
+    -- 于是 z 一直沿用站台 prop 的坐标（比人行道高 1–2 m）。
     if type(GetGroundZFor_3dCoord) == 'function' then
-        local ok, groundZ = pcall(GetGroundZFor_3dCoord, x, y, z + 2.0, false)
-        if ok and groundZ and groundZ > 0.1 then z = groundZ + 0.05 end
+        local ok, found, groundZ = pcall(GetGroundZFor_3dCoord, x, y, z + 2.0, false)
+        if ok and found and tonumber(groundZ) and groundZ > 0.1 then
+            z = groundZ + 0.02
+        end
     end
     return { x = x, y = y, z = z }
 end
@@ -833,6 +838,17 @@ local function BusNpcSpawnPed(modelName, coords, heading)
         SetEntityInvincible(ped, true)
         SetBlockingOfNonTemporaryEvents(ped, true)
         SetPedCanRagdoll(ped, false)
+        -- 站台 prop 的 z 常常比人行道高一截：先冻住贴地，300 ms 后再放开，
+        -- 否则会先自由落体（真机表现就是「人从空中掉下来 + 惨叫」）。
+        FreezeEntityPosition(ped, true)
+        SetEntityCoordsNoOffset(ped, coords.x, coords.y, coords.z, false, false, false)
+    end)
+    SetTimeout(300, function()
+        if not BusNpcExists(ped) then return end
+        pcall(function()
+            PlaceObjectOnGroundProperly(ped)
+            FreezeEntityPosition(ped, false)
+        end)
     end)
     local landed = BusNpcCoords(ped)
     if landed and landed.z < -100.0 then
@@ -850,6 +866,8 @@ local function BusNpcSpawnWaiting(session)
     session.spawnPending = true
     local token = session.token
     local count = session.spawnCount
+    -- 每站一行，方便真机确认「人是提前站在站台上的」而不是停稳后才出现。
+    print(('[bus-npc] 候车生成 站=%s 人数=%d'):format(tostring(session.label), count))
     if count <= 0 then
         session.spawnPending = false
         return
@@ -1034,8 +1052,11 @@ local function BusNpcOnStation(data, now)
     if here and session.station then
         local distance = BusNpcDistance(here, session.station)
         if distance <= BUS_NPC_SPAWN_RADIUS_M then session.approached = true end
-        if BusNpcShouldSpawn(distance, 0) then BusNpcSpawnWaiting(session) end
     end
+    -- 2026-12-08 真机：候车人应该在**站点成为当前站那一刻**就站在站台上，
+    -- 而不是等车停稳才凭空出现。距离门限只用来决定「要不要提前走向车门」，
+    -- 不再决定「要不要生成」。
+    BusNpcSpawnWaiting(session)
     return session
 end
 

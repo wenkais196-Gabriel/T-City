@@ -71,7 +71,7 @@
 | [P1-5 二期施工计划：金额写路径收敛（拒绝语义）](../engineering/2026-11-foundation-p1-5b-money-path-plan.md) | final | 未登记 | 0 | 0 | - | - |
 | [施工 brief：身份 / 公职 / 资质（S1–S8）](identity-authority/02-build-plan.md) | draft | 未登记 | 0 | 0 | - | - |
 | [S5：公交班次完整化（epic #473 第 5 片）](jobs-content/18-bus-slice-s5.md) | active | 未登记 | 0 | 0 | - | - |
-| [公交双环线 + 对向站（S5c）](jobs-content/19-bus-route-design.md) | active | 未登记 | 0 | 0 | - | - |
+| [公交双环线 + 对向站（S5c）](jobs-content/19-bus-route-design.md) | final | 未登记 | 0 | 0 | - | - |
 | [下一轮（2026-12 → 2027-01）：可运营化与收口](next-wave/00-index.md) | active | 未登记 | 0 | 0 | - | - |
 | [候选清单（2026-11-27 盘点）](next-wave/01-candidates.md) | active | 未登记 | 0 | 0 | - | - |
 | [分片建议：issue 草稿（按依赖排序）](next-wave/02-shards.md) | active | 未登记 | 0 | 0 | - | - |

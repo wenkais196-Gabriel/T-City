@@ -4,7 +4,7 @@ type: meta
 status: active
 system: meta
 owner: hermes
-updated: 2026-12-07
+updated: 2026-12-08
 review_by: 2027-04-30
 ---
 
@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 
 ## [Unreleased]
+
+- fix(bus): NPC 乘客落地高度与生成时机（#581）——`GetGroundZFor_3dCoord` 返回 `(found, z)`，
+  旧代码把布尔当 z 用导致人从空中掉落；改为站点成为当前站即生成候车人，60 m 仅决定何时走向车门。
+- feat(bus): 停靠 HUD 移到左上角卡片（#580），与热狗 `#status`、出租车 `#taxi` 同锚点 26/26/340。
 
 ### Fixed
 - **公交 $/h 估算按真机时长标定并重定价（#570）**：`tools/dev/quest_econ.py` 新增可选
