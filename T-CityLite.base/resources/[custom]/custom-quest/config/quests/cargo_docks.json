@@ -315,6 +315,51 @@
    "length": 14.0,
    "width": 4.0,
    "measured": false
+  },
+  {
+   "id": "dock_dlv_harmony_hub",
+   "label": "卸货 · Harmony 内陆物流园",
+   "area": "delivery",
+   "cargo": null,
+   "role": "delivery",
+   "source": "road-node",
+   "x": 597.0,
+   "y": 2807.25,
+   "z": 40.9,
+   "heading": 146.5,
+   "length": 14.0,
+   "width": 4.0,
+   "measured": false
+  },
+  {
+   "id": "dock_dlv_harmony_gas",
+   "label": "卸货 · Harmony 加油站",
+   "area": "delivery",
+   "cargo": null,
+   "role": "delivery",
+   "source": "road-node",
+   "x": 522.75,
+   "y": 2655.5,
+   "z": 41.4,
+   "heading": 59.9,
+   "length": 14.0,
+   "width": 4.0,
+   "measured": false
+  },
+  {
+   "id": "dock_dlv_tongva_dam",
+   "label": "卸货 · Tongva Hills 水坝工地",
+   "area": "delivery",
+   "cargo": null,
+   "role": "delivery",
+   "source": "road-node",
+   "x": 1656.75,
+   "y": 50.5,
+   "z": 171.3,
+   "heading": 38.4,
+   "length": 14.0,
+   "width": 4.0,
+   "measured": false
   }
  ]
 }
