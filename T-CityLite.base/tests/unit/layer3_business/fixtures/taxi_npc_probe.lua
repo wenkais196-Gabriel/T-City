@@ -220,6 +220,14 @@ if order then
     lib.check(results, 'NPC_HUD_PICKUP_LABEL',
         assignedHud ~= nil and tostring(assignedHud.detail):find(order.pickupLabel, 1, true) ~= nil,
         ('detail=%s'):format(tostring(assignedHud and assignedHud.detail)))
+    -- #549：接客半径由服务端随 assigned 推送，客户端不另抄一份 8 m。
+    lib.check(results, 'NPC_HUD_PICKUP_RADIUS',
+        assignedHud ~= nil
+            and assignedHud.pickup_radius_m == TaxiTrip.Config.npc.pickupRadiusM
+            and assignedHud.pickup_radius_m == 8.0,
+        ('radius=%s config=%s'):format(
+            tostring(assignedHud and assignedHud.pickup_radius_m),
+            tostring(TaxiTrip.Config.npc.pickupRadiusM)))
 
     local okSecond, codeSecond = TaxiTrip.GenerateNpcOrder('cid-test50064')
     lib.check(results, 'NPC_SINGLE_ACTIVE_ORDER',
@@ -289,21 +297,35 @@ if order then
         ('event=%s kind=%s'):format(tostring(progress and progress.name),
             tostring(progress and progress.data and progress.data.kind)))
 
-    -- 日志：完整一单恰好 4 行（派单 / 接客+计费 / 到达 / 结算），字段齐全且 cid 脱敏。
+    -- 日志：完整一单 4 个事件（派单 / 接客+计费 / 到达 / 结算）。
+    -- #551：结算行超过 160 字符会折成第二行，两行都以 [taxi] 结算 开头。
     local completeLogs = taxiLogs()
-    lib.check(results, 'NPC_LOG_COMPLETE_4_LINES', #completeLogs == 4,
-        ('lines=%d: %s'):format(#completeLogs, table.concat(completeLogs, ' | ')))
-
-    local function findLog(word)
-        for _, line in ipairs(completeLogs) do
-            if line:find(word, 1, true) then return line end
-        end
-        return nil
+    local dispatchLog, pickupLog, arriveLog = nil, nil, nil
+    local settleLines, otherLines = {}, {}
+    for _, line in ipairs(completeLogs) do
+        if line:find('派单', 1, true) then dispatchLog = line
+        elseif line:find('接客', 1, true) then pickupLog = line
+        elseif line:find('到达', 1, true) then arriveLog = line
+        elseif line:find('结算', 1, true) then settleLines[#settleLines + 1] = line
+        else otherLines[#otherLines + 1] = line end
     end
-    local dispatchLog = findLog('派单')
-    local pickupLog = findLog('接客')
-    local arriveLog = findLog('到达')
-    local settleLog = findLog('结算')
+    local settleLog = table.concat(settleLines, ' ')
+    lib.check(results, 'NPC_LOG_COMPLETE_4_EVENTS',
+        dispatchLog ~= nil and pickupLog ~= nil and arriveLog ~= nil
+            and #settleLines >= 1 and #otherLines == 0
+            and #completeLogs == 3 + #settleLines,
+        ('events=%d lines=%d settleLines=%d: %s'):format(
+            3 + #settleLines, #completeLogs, #settleLines,
+            table.concat(completeLogs, ' | ')))
+    lib.check(results, 'NPC_SETTLEMENT_LOG_WITHIN_160',
+        #settleLines >= 1 and (function()
+            for _, line in ipairs(settleLines) do
+                if #line > 160 then return false end
+                if line:find('[taxi] 结算', 1, true) ~= 1 then return false end
+            end
+            return true
+        end)(),
+        ('lines=%d: %s'):format(#settleLines, table.concat(settleLines, ' | ')))
     lib.check(results, 'NPC_LOG_FIELDS',
         dispatchLog ~= nil and pickupLog ~= nil and arriveLog ~= nil and settleLog ~= nil
             and dispatchLog:find('mode=npc', 1, true) ~= nil
@@ -334,6 +356,62 @@ if order then
             and settleLog ~= nil and settleLog:find('等待来源=traffic', 1, true) ~= nil
             and settleLog:find('绕路系数=', 1, true) ~= nil,
         ('pickup=%s settle=%s'):format(tostring(pickupLog), tostring(settleLog)))
+    -- #551：账单 6 行 + 扣减行与结算日志字段一一对应（改字段名必须红）。
+    local function logField(text, name)
+        -- 字段边界必须钉死：`里程=` 不能误命中 `计费里程=`。
+        local source = tostring(text)
+        return source:match('^' .. name .. '=([^%s]+)')
+            or source:match('%s' .. name .. '=([^%s]+)')
+    end
+    local function logMoney(text, name)
+        local raw = logField(text, name)
+        if raw == nil or raw == 'none' then return nil end
+        return tonumber((raw:gsub('%$', '')))
+    end
+    local function rounded(value)
+        return math.floor((tonumber(value) or 0) + 0.5)
+    end
+    local function byId(id)
+        for _, row in ipairs(receipt.rows or {}) do
+            if row.id == id then return row end
+        end
+        return nil
+    end
+    local function sameLogMoney(field, rowId)
+        local logged = logMoney(settleLog, field)
+        local row = byId(rowId)
+        -- 账单行有正负号（in 正 / out 负），日志字段是金额绝对值。
+        local expected = row and rounded(math.abs(row.amount)) or nil
+        if logged == nil or expected == nil then return logged == nil and expected == nil end
+        return rounded(logged) == expected
+    end
+    local function sameDeduction(field, rowId)
+        local logged = logMoney(settleLog, field)
+        local row = byId(rowId)
+        local expected = row and rounded(math.abs(row.amount)) or nil
+        if expected == nil then return logged == nil end
+        return logged ~= nil and rounded(logged) == expected
+    end
+    local context = receipt.context or {}
+    local expectedRatio = 'none'
+    if tonumber(context.reference_m) and context.reference_m > 0 then
+        expectedRatio = ('%.2f'):format((tonumber(context.distance_m) or 0) / context.reference_m)
+    end
+    lib.check(results, 'NPC_SETTLEMENT_FIELDS_MAP_TO_RECEIPT',
+        sameLogMoney('起步', 'base')
+            and sameLogMoney('里程', 'distance')
+            and sameLogMoney('等待', 'wait')
+            and sameLogMoney('小费', 'tip')
+            and sameLogMoney('抽成', 'commission')
+            and sameDeduction('超时扣减', 'time_deduction')
+            and sameDeduction('绕路扣减', 'detour_deduction')
+            and (logField(settleLog, '准时奖励') == 'true') == (context.tip_bonus == 'early')
+            and logField(settleLog, '计费里程') == ('%.0f'):format(tonumber(context.billable_m) or -1)
+            and rounded(logField(settleLog, '实际里程')) == rounded(context.distance_m)
+            and logField(settleLog, '绕路系数') == expectedRatio,
+        ('settle=%s | rows=%d billable=%s distance=%s ref=%s'):format(
+            settleLog, #(receipt.rows or {}), tostring(context.billable_m),
+            tostring(context.distance_m), tostring(context.reference_m)))
     lib.check(results, 'NPC_LOG_NO_FULL_CID',
         not table.concat(completeLogs, ' '):find('cid-test50064', 1, true),
         '日志里出现了完整测试 cid')
@@ -357,7 +435,8 @@ if order then
         lib.check(results, 'NPC_PICKUP_TOO_FAR_NOT_BILLED',
             nextOrder.state == 'assigned', ('state=%s'):format(tostring(nextOrder.state)))
         lib.check(results, 'NPC_PICKUP_TOO_FAR_LOG',
-            #farLogs == 1 and farLogs[1]:find('原因=too_far', 1, true) ~= nil,
+            #farLogs == 1 and farLogs[1]:find('原因=too_far', 1, true) ~= nil
+                and farLogs[1]:find('等待来源=too_far', 1, true) ~= nil,
             ('lines=%d: %s'):format(#farLogs, table.concat(farLogs, ' | ')))
 
         -- #531 反例②：停稳在 8 m 内，但车里没有非玩家乘客 → 仍不计费。
@@ -372,7 +451,8 @@ if order then
         lib.check(results, 'NPC_PICKUP_NO_PASSENGER_NOT_BILLED',
             nextOrder.state == 'assigned', ('state=%s'):format(tostring(nextOrder.state)))
         lib.check(results, 'NPC_PICKUP_NO_PASSENGER_LOG',
-            #gateLogs == 1 and gateLogs[1]:find('原因=no_npc_passenger', 1, true) ~= nil,
+            #gateLogs == 1 and gateLogs[1]:find('原因=no_npc_passenger', 1, true) ~= nil
+                and gateLogs[1]:find('等待来源=boarding', 1, true) ~= nil,
             ('lines=%d: %s'):format(#gateLogs, table.concat(gateLogs, ' | ')))
 
         -- 反向：车里坐上 NPC 乘客 → 同一次校验开始计费。

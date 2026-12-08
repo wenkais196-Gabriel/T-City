@@ -56,7 +56,6 @@ local NPC_MODELS = { 'a_m_y_business_01', 'a_f_y_tourist_01', 'a_m_m_farmer_01' 
 -- 4 门出租车后排左座。任务书示例写的是 `-1, 0`，但 seat 0 是前排乘客位；
 -- 真机验收要求「上车后坐在后座」，所以这里用 seat 1（timeout 仍是 -1）。
 local NPC_SEAT_REAR_LEFT = 1
-local NPC_INTERACT_M = 20.0        -- 司机车辆进入这个范围，乘客开始走向车门
 local NPC_DOOR_M = 1.8             -- 走到车门这么近就上車
 local NPC_DEPART_MIN_M = 25.0      -- 离场点距原点至少这么远
 local NPC_DEPART_MAX_M = 40.0
@@ -67,6 +66,23 @@ local NPC_SPAWN_FACE_MS = 3000     -- 司机没开车时，乘客每隔 3 s 转�
 local NPC_BOARD_ATTEMPTS = 2       -- 上车兜底最多试 2 次（直接放座 → TaskEnterVehicle + 放座）
 local NPC_BOARD_RETRY_MS = 750     -- 两次上车尝试的间隔
 local NPC_ALIGHT_ARRIVE_M = 1.2    -- 离车 2–3 m 的落点这么近就算走完
+
+-- ==============================================================
+-- 接客半径（#549）：只有司机进入服务端计费半径才让 NPC 开始走位。
+-- too_far 期间 FSM 停在 ped_spawned（waiting_for_car），不消耗 20 s 走位计时；
+-- 半径由服务端 assigned 推送的 pickup_radius_m 带来，客户端不另抄一份 8 m。
+-- ==============================================================
+
+-- [quest-taxi-pickup] begin
+local NPC_PICKUP_RADIUS_FALLBACK_M = 8.0
+local function TaxiPickupGate(distanceM, radiusM)
+    local distance = tonumber(distanceM)
+    local radius = tonumber(radiusM) or NPC_PICKUP_RADIUS_FALLBACK_M
+    if not distance then return 'too_far' end
+    if distance > radius then return 'too_far' end
+    return 'arrived'
+end
+-- [quest-taxi-pickup] end
 
 -- ==============================================================
 -- NPC 上下车状态机（#531 / #573）
@@ -341,6 +357,8 @@ local function SpawnNpcSession(data)
         tripId = data.trip_id,
         phase = 'assigned',
         pickup = pickup,
+        -- #549：服务端计费半径（缺省 8 m）；决定 NPC 何时从等待进入走位。
+        pickupRadiusM = NumberOr(data.pickup_radius_m, NPC_PICKUP_RADIUS_FALLBACK_M),
         destination = nil,
         passenger = nil,
         companion = nil,
@@ -459,11 +477,22 @@ local function UpdateActiveNpc(now)
         if not pedExists then
             session.passenger = nil
         else
+            local driverDistance = math.huge
             local driverArrived = false
             local door = nil
             if playerVehicle then
-                driverArrived = Distance(GetEntityCoords(playerVehicle), session.pickup) <= NPC_INTERACT_M
+                driverDistance = Distance(GetEntityCoords(playerVehicle), session.pickup)
+                -- #549：只有进入接客半径（服务端计费半径）才开始走位；too_far 只等待。
+                driverArrived = TaxiPickupGate(driverDistance, session.pickupRadiusM) == 'arrived'
                 if driverArrived then door = DoorCoords(playerVehicle) end
+            end
+            -- too_far 只打一次，避免每 250 ms 刷屏；FSM 此时停在 ped_spawned，不计时。
+            if not driverArrived and playerVehicle and session.fsm
+                and session.fsm.state == 'ped_spawned' and not session.tooFarLogged then
+                session.tooFarLogged = true
+                print(('[taxi] NPC 等待 阶段=ped_spawned 等待来源=too_far 距离=%d 接客半径=%d'):format(
+                    math.floor(driverDistance + 0.5),
+                    math.floor((session.pickupRadiusM or NPC_PICKUP_RADIUS_FALLBACK_M) + 0.5)))
             end
             if not door and vehicle then door = DoorCoords(vehicle) end
             local pedCoords = GetEntityCoords(ped)
@@ -484,7 +513,7 @@ local function UpdateActiveNpc(now)
                 session.boardTries = 0
                 session.boardNextAt = 0
                 TaskWalkToDoor(ped, door)
-                print(('[taxi] NPC 上车 阶段=walking_to_car 距离=%d'):format(
+                print(('[taxi] NPC 上车 阶段=walking_to_car 距离=%d 等待来源=boarding'):format(
                     math.floor((door and Distance(pedCoords, door) or 0) + 0.5)))
             elseif action == 'walk' then
                 -- 车辆挪了 >2 m：重下走位任务（不消耗重试次数）。
@@ -524,7 +553,8 @@ local function UpdateActiveNpc(now)
                         NPC_SEAT_REAR_LEFT, math.floor(distance + 0.5)))
                 end
             elseif action == 'retry' then
-                print('[taxi] NPC 上车 阶段=retry 结果=retry 原因=timeout')
+                -- #549：取消前必须留下一次重试证据；服务端取消日志也用 board_failed。
+                print('[taxi] NPC 上车 阶段=boarding 结果=retry 重试=1 试次=1 原因=timeout 等待来源=boarding')
                 session.boardTries = 0
                 session.boardNextAt = 0
                 if door then
@@ -534,7 +564,7 @@ local function UpdateActiveNpc(now)
             elseif action == 'cancel' then
                 if not session.cancelSent then
                     session.cancelSent = true
-                    print('[taxi] NPC 上车 阶段=cancel 结果=cancel 原因=timeout')
+                    print('[taxi] NPC 上车 阶段=cancel 结果=cancel 原因=board_failed 重试=1 等待来源=boarding')
                     -- 复用既有上行事件（不新增 net event）；服务端按「司机取消」不收钱、不扣 rep。
                     TriggerServerEvent('taxi:server:cancel', session.tripId, 'npc_board_failed')
                     ClearAllNpcPeds()

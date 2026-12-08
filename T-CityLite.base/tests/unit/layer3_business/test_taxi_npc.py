@@ -113,13 +113,18 @@ def test_taxi_npc_probe_invariants_hold():
         "NPC_TIMEOUT_CANCELLED",
         "NPC_TIMEOUT_NO_MONEY",
         "NPC_TIMEOUT_REP_MINUS_5",
-        "NPC_LOG_COMPLETE_4_LINES",
+        "NPC_LOG_COMPLETE_4_EVENTS",
         "NPC_LOG_FIELDS",
         "NPC_LOG_TIMEOUT_ONE_LINE",
         "NPC_LOG_TIMEOUT_REASON",
         # #534 第 4 条：等待来源要在日志里可区分（接客前 boarding / 接客后 traffic）
         "NPC_WAIT_SOURCE_TRAFFIC_LOG",
         "NPC_WAIT_SOURCE_BOARDING_LOG",
+        # #549：接客半径由服务端推送（too_far / boarding 两条等待日志都带来源）
+        "NPC_HUD_PICKUP_RADIUS",
+        # #551：结算字段 / 账单映射 / 160 字符折行
+        "NPC_SETTLEMENT_LOG_WITHIN_160",
+        "NPC_SETTLEMENT_FIELDS_MAP_TO_RECEIPT",
     } <= names
 
 
@@ -202,7 +207,7 @@ def test_reverse_removing_settlement_log_makes_the_probe_red(tmp_path: Path):
     assert proc.returncode != 0, "删掉结算日志后探针仍然通过 —— 日志用例没有在计数"
     data = parse_probe(proc)
     failed = {row["name"] for row in data["results"] if not row["ok"]}
-    assert "NPC_LOG_COMPLETE_4_LINES" in failed, failed
+    assert "NPC_LOG_COMPLETE_4_EVENTS" in failed, failed
     assert "NPC_LOG_FIELDS" in failed, failed
 
 
@@ -271,3 +276,14 @@ def test_taxi_npc_client_lifecycle_is_wired():
     # 反向：删掉 CreatePed 后，同一判定必须报错。
     broken = client_src.replace("CreatePed(", "CreatePedRemoved(", 1)
     assert "CreatePed(" in client_lifecycle_problems(broken), "CreatePed 删除后判定仍然通过"
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_settlement_log_field_rename_makes_probe_red(tmp_path: Path):
+    """#551 反向：把日志里的 `绕路系数` 改名 → 账单/日志映射必须红。"""
+    resource = write_mutant(tmp_path, "绕路系数=%s", "绕路比率=%s")
+    proc = run_probe(resource)
+    assert proc.returncode != 0, "改掉绕路系数字段名后探针仍然通过 —— 映射没有被验证"
+    data = parse_probe(proc)
+    failed = {row["name"] for row in data["results"] if not row["ok"]}
+    assert "NPC_SETTLEMENT_FIELDS_MAP_TO_RECEIPT" in failed, failed

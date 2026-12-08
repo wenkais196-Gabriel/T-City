@@ -133,6 +133,28 @@ def test_taxi_shift_probe_invariants_hold():
         "NPC_ALIGHT_TIMEOUT_DELETES",
         # S5a：模板缺失时的押金兜底必须钉住
         "SHIFT_CONFIG_DEPOSIT_IS_200",
+        # #548：重复报到保留 netId / 重建记录合并写 / 回收日志对得上发车 netId
+        "SHIFT_REPEAT_REPORT_PRESERVES_NETID",
+        "SHIFT_RESPAWN_MERGES_NETID",
+        "SHIFT_REPEAT_REPORT_RECYCLE_NETID",
+        # #549：too_far 等待不计时；接客半径服务端下发
+        "NPC_PICKUP_RADIUS_PINNED",
+        "NPC_FSM_TOO_FAR_WAITS_THEN_BOARDS",
+        # #550：常量钉住 + 行为边界
+        "NPC_FSM_CONSTANTS_PINNED",
+        "TAXI_CONFIG_CONSTANTS_PINNED",
+        "NPC_FSM_WALK_TIMEOUT_BOUNDARY",
+        "NPC_FSM_BOARD_TIMEOUT_BOUNDARY",
+        "NPC_ALIGHT_TIMEOUT_BOUNDARY",
+        "NPC_MAX_PLAUSIBLE_MPS_BOUNDARY",
+        "NPC_DETOUR_FACTOR_BOUNDARY",
+        "NPC_EARLY_BONUS_MULTIPLIER",
+        "NPC_FARE_CAP_400_BEHAVIOR",
+        "SHIFT_MAX_MINUTES_BEHAVIOR",
+        # #551：结算字段 / 账单映射 / 160 字符折行
+        "NPC_SETTLEMENT_LOG_NORMAL_NONE",
+        "NPC_SETTLEMENT_LOG_MAPS_TO_BILL_ROWS",
+        "NPC_SETTLEMENT_LOG_WRAPS_160",
         # #532：HUD 数字格式（与热狗 FormatRentRemaining 同一套 Lua 格式化）
         "TAXI_FORMAT_FARE",
         "TAXI_FORMAT_TRIP_TIME",
@@ -396,3 +418,82 @@ def test_reverse_removing_spawn_failure_log_makes_probe_red(tmp_path: Path):
     failed = failed_names(parse_probe(proc))
     assert "SHIFT_SPAWN_FAILURE_LOG" in failed, failed
     assert "SHIFT_CLIENT_TIMEOUT_LOG" in failed, failed
+
+
+# ---------------------------------------------------------------------------
+# #550 反向控制：常量被改掉时探针必须红（只改临时副本，不动真文件）。
+# 这几个变异对应 issue 原文的验收：「20000 → 1 必须红」「detour 1.6 → 2.0 必须红」。
+# ---------------------------------------------------------------------------
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_fsm_walk_timeout_constant_makes_probe_red(tmp_path: Path):
+    """把 NPC_FSM_WALK_TIMEOUT_MS 从 20000 改成 1 → 常量钉住/边界用例必须红。"""
+    resource = write_fsm_mutant(
+        tmp_path,
+        "local NPC_FSM_WALK_TIMEOUT_MS = 20000",
+        "local NPC_FSM_WALK_TIMEOUT_MS = 1",
+    )
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, "常量改成 1 后探针仍然通过 —— #550 的覆盖漏洞回来了"
+    failed = failed_names(parse_probe(proc))
+    assert "NPC_FSM_CONSTANTS_PINNED" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_detour_factor_constant_makes_probe_red(tmp_path: Path):
+    """detourFactorMax 1.6 → 2.0 → 绕路边界/常量钉住必须红。"""
+    resource = write_mutant(tmp_path, "detourFactorMax = 1.6,", "detourFactorMax = 2.0,")
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, "detourFactorMax 改成 2.0 后探针仍然通过"
+    failed = failed_names(parse_probe(proc))
+    assert "TAXI_CONFIG_CONSTANTS_PINNED" in failed, failed
+    assert "NPC_DETOUR_FACTOR_BOUNDARY" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_max_plausible_mps_constant_makes_probe_red(tmp_path: Path):
+    """maxPlausibleMps 80 → 100 → 80/+1 m/s 边界必须红。"""
+    resource = write_mutant(tmp_path, "maxPlausibleMps = 80.0,", "maxPlausibleMps = 100.0,")
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, "maxPlausibleMps 改成 100 后探针仍然通过"
+    failed = failed_names(parse_probe(proc))
+    assert "TAXI_CONFIG_CONSTANTS_PINNED" in failed, failed
+    assert "NPC_MAX_PLAUSIBLE_MPS_BOUNDARY" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_early_bonus_multiplier_makes_probe_red(tmp_path: Path):
+    """earlyTipMultiplier 1.25 → 1.0 → 提前奖励行为用例必须红。"""
+    resource = write_mutant(
+        tmp_path, "earlyTipMultiplier = 1.25,", "earlyTipMultiplier = 1.0,"
+    )
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, "earlyTipMultiplier 改成 1.0 后探针仍然通过"
+    failed = failed_names(parse_probe(proc))
+    assert "TAXI_CONFIG_CONSTANTS_PINNED" in failed, failed
+    assert "NPC_EARLY_BONUS_MULTIPLIER" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_fare_cap_constant_makes_probe_red(tmp_path: Path):
+    """maxTripTotal 400 → 500 → 单趟上限行为用例必须红。"""
+    resource = write_mutant(tmp_path, "maxTripTotal = 400.0,", "maxTripTotal = 500.0,")
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, "maxTripTotal 改成 500 后探针仍然通过"
+    failed = failed_names(parse_probe(proc))
+    assert "TAXI_CONFIG_CONSTANTS_PINNED" in failed, failed
+    assert "NPC_FARE_CAP_400_BEHAVIOR" in failed, failed
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_reverse_too_far_wait_timing_makes_probe_red(tmp_path: Path):
+    """#549 反向：忽略 driverArrived（too_far 也走位）→ 30 s 等待用例必须红。"""
+    resource = write_fsm_mutant(
+        tmp_path,
+        "        if flags.driverArrived == true then",
+        "        if true then",
+    )
+    proc = run_probe(resource, MODULE, QUEST)
+    assert proc.returncode != 0, "too_far 也启动走位后探针仍然通过 —— 等待语义没有被验证"
+    failed = failed_names(parse_probe(proc))
+    assert "NPC_FSM_TOO_FAR_WAITS_THEN_BOARDS" in failed, failed

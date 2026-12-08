@@ -18,7 +18,8 @@ local NPC_FSM_BOARD_TIMEOUT_MS = 5000   -- 上车 5 s
 local NPC_ALIGHT_TIMEOUT_MS = 5000      -- 下车（含走离车 2–3 m）5 s
 local NPC_ALIGHT_WANDER_MS = 1000       -- 到点后 1 s 内删除，满足「2 s 内消失」
 
---- 新会话：ped_spawned（已生成，等司机把车开进 20 m）。
+--- 新会话：ped_spawned = waiting_for_car（已生成，等司机进入接客半径）。
+--- 这一状态**不设置 walkDeadline**，所以 too_far 期间不会消耗 20 s 走位计时。
 local function NewNpcFsm(now)
     return {
         state = 'ped_spawned',
@@ -74,7 +75,8 @@ local function NpcFsmStep(fsm, now, flags)
             fsm.boardDeadline = now + NPC_FSM_BOARD_TIMEOUT_MS
             return 'board'
         end
-        if now >= (fsm.walkDeadline or math.huge) then
+        -- #550：边界用 >，常量整点不算超时；+1 ms 才触发 retry。
+        if now > (fsm.walkDeadline or math.huge) then
             return NpcFsmTimeout(fsm, now)
         end
         return 'walk'
@@ -90,7 +92,7 @@ local function NpcFsmStep(fsm, now, flags)
             fsm.boardDeadline = nil
             return 'wait'
         end
-        if now >= (fsm.boardDeadline or math.huge) then
+        if now > (fsm.boardDeadline or math.huge) then
             return NpcFsmTimeout(fsm, now)
         end
         return 'board'
@@ -119,7 +121,7 @@ local function NpcAlightStep(alight, now, flags)
             alight.state = 'walking'
             return 'walk_away'
         end
-        if now >= (alight.deadline or math.huge) then
+        if now > (alight.deadline or math.huge) then
             alight.state = 'done'
             return 'timeout_delete'
         end
@@ -131,7 +133,7 @@ local function NpcAlightStep(alight, now, flags)
             alight.wanderUntil = now + NPC_ALIGHT_WANDER_MS
             return 'wander'
         end
-        if now >= (alight.deadline or math.huge) then
+        if now > (alight.deadline or math.huge) then
             alight.state = 'done'
             return 'timeout_delete'
         end
