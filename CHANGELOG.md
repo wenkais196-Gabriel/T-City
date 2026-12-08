@@ -19,6 +19,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(org): S3 组织实体与多归属（#541）
+  - 新增 `identity_org` / `identity_org_member`（`v4.11_identity_org.sql`，只
+    `CREATE TABLE IF NOT EXISTS`，可连跑两次）：`job_name` / `gang_name` 各自 UNIQUE
+    作为 job/gang → org 的唯一映射；成员表用 `active_primary` 生成列 +
+    `UNIQUE(citizenid, active_primary)` 由 DB 兜底「一个玩家最多一个 active 主职」
+  - 组织种子放 `T-CityLite.base/resources/[system]/core-identity/config/orgs.lua`：2026-12-08 实测 19 个 job 组织
+    （覆盖 21 个 job 名，lscustoms 有 mechanic / mechanic2 / mechanic3）+ 6 个帮派
+    = 25 条；D12 正文的「21」是 job 名数，测试真读 custom-career 配置逐条防漂移
+  - 启动时幂等 upsert 组织种子 + 分页回填每个角色的 job/gang 成员行；qb-core 仍是
+    job/gang 唯一写者，identity 只监听 `QBCore:Server:OnJobUpdate` / `OnGangUpdate`
+    镜像成员（不改 qb-management）；重新入职换新 `ref`，`left` 不删行
+  - `Bus.Identity` 增加 `GetOrgMembership` / `ListMemberships` / `SyncMember`；
+    `metadata.identity.orgs` 投影主职在前；控制台 `identity_org_add` /
+    `identity_org_remove` / `identity_org_list`
+  - custom-storage / custom-industry 先调 `service_identity_GetOrgMembership`，
+    未命中/服务未就绪/调用失败回退原 config 判定（identity 的 deny 不是硬拒绝）
+  - 闸门：`tests/unit/layer3_business/test_identity_org.py`（纯函数探针、迁移契约、
+    种子漂移、读者命中/回退、四类反向注入）
+
 - feat(identity): S1 统一身份真相与授权审计（#539）
   - 新增 `[system]/core-identity`：建 `identity_office` / `identity_qualification` /
     `authority_audit` 三张表（`v4.10_identity_core.sql` 只 `CREATE TABLE IF NOT EXISTS`，

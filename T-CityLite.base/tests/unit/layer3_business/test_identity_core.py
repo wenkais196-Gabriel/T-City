@@ -56,13 +56,16 @@ SERVER_SCRIPTS = (
     "'@core-framework/server/db.lua'",
     "'config.lua'",
     "'config/policy.lua'",
+    "'config/orgs.lua'",
     "'server/identity.lua'",
     "'server/can.lua'",
+    "'server/org.lua'",
     "'server/projection.lua'",
     "'server/reconcile.lua'",
     "'server/shadow.lua'",
     "'server/main.lua'",
     "'server/commands.lua'",
+    "'server/org_commands.lua'",
 )
 
 

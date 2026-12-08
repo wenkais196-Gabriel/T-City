@@ -133,7 +133,13 @@ function IdentityMain.EnsurePlayer(player)
         return nil, err
     end
 
+    -- S3：先跟随 job/gang 镜像成员行，再把 active 组织写进 metadata.identity.orgs。
+    -- 成员同步失败不阻塞 S1 的资质投影：迁移没跑时仍保留旧行为。
+    local orgSummary, orgError = IdentityOrg.SyncFromPlayer(player)
+    local memberships = IdentityOrg.ListMemberships(citizenid) or {}
+
     IdentityProjection.Apply(player, dbRows)
+    IdentityMain.ApplyOrgProjection(player, memberships)
     local diffs, audited = IdentityReconcile.Compare(citizenid, legacyRows, dbRows)
 
     return {
@@ -141,7 +147,58 @@ function IdentityMain.EnsurePlayer(player)
         qualifications = #dbRows,
         diffs = #diffs,
         audited = audited,
+        orgs = #memberships,
+        org_sync = orgSummary,
+        org_error = orgError,
     }
+end
+
+---只更新 metadata.identity.orgs；class / quals / office 保持 S1 的投影。
+---@param player table QBCore player object
+---@param memberships table[]|nil
+---@return boolean
+function IdentityMain.ApplyOrgProjection(player, memberships)
+    if type(player) ~= 'table' or type(player.PlayerData) ~= 'table' then
+        return false
+    end
+
+    local functions = player.Functions
+    if type(functions) ~= 'table' or type(functions.SetMetaData) ~= 'function' then
+        return false
+    end
+
+    local metadata = player.PlayerData.metadata
+    if type(metadata) ~= 'table' then
+        metadata = {}
+        player.PlayerData.metadata = metadata
+    end
+
+    local projection = metadata.identity
+    if type(projection) ~= 'table' then
+        projection = IdentityCore.BuildProjection(
+            player.PlayerData.job,
+            IdentityCore.MapLegacyCertificates(metadata))
+    end
+
+    projection.orgs = IdentityCore.BuildProjectionOrgs(memberships)
+    projection.updated_at = os.time()
+    functions.SetMetaData('identity', projection)
+    return true
+end
+
+---job/gang 变化后刷新在线玩家的 orgs 投影（不重算 qualification）。
+---@param player table
+---@return boolean
+function IdentityMain.RefreshProjection(player)
+    if type(player) ~= 'table' or type(player.PlayerData) ~= 'table' then
+        return false
+    end
+    local citizenid = player.PlayerData.citizenid
+    if type(citizenid) ~= 'string' or citizenid == '' then
+        return false
+    end
+    local memberships = IdentityOrg.ListMemberships(citizenid) or {}
+    return IdentityMain.ApplyOrgProjection(player, memberships)
 end
 
 local backfillRunning = false
@@ -233,6 +290,10 @@ if Bus and Bus.RegisterService then
         Get = getIdentity,
         Mode = function() return mode end,
         Shadow = IdentityShadow.Check,
+        -- S3：读者（custom-storage / custom-industry）先调这个；未命中再回退 legacy。
+        GetOrgMembership = IdentityOrg.GetMembership,
+        ListMemberships = IdentityOrg.ListMemberships,
+        SyncMember = IdentityOrg.SyncMember,
     })
 end
 
@@ -240,7 +301,52 @@ AddEventHandler('QBCore:Server:PlayerLoaded', function(player)
     IdentityMain.EnsurePlayer(player)
 end)
 
+local mirrorErrorAt = 0
+
+---job/gang 事件 → 成员行镜像。只跟随 qb-core 的写入，不接管 SetJob/SetGang。
+---@param source number
+local function mirrorMembership(source)
+    local player = QBCore.Functions.GetPlayer(source)
+    if not player then return end
+
+    local summary, err = IdentityOrg.SyncFromPlayer(player)
+    if not summary then
+        local now = os.time()
+        if now - mirrorErrorAt > 60 then
+            mirrorErrorAt = now
+            print(('[core-identity] 成员镜像失败（source %s）：%s'):format(
+                tostring(source), tostring(err)))
+        end
+        return
+    end
+
+    IdentityMain.RefreshProjection(player)
+end
+
+AddEventHandler('QBCore:Server:OnJobUpdate', function(source)
+    mirrorMembership(source)
+end)
+
+AddEventHandler('QBCore:Server:OnGangUpdate', function(source)
+    mirrorMembership(source)
+end)
+
 MySQL.ready(function()
+    -- S3：先把组织种子写进 identity_org，再把每个角色的 job/gang 镜像成成员行。
+    local orgSummary, orgError = IdentityOrg.BackfillOrgs()
+    if orgSummary then
+        print(('[core-identity] 组织种子：写入 %d，失败 %d%s'):format(
+            orgSummary.seeded, orgSummary.failed,
+            orgError and ('（首个错误：' .. tostring(orgError) .. '）') or ''))
+    end
+
+    local memberSummary, memberError = IdentityOrg.BackfillMembers()
+    if memberSummary then
+        print(('[core-identity] 成员回填：角色 %d，写入 %d，失败 %d%s'):format(
+            memberSummary.scanned, memberSummary.members, memberSummary.failed,
+            memberError and ('（首个错误：' .. tostring(memberError) .. '）') or ''))
+    end
+
     local summary, err = IdentityMain.RunBackfill('startup')
     if summary then
         print(('[core-identity] 回填完成：角色 %d，资质 %d，新写入 %d，失败 %d'):format(
