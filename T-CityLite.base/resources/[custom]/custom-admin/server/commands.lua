@@ -294,15 +294,15 @@ end, 'admin')
 --        /givemelicense boat / weapon / heavy
 QBCore.Commands.Add('givemelicense', '给自己颁发执照 (Admin)', { {
     name = 'type',
-    help = 'driver / pilot / boat / heavy / weapon'
+    help = 'driver / pilot / boat / heavy / hazmat / weapon'
 } }, false, function(source, args)
     local src = source
     local licenseType = args[1] and args[1]:lower()
-    local validTypes = { driver = true, pilot = true, weapon = true, boat = true, heavy = true }
+    local validTypes = { driver = true, pilot = true, weapon = true, boat = true, heavy = true, hazmat = true }
 
     if not validTypes[licenseType] then
         TriggerClientEvent('QBCore:Notify', src,
-            '无效执照类型，可选: driver / pilot / boat / heavy / weapon', 'error')
+            '无效执照类型，可选: driver / pilot / boat / heavy / hazmat / weapon', 'error')
         return
     end
 
@@ -324,15 +324,15 @@ end, 'admin')
 -- 用法: /revokemelicense pilot
 QBCore.Commands.Add('revokemelicense', '吊销自己的执照 (Admin)', { {
     name = 'type',
-    help = 'driver / pilot / boat / heavy / weapon'
+    help = 'driver / pilot / boat / heavy / hazmat / weapon'
 } }, false, function(source, args)
     local src = source
     local licenseType = args[1] and args[1]:lower()
-    local validTypes = { driver = true, pilot = true, weapon = true, boat = true, heavy = true }
+    local validTypes = { driver = true, pilot = true, weapon = true, boat = true, heavy = true, hazmat = true }
 
     if not validTypes[licenseType] then
         TriggerClientEvent('QBCore:Notify', src,
-            '无效执照类型，可选: driver / pilot / boat / heavy / weapon', 'error')
+            '无效执照类型，可选: driver / pilot / boat / heavy / hazmat / weapon', 'error')
         return
     end
 
@@ -359,7 +359,7 @@ local AdminLicenseTypes = { driver = true, pilot = true, boat = true, heavy = tr
 
 QBCore.Commands.Add('givelicense', '授予玩家执照 (Admin)', {
     { name = 'id', help = '玩家 ID' },
-    { name = 'type', help = 'driver / pilot / boat / heavy / weapon' }
+    { name = 'type', help = 'driver / pilot / boat / heavy / hazmat / weapon' }
 }, false, function(source, args)
     do
         local allowed, reason = canUseLicenseTool(source)
@@ -402,7 +402,7 @@ end, 'user')
 
 QBCore.Commands.Add('revokelicense', '吊销玩家执照 (Admin)', {
     { name = 'id', help = '玩家 ID' },
-    { name = 'type', help = 'driver / pilot / boat / heavy / weapon' }
+    { name = 'type', help = 'driver / pilot / boat / heavy / hazmat / weapon' }
 }, false, function(source, args)
     do
         local allowed, reason = canUseLicenseTool(source)
@@ -445,7 +445,7 @@ end, 'user')
 
 QBCore.Commands.Add('reinstatelicense', '恢复玩家执照 (Admin)', {
     { name = 'id', help = '玩家 ID' },
-    { name = 'type', help = 'driver / pilot / boat / heavy / weapon' }
+    { name = 'type', help = 'driver / pilot / boat / heavy / hazmat / weapon' }
 }, false, function(source, args)
     do
         local allowed, reason = canUseLicenseTool(source)
@@ -488,7 +488,7 @@ end, 'user')
 
 QBCore.Commands.Add('suspendlicense', '暂停玩家执照 (Admin)', {
     { name = 'id', help = '玩家 ID' },
-    { name = 'type', help = 'driver / pilot / boat / heavy / weapon' }
+    { name = 'type', help = 'driver / pilot / boat / heavy / hazmat / weapon' }
 }, false, function(source, args)
     do
         local allowed, reason = canUseLicenseTool(source)

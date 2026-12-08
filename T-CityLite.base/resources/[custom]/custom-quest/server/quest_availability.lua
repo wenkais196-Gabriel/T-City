@@ -57,6 +57,14 @@ local ARC_LABELS = {
     police = '蓝墙内外',
     civilian = '洛圣都浮世绘',
 }
+-- 执照类型说人话：原始 key（driver/heavy/pilot…）对玩家没有意义，重点是「缺哪个证、去哪办」
+local LICENSE_LABELS = {
+    driver = '驾驶执照',
+    heavy = '重型载具执照',
+    pilot = '飞行执照',
+    boat = '船舶执照',
+    weapon = '武器执照',
+}
 -- 与 quest_manager 的 flagLabels 保持一致：那边用于拒绝提示，这里用于"需要先做出选择"
 local CHOICE_LABELS = {
     cartel_mercy = '饶恕 Aztecas 头目',
@@ -216,7 +224,8 @@ function QuestAvailability.Evaluate(source, template, activeIds)
         local hasLicense = callExport('custom-certificates', 'HasLicense', source, conditions.min_license)
         add({
             kind = 'license',
-            text = ('执照：%s'):format(tostring(conditions.min_license)),
+            text = ('执照：%s'):format(
+                LICENSE_LABELS[conditions.min_license] or tostring(conditions.min_license)),
             met = hasLicense ~= false,
         })
     end
