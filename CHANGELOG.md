@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `driver` 标 `grandfathered=1`。`identity_office` 建表但 0 行（D8）
   - 登录/资源 restart 写 `metadata.identity` 投影；legacy 与新表的 qualification 差异写
     `authority_audit`（D10，只记录不修正）；控制台 `identity_backfill` / `identity_status`
+  - 注册 `Bus.Identity`（`Get` / `Mode`，只读），S2 的 `Can()` 与后续切片从这里取身份；
+    `server.cfg.template` 同步 `exec configs/modules/identity.cfg`
   - 行为不变：`identity_authority_mode` 默认 `off`，旧判定一个都不改
   - 闸门：`tests/unit/layer3_business/test_identity_core.py`（纯函数探针 + 迁移/边界静态契约）、
     FIT-02 owner 登记（core-identity → `identity_*` / `authority_audit`）

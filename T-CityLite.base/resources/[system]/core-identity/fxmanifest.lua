@@ -12,6 +12,7 @@ description 'S1 identity authority: office/qualification/audit tables, legacy ba
 version '0.1.0'
 
 server_scripts {
+    '@core-framework/bus.lua',
     '@oxmysql/lib/MySQL.lua',
     '@core-framework/server/db.lua',
     'config.lua',

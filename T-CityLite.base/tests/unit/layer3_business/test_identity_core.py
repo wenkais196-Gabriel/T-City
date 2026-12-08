@@ -50,6 +50,7 @@ OFFICE_INSERT = re.compile(
 )
 
 SERVER_SCRIPTS = (
+    "'@core-framework/bus.lua'",
     "'@oxmysql/lib/MySQL.lua'",
     "'@core-framework/server/db.lua'",
     "'config.lua'",
@@ -254,6 +255,29 @@ def test_manifest_wires_scripts_in_order():
     assert deps is not None, "fxmanifest 没有 dependencies"
     names = re.findall(r"['\"]([^'\"]+)['\"]", deps.group(1))
     assert names == ["qb-core", "core-framework", "oxmysql"], names
+
+
+def test_identity_service_is_registered_on_the_bus():
+    """S2 要读 `Identity.Get`；registration 必须在、且 manifest 真接线（check_bus_wiring 同口径）。"""
+    main = (RESOURCE / "server" / "main.lua").read_text(encoding="utf-8")
+    assert re.search(r"Bus\.RegisterService\(\s*'identity'", main), (
+        "core-identity 没有注册 Bus.Identity 服务"
+    )
+    assert re.search(r"\bGet\s*=\s*getIdentity\b", main), "Identity.Get 没有接到 getIdentity"
+    assert re.search(r"\bMode\s*=", main), "Identity.Mode 没有注册"
+    manifest = (RESOURCE / "fxmanifest.lua").read_text(encoding="utf-8")
+    assert "'@core-framework/bus.lua'" in manifest, (
+        "使用 Bus.RegisterService 但 manifest 未 include @core-framework/bus.lua"
+    )
+
+
+def test_qb_core_is_resolved_through_exports_not_global():
+    """跨资源 Lua state 看不到 qb-core 的全局 QBCore；必须 GetCoreObject。"""
+    for name in ("server/main.lua", "server/commands.lua"):
+        text = (RESOURCE / name).read_text(encoding="utf-8")
+        assert "exports['qb-core']:GetCoreObject()" in text, (
+            f"{name} 没有通过 exports['qb-core']:GetCoreObject() 取核心对象"
+        )
 
 
 def test_config_keeps_s1_defaults():

@@ -19,6 +19,8 @@ IdentityMain.mode = mode
 
 local PAGE_SIZE_FALLBACK = 500
 
+local QBCore = exports['qb-core']:GetCoreObject()
+
 local SQL_SELECT_PLAYERS = [[
 SELECT `citizenid`, `job`, `gang`, `metadata`
 FROM `players`
@@ -206,6 +208,29 @@ function IdentityMain.RunBackfill(reason)
     return summary, queryError or auditError
 end
 
+---只读身份投影：优先返回 PlayerData.metadata.identity；未投影时用 legacy 现算（不写库）。
+---@param source number
+---@return table|nil
+local function getIdentity(source)
+    local player = QBCore.Functions.GetPlayer(source)
+    if not player or type(player.PlayerData) ~= 'table' then
+        return nil
+    end
+    local metadata = player.PlayerData.metadata
+    if type(metadata) == 'table' and type(metadata.identity) == 'table' then
+        return metadata.identity
+    end
+    local legacyRows = IdentityCore.MapLegacyCertificates(metadata)
+    return IdentityCore.BuildProjection(player.PlayerData.job, legacyRows)
+end
+
+if Bus and Bus.RegisterService then
+    Bus.RegisterService('identity', {
+        Get = getIdentity,
+        Mode = function() return mode end,
+    })
+end
+
 AddEventHandler('QBCore:Server:PlayerLoaded', function(player)
     IdentityMain.EnsurePlayer(player)
 end)
@@ -220,8 +245,7 @@ MySQL.ready(function()
     end
 
     -- 资源 restart 时对在线玩家补一次（启动序列保证 qb-core 已经加载）。
-    local players = (QBCore and QBCore.Players) or {}
-    for _, player in pairs(players) do
+    for _, player in pairs(QBCore.Players or {}) do
         IdentityMain.EnsurePlayer(player)
     end
 end)

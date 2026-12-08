@@ -3,6 +3,8 @@
 -- S1 不提供 Grant/Revoke（S4），也不提供任何改身份的入口。
 -- 输出只含计数与资质 ID；citizenid 最多打印后 4 位。
 
+local QBCore = exports['qb-core']:GetCoreObject()
+
 local SQL_STATUS = [[
 SELECT `qual_id`, `kind`, `status`
 FROM `identity_qualification`

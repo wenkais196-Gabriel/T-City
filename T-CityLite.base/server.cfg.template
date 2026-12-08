@@ -55,6 +55,7 @@ setr voice_syncData 1
 #   core → career → player → custom → police → vehicles → jobs → medical …
 # 调整前请运行 tests/check_dependencies.py（它现在会解析 dependencies{} 表）。
 exec configs/modules/core.cfg
+exec configs/modules/identity.cfg
 exec configs/modules/career.cfg
 exec configs/modules/player.cfg
 exec configs/modules/voice.cfg
