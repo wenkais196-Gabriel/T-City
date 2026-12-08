@@ -4,7 +4,7 @@ type: spec
 status: draft
 system: identity
 owner: hermes
-updated: 2026-12-06
+updated: 2026-12-08
 review_by: 2027-06-30
 tracks: [qb-core, custom-career, custom-certificates, custom-storage, custom-police, custom-justice]
 source_of_truth: true
@@ -675,6 +675,7 @@ P2 起逐 verb `enforce`。任何时候都能一键回到旧行为。
 | D5 | 资质存储 | **表 + metadata 投影** | 需要唯一键、过期、issuer、审计 | 先只做主表，投影后续补 |
 | D6 | 辖区 | **city/county/state/federal/water/base** | 县警/FIB/军队要分权 | 先只做 city/county |
 | D7 | 迁移方式 | **投影先行 + 影子模式 + 逐 verb enforce** | 可回滚、可测试 | `identity_authority_mode=off` |
+| D11 | S2 影子 actor 视图 | **瞬态派生**：`police` → `security/lspd/city`、`judge` → `legal/court/state`；rank 取 `job.grade.level`，status 固定 `active`；quals 优先 `metadata.identity.quals`，缺失才回退 legacy 映射 | S2 还没有 office 行（D8）与 org（S3），写库会造出孤儿权力 | S6 换成 `identity_office` 查询 |
 
 ---
 
