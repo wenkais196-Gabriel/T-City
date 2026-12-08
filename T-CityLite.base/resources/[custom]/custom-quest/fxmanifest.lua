@@ -107,6 +107,7 @@ server_scripts {
     'server/quest_entity_tracker.lua',       -- v0.9: 实体追踪（脱钩/下车倒计时）
     'server/quest_entity_registry.lua',       -- v0.10: 实体注册表 + 延迟回收策略
     'server/quest_entity_placement.lua',      -- v0.10: placement 节点服务端
+    'server/quest_cargo_docks.lua',           -- 卸货泊位（/dockhere 采集 + 只读查询）
     'server/quest_address_resolver.lua',
     'server/quest_cooldown.lua',
     'server/quest_daily_limit.lua',       -- R2：把 conditions.daily_limit 接上（之前是死字段）
