@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(admin): `/tpwp` —— 地图标点一键传送（管理员），带车、逐 25 m 下降找地面 ——
+  qb-core 自带的 `/tpm` 注册成 restricted 命令，本机没配 ACE principal 时**静默不存在**
+  （玩家只看到「命令没反应」），且只认标点、没有坐标入口、找不到地面时把人丢在原地不报错。
+  新的 `/tpwp [x y z]`：服务端判权（admin/god）+ 审计，客户端读 `GetFirstBlipInfoId(8)`，
+  逐 25 m 下降用 `GetGroundZFor_3dCoord` 找地面（找不到就**留在原地**并报错，不丢虚空），
+  车上传送冻结载具；返回「带车/步行 + 距离」。
+  护栏 `tests/unit/layer3_business/test_admin_tp_waypoint.py`：判权缺失 / 不找地面 /
+  客户端文件没进 manifest 三种注入必红。
 - feat(dev): `fivem_console.py` 发 `restart`/`stop` 后自动补回被连带停掉的依赖资源 ——
   FiveM 的 `restart X` 不会把依赖 X 的资源拉起来，它们被停掉且不报错（真机两次：
   `restart custom-quest` 之后在线 87 → 83，`story-engine` / `custom-vehicles` /

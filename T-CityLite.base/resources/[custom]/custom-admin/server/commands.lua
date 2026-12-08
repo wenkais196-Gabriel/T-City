@@ -619,3 +619,37 @@ end, 'admin')
 QBCore.Commands.Add('menu', '快速菜单', {}, false, function(source)
     TriggerClientEvent('custom-admin:client:printPanel', source, '⚡ 快速菜单', MENU_BODY)
 end, 'admin')
+
+-- ==========================================
+--  传送：地图标点 → 落地（管理员）
+-- ==========================================
+-- 为什么不用 qb-core 的 /tpm：
+--   它注册成 restricted 命令，本机没配 ACE principal 时**静默不存在**，玩家只会觉得「命令没反应」；
+--   且它只认标点、不给坐标入口。这里注册成 user + 自己判权，失败时明确回一条原因。
+-- 落地算法在 client/tp_waypoint.lua（逐 25 m 下降 + GetGroundZFor_3dCoord，带车传送）。
+local function canTeleport(src)
+    return QBCore.Functions.HasPermission(src, 'admin')
+        or QBCore.Functions.HasPermission(src, 'god')
+end
+
+QBCore.Commands.Add('tpwp', '传送到地图标点（管理员，可带坐标）', {
+    { name = 'x', help = '可选：目标 x' },
+    { name = 'y', help = '可选：目标 y' },
+    { name = 'z', help = '可选：目标 z' },
+}, false, function(source, args)
+    local src = source
+    if not canTeleport(src) then
+        TriggerClientEvent('QBCore:Notify', src, '没有传送权限（需要 admin/god 权限）', 'error', 5000)
+        return
+    end
+
+    local x, y, z = tonumber(args[1]), tonumber(args[2]), tonumber(args[3])
+    if x and y then
+        auditAdmin(src, '传送', ('坐标 %.1f, %.1f'):format(x, y), tostring(z or '-'))
+        TriggerClientEvent('custom-admin:client:tpToWaypoint', src, x, y, z)
+        return
+    end
+
+    auditAdmin(src, '传送', '地图标点', '-')
+    TriggerClientEvent('custom-admin:client:tpToWaypoint', src)
+end, 'user')
