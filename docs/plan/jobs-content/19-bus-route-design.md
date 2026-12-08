@@ -1,10 +1,10 @@
 ---
 id: bus-route-design
 type: plan
-status: active
+status: final
 system: quest
 owner: hermes
-updated: 2026-12-07
+updated: 2026-12-08
 review_by: 2027-06-30
 ---
 
@@ -189,9 +189,20 @@ python tools/dev/quest_econ.py --check
 反向控制：把西线某站 `h` 改成 `nil` → `BUS_LINE_HEADINGS_bus_v2_west` 必须红；
 把南环末站挪到离总站 400 m+ → `BUS_LINE_DEPOT_AND_LOOP_bus_v1_city` 必须红。
 
+## 6.5 真机验收记录（2026-12-07 / 08）
+
+| 项 | 结果 |
+|---|---|
+| 南环 9 站一圈 | 准点 9/9，净额 ≈ $772（3,088 $/h）；西线 20 站 净额 ≈ $2,165（4,479 $/h） |
+| 停靠 HUD | 已从居中提示条改成左上角卡片（`#bus`，与热狗 `#status`、出租车 `#taxi` 同锚点 26/26/340） |
+| 停靠光标 | 光柱 → 圆盘随 `dwell/3` 长大 → 完成闪光 + 音效；圈内超速红环；停稳后车门圈 |
+| NPC 乘客 | 站点成为当前站即生成（提前站好），停稳后先下后上；人数由服务端座位取证，不信客户端 |
+| 已修 | ① `GetGroundZFor_3dCoord` 返回 `(found, z)` 被当成 `z` → NPC 从空中掉落；② 原先 60 m 内才生成 → 改为站点激活即生成 |
+| 待做 | 玩家乘客刷卡（#574）、西线 21→20 站后的车位/停靠点复验 |
+
 ## 7. 不做什么
 
-- 不做动态线路生成 / 乘客 AI 上下车（沿用 S5b 口径）；
+- 不做动态线路生成（线路仍是手写有序站表）；玩家乘客上下车见 issue #574；
 - 不改 `quest_driver_exam`；
 - 不新增 net event、不新增 DB 表；押金/四结局/回收继续走
   `T-CityLite.base/resources/[custom]/custom-quest/server/quest_shift_common.lua`。

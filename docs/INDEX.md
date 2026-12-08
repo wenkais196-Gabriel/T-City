@@ -4,7 +4,7 @@
 
 **文档总数**：364 ｜ **已登记**：364 ｜ **未登记**：0
 
-**状态分布**：✅ active 204 ・ 🟡 draft 29 ・ 🔍 review 0 ・ 📌 final 77 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 203 ・ 🟡 draft 29 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
@@ -210,7 +210,7 @@
 | [热狗摊：剩余工作分片计划（2026-11-17 分工版）](plan/jobs-content/13-hotdog-remaining-plan.md) | plan | ✅ active | 2026-12-04 | 2027-02-28 |  | `docs/plan/jobs-content/13-hotdog-remaining-plan.md` |
 | [职业完整度：执行计划（epic #473）](plan/jobs-content/15-career-completeness-plan.md) | plan | ✅ active | 2026-12-05 | 2027-06-30 |  | `docs/plan/jobs-content/15-career-completeness-plan.md` |
 | [S5：公交班次完整化（epic #473 第 5 片）](plan/jobs-content/18-bus-slice-s5.md) | plan | ✅ active | 2026-12-06 | 2027-03-31 |  | `docs/plan/jobs-content/18-bus-slice-s5.md` |
-| [公交双环线 + 对向站（S5c）](plan/jobs-content/19-bus-route-design.md) | plan | ✅ active | 2026-12-07 | 2027-06-30 |  | `docs/plan/jobs-content/19-bus-route-design.md` |
+| [公交双环线 + 对向站（S5c）](plan/jobs-content/19-bus-route-design.md) | plan | 📌 final | 2026-12-08 | 2027-06-30 |  | `docs/plan/jobs-content/19-bus-route-design.md` |
 | [任务节点与 UX 调研：以「热狗摊」为样本](plan/jobs-content/07-quest-ux-research.md) | research | ✅ active | 2026-11-14 | 2027-02-28 |  | `docs/plan/jobs-content/07-quest-ux-research.md` |
 | [成熟职业脚本调研：官方 9 个 job 的玩法循环拆解](plan/jobs-content/08-mature-scripts-survey.md) | research | ✅ active | 2026-11-14 | 2027-02-28 |  | `docs/plan/jobs-content/08-mature-scripts-survey.md` |
 | [热狗线坐标表（S0 踏勘结果）](plan/jobs-content/12-hotdog-coordinates.md) | research | ✅ active | 2026-11-14 | 2027-02-28 |  | `docs/plan/jobs-content/12-hotdog-coordinates.md` |
@@ -380,7 +380,7 @@
 | [基石现状（AS-IS）— 组件、三条主链路、已知缺口](engineering/FOUNDATION-AS-IS.md) | manual | ✅ active | 2026-11-01 | 2027-01-30 |  | `docs/engineering/FOUNDATION-AS-IS.md` |
 | [Issue 标准（标签 / 标题 / 正文）](engineering/ISSUE_STANDARD.md) | manual | ✅ active | 2026-11-27 | 2027-03-31 |  | `docs/engineering/ISSUE_STANDARD.md` |
 | [AGENTS.md — T-City 入口索引](../AGENTS.md) | meta | ✅ active | 2026-11-15 | 2027-04-30 |  | `AGENTS.md` |
-| [Changelog](../CHANGELOG.md) | meta | ✅ active | 2026-12-07 | 2027-04-30 |  | `CHANGELOG.md` |
+| [Changelog](../CHANGELOG.md) | meta | ✅ active | 2026-12-08 | 2027-04-30 |  | `CHANGELOG.md` |
 | [CLAUDE.md — 指针](../CLAUDE.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `CLAUDE.md` |
 | [Contributing to T-City Lite](../CONTRIBUTING.md) | meta | ✅ active | 2026-11-15 | 2027-04-30 |  | `CONTRIBUTING.md` |
 | [T-City Lite](../README.md) | meta | ✅ active | 2026-10-26 | 2027-04-30 |  | `README.md` |
