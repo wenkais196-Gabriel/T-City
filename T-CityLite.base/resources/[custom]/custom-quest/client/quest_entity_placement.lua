@@ -38,9 +38,11 @@ function QuestPlacementDockState(coords, heading, zone)
     if type(zone) ~= 'table' then return false, false, 0.0, 0.0 end
     if zone.heading ~= nil and zone.length ~= nil and zone.width ~= nil then
         local dx, dy = coords.x - zone.x, coords.y - zone.y
-        local rad = math.rad(-zone.heading)
-        local localX = dx * math.cos(rad) - dy * math.sin(rad)   -- 沿泊位长轴
-        local localY = dx * math.sin(rad) + dy * math.cos(rad)   -- 横轴
+        -- 与服务端同一约定：GTA 朝向 0°=北、90°=东 → 前向 = (sin h, cos h)
+        local hRad = math.rad(zone.heading or 0.0)
+        local sinH, cosH = math.sin(hRad), math.cos(hRad)
+        local localX = dx * sinH + dy * cosH    -- 沿泊位长轴（车头方向）
+        local localY = dx * cosH - dy * sinH    -- 横轴
         local halfLength = zone.length / 2 + 1.0
         local halfWidth = zone.width / 2 + 0.75
         local inside = math.abs(localX) <= halfLength
@@ -128,15 +130,16 @@ end
 --- 长轴单位向量（与 QuestPlacementDockState 的 localX 轴一致，公式推导见该函数）
 local function DockAxis(zone)
     local rad = math.rad(zone.heading or 0.0)
-    return math.cos(rad), math.sin(rad)
+    return math.sin(rad), math.cos(rad)      -- GTA 朝向：0°=北 → (0,1)
 end
 
 --- 泊位局部坐标 → 世界坐标（与判定用的逆变换一致：dx = lx*cos - ly*sin, dy = lx*sin + ly*cos）
 local function DockLocalToWorld(zone, lx, ly)
     local rad = math.rad(zone.heading or 0.0)
-    local c, s = math.cos(rad), math.sin(rad)
-    return zone.x + lx * c - ly * s,
-           zone.y + lx * s + ly * c
+    local sinH, cosH = math.sin(rad), math.cos(rad)
+    -- 局部→世界（判定变换的逆）：长轴 (sin, cos)、横轴 (cos, -sin)
+    return zone.x + lx * sinH + ly * cosH,
+           zone.y + lx * cosH - ly * sinH
 end
 
 --- 画泊位。**不能用一个大 DrawMarker 画矩形**：type 1 是圆柱，scaleX/scaleY 是圆的直径，

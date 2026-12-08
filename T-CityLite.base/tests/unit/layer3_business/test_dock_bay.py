@@ -34,11 +34,15 @@ CLIENT = QUEST / "client/quest_entity_placement.lua"
 DOCKS = QUEST / "config/quests/cargo_docks.json"
 
 #: 四种形状输入 → (inside, aligned)。泊位取 heading=0 / 14×4（长轴 = +x）。
+# 约定：GTA 朝向 0° = 北(+y)、90° = 东(+x)，泊位长轴 = (sin h, cos h)。
+# 所以 h=0 时「沿长轴」是 +y 方向，「横移」是 +x 方向 —— 把这两个方向写死，
+# 谁再改回数学约定（0°=东）都会立刻红（真机症状：HUD 一直显示「对齐 90°」）。
 MATH_CASES = {
     "FRONT": (True, True),      # 正对：中心在原点、朝向一致
-    "SIDEWAYS": (False, True),  # 侧移 3 m > 4/2+0.75
+    "SIDEWAYS": (False, True),  # 沿 +x 侧移 3 m > 4/2+0.75（横向出界）
+    "ALONG": (True, True),      # 沿 +y 走 3 m 仍在矩形内（长轴方向）
     "TURNED": (True, False),    # 原地转角 30° > 20°
-    "FAR": (False, True),       # 远离 20 m > 14/2+1.0
+    "FAR": (False, True),       # 沿 +y 远离 20 m > 14/2+1.0
 }
 
 SERVER_PROBE = r"""
@@ -87,9 +91,10 @@ local function case(name, x, y, heading)
 end
 
 case('FRONT', 0.0, 0.0, 0.0)
-case('SIDEWAYS', 0.0, 3.0, 0.0)
+case('SIDEWAYS', 3.0, 0.0, 0.0)
+case('ALONG', 0.0, 3.0, 0.0)
 case('TURNED', 0.0, 0.0, 30.0)
-case('FAR', 20.0, 0.0, 0.0)
+case('FAR', 0.0, 20.0, 0.0)
 
 -- ── 货种映射（真实泊位表：目的地取 La Mesa 配送中心）────────────
 local dock, dist, reason = QuestEntityPlacement.SelectDock(
@@ -204,9 +209,10 @@ local function case(name, x, y, heading)
 end
 
 case('FRONT', 0.0, 0.0, 0.0)
-case('SIDEWAYS', 0.0, 3.0, 0.0)
+case('SIDEWAYS', 3.0, 0.0, 0.0)
+case('ALONG', 0.0, 3.0, 0.0)
 case('TURNED', 0.0, 0.0, 30.0)
-case('FAR', 20.0, 0.0, 0.0)
+case('FAR', 0.0, 20.0, 0.0)
 
 -- 三色状态：矩形外红 / 矩形内未摆正琥珀 / 矩形内且对齐绿
 local state, r, g, b = QuestPlacementDockColor(DOCK, { x = 0.0, y = 20.0, z = 0.0 }, 0.0)
@@ -443,3 +449,20 @@ def test_single_big_marker_is_rejected():
     )
     assert broken != text, "反向控制没生效"
     assert _marker_problems(broken), "塞回单个大 marker 却没被抓住"
+
+
+# ── 朝向约定：GTA 的 0°=北，别再写回数学约定 ────────────────────────────
+
+
+def test_heading_convention_is_gta_not_math():
+    """真机症状：HUD 一直显示「对齐 90°」，车明明顺着泊位停。"""
+    for relative in ("server/quest_entity_placement.lua",
+                     "client/quest_entity_placement.lua"):
+        text = (QUEST / relative).read_text(encoding="utf-8")
+        assert "dx * sinH + dy * cosH" in text, (
+            f"{relative} 的矩形判定没在用 GTA 朝向约定（长轴 = (sin h, cos h)）——"
+            "写成数学约定会差 90°，所有车都被判成没摆正"
+        )
+        assert "dx * math.cos(rad) - dy * math.sin(rad)" not in text, (
+            f"{relative} 里还留着旧的数学约定旋转"
+        )
