@@ -25,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     装货步仍是各货主货场坐标，不会出现「接完单开 9 km 去装货」
   - 车行（运车）、伐木场（原木）、市区工场（超大件）、GO Postal（快递）保留各自场站 ——
     它们本来就是不同公司
-  - 新增 qb-garages 车库 `porttruckdepot`：`type='depot'` + `category=rig` +
+  - 新增 qb-garages 车库 `porttruckdepot`：`type='public'`（**不是 `depot`** ——
+    qb-garages 的 `depot` 是扣押场，只列 `depotprice > 0` 的车）+ `category=rig` +
     `requiredLicense='heavy'`，3 个车位沿 Buccaneer Way 西侧路肩（车头朝北），
     取车点距签到场 12.5 m；坐标经车辆节点图核对（3.0–12.5 m、高差 ≤0.03 m）
   - 护栏 `tests/architecture/test_euro_depot.py`：任务起点被写死 / 别的场站被一起搬走 /

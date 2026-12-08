@@ -282,7 +282,7 @@ python3 tools/dev/audit_euro_coords.py --nodes <nodes.zip> \
 
 | 字段 | 值 | 依据 |
 |---|---|---|
-| `type` | `depot` | 与 `rigdepot` 一致（车库列表里归到「场站」，不是路边停车） |
+| `type` | `public` | **不能用 `depot`** —— qb-garages 的 `depot` 是扣押场（`GetGarageVehicles` 对 `type=='depot'` 只查 `depotprice > 0`），玩家自己停的车不会列出来；对齐同港口的 `dumborigparking` |
 | `category` | `Config.VehicleClass['rig']` | 车位只放大车车头 |
 | `requiredLicense` | `heavy` | 与欧卡任务 `min_license = 'heavy'` 一致 |
 | `takeVehicle` | `(894.0, -3146.0, 5.0)` | 距签到场 12.5 m，走两步就取车 |
@@ -297,8 +297,8 @@ python3 tools/dev/audit_euro_coords.py --nodes <nodes.zip> \
 
 1. 8 条港口任务的首步必须是 `TRUCK_DEPOT` 引用（写死坐标会红）；
 2. 车行 / 伐木场 / 工场 / GO Postal 的首步必须保持自己的场站（被一起搬走会红）；
-3. 车库必须满足 `type=depot` / `category=rig` / `requiredLicense=heavy` / ≥2 车位 /
-   朝向合法 / 取车点离签到场 ≤60 m；
+3. 车库必须满足 `type=public` / `category=rig` / `requiredLicense=heavy` / ≥2 车位 /
+   朝向合法 / 取车点离签到场 ≤60 m（写成 `depot` 会被判成扣押场，直接红）；
 4. 车位被移到 1 km 外、或把 `requiredLicense` 删掉 → 反向用例必红；
 5. 车库坐标必须在审计夹具（tests/architecture/fixtures/euro_coord_audit.json）里有记录且三条规则全过。
 

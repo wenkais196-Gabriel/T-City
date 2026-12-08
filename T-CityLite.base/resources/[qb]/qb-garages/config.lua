@@ -480,6 +480,10 @@ Config.Garages = {
     -- 3 个车位沿 Buccaneer Way 西侧路肩南北排开；坐标已用 GTA 车辆节点图核对：
     -- 最近节点距离 3.0–8.1 m、高差 ≤ 0.03 m、非水面。
     -- 车头朝北（heading 0），与道路切向一致，出场直接并线。
+    --
+    -- ⚠️ type 必须是 'public'：qb-garages 的 'depot' 是**扣押场**语义
+    -- （server GetGarageVehicles 对 type=='depot' 只查 depotprice > 0 的车），
+    -- 玩家自己停进去的车在 depot 里根本不会列出来。同港口的 dumborigparking 也是 public。
     porttruckdepot = {
         label = 'Port Trucking Depot',
         takeVehicle = vector3(894.0, -3146.0, 5.0),
@@ -490,9 +494,9 @@ Config.Garages = {
         },
         showBlip = true,
         blipName = 'Port Trucking Depot',
-        blipNumber = 68,
+        blipNumber = 357,
         blipColor = 2,
-        type = 'depot',
+        type = 'public',
         category = Config.VehicleClass['rig'],
         requiredLicense = 'heavy'
     },

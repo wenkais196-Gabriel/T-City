@@ -6,8 +6,10 @@
   `TRUCK_DEPOT`（港口货运总站）签到验车，取车走总站车库 `porttruckdepot`；
 * 车行（运车）、伐木场（原木）、市区工场（超大件）、GO Postal（快递）各自保留自己的场站 ——
   它们本来就是不同的公司，硬搬会让玩家空驶 3–9 km；
-* 车库遵循 `qb-garages` 的既有规范：`type = 'depot'` + `category = rig` +
-  `requiredLicense = 'heavy'` + `spawnPoint` 至少两个车位（对齐 `rigdepot` / `dumborigparking`）。
+* 车库遵循 `qb-garages` 的既有规范：`type = 'public'`（**不是 'depot'** —— 那个是扣押场，
+  服务端对 type=='depot' 只查 `depotprice > 0` 的车，玩家自己停的车不会列出来）+
+  `category = rig` + `requiredLicense = 'heavy'` + `spawnPoint` 至少两个车位
+  （对齐同港口的 `dumborigparking`）。
 """
 
 from __future__ import annotations
@@ -72,8 +74,11 @@ def _garage_problems(text: str, garage_id: str, depot: tuple[float, float, float
     except ValueError:
         return [f"没有 {garage_id} 这个车库"]
 
-    if "type = 'depot'" not in block:
-        problems.append("不是 type = 'depot'（大车总站车库按 qb-garages 规范应属 depot）")
+    if "type = 'depot'" in block:
+        problems.append("用了 type = 'depot'（那是扣押场：只列 depotprice > 0 的车，"
+                        "玩家自己停的车根本看不到）")
+    if "type = 'public'" not in block:
+        problems.append("不是 type = 'public'（普通停车场，才能存取自有车头）")
     if "category = Config.VehicleClass['rig']" not in block:
         problems.append("category 不是 rig（大车车头必须限制在工业/商用车型）")
     if "requiredLicense = 'heavy'" not in block:
@@ -164,9 +169,10 @@ def test_garage_spec_rejects_off_spec_depot():
 
     block = _read_garage(garage_text, DEPOT_GARAGE)
     degraded = garage_text.replace(
-        block, block.replace("type = 'depot'", "type = 'public'"), 1)
-    assert any("depot" in p for p in _garage_problems(degraded, DEPOT_GARAGE, depot)), (
-        "把 depot 改成 public 却没被抓住")
+        block, block.replace("type = 'public'", "type = 'depot'"), 1)
+    assert degraded != garage_text, "注入锚点丢了"
+    assert any("扣押场" in p for p in _garage_problems(degraded, DEPOT_GARAGE, depot)), (
+        "把 public 改成 depot（扣押场）却没被抓住")
 
 
 def _missing_garage_audit(entries: list[dict]) -> list[str]:
