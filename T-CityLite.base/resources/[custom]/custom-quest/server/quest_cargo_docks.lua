@@ -38,6 +38,25 @@ end
 local function loadDocks()
     local data = decode(LoadResourceFile(GetCurrentResourceName(), DOCK_FILE))
     CargoDocks.list = (data and type(data.docks) == 'table') and data.docks or {}
+
+    -- 把草稿并回来（草稿优先）：否则每次 restart 之后内存里只剩种子，
+    -- 再按一次 /dockhere 就会用种子覆盖草稿，之前量的朝向全丢（真会踩）。
+    local draft = decode(LoadResourceFile(GetCurrentResourceName(), DOCK_DRAFT))
+    if draft and type(draft.docks) == 'table' then
+        local indexById = {}
+        for i, dock in ipairs(CargoDocks.list) do indexById[tostring(dock.id)] = i end
+        for _, dock in ipairs(draft.docks) do
+            local id = tostring(dock.id)
+            local position = indexById[id]
+            if position then
+                CargoDocks.list[position] = dock
+            else
+                CargoDocks.list[#CargoDocks.list + 1] = dock
+                indexById[id] = #CargoDocks.list
+            end
+        end
+    end
+
     CargoDocks.loaded = true
     local measured = 0
     for _, dock in ipairs(CargoDocks.list) do
@@ -133,10 +152,18 @@ RegisterCommand('dockhere', function(source, args)
     if not CargoDocks.loaded then loadDocks() end
 
     local label = #args > 0 and table.concat(args, ' ') or nil
+    -- `/dockhere new 名字`：强制新建。邻近同一片场地常有两个泊位（比如运车场有两条道），
+    -- 150 m 内默认会更新同一个，想并列记录就得显式说 new。
+    local forceNew = false
+    if #args > 0 and tostring(args[1]):lower() == 'new' then
+        forceNew = true
+        label = #args > 1 and table.concat(args, ' ', 2) or nil
+    end
+
     local dock, dist = CargoDocks.Nearest(pose.x, pose.y)
     local action
 
-    if dock and dist <= MATCH_RADIUS_M then
+    if dock and dist <= MATCH_RADIUS_M and not forceNew then
         dock.x = math.floor(pose.x * 100 + 0.5) / 100
         dock.y = math.floor(pose.y * 100 + 0.5) / 100
         dock.z = math.floor(pose.z * 100 + 0.5) / 100
@@ -145,9 +172,14 @@ RegisterCommand('dockhere', function(source, args)
         if label then dock.label = label end
         action = ('更新 %s（距候选 %.0f m）'):format(tostring(dock.id), dist)
     else
+        -- 自增 id 不能靠 sub(1,15) 判前缀：'dock_measured_' 是 14 个字符，
+        -- sub(1,15) 会多带一位数字 → 判断恒假 → 每次都生成 dock_measured_01（真机撞过，
+        -- 两个不同地点共用了一个 id）。用 find 匹配前缀。
         local index = 1
         for _, existing in ipairs(CargoDocks.list) do
-            if tostring(existing.id):sub(1, 15) == 'dock_measured_' then index = index + 1 end
+            if string.find(tostring(existing.id), '^dock_measured_') then
+                index = index + 1
+            end
         end
         dock = {
             id = ('dock_measured_%02d'):format(index),
