@@ -1,0 +1,227 @@
+-- server/main.lua — S1 回填 / 登录补全 / 投影入口
+--
+-- 行为不变量：identity_authority_mode 默认 off。S1 只写新表与 metadata.identity，
+-- 不改任何旧判定；误设成 shadow/enforce 也只打 warning 并按 off 跑（S2 才实现）。
+--
+-- 回填口径（D9）：只从 metadata.cert_status / metadata.licences 生成 qualification；
+-- identity_office 保持 0 行（D8），job/gang → office 留给 S6。
+-- 对账口径（D10）：登录时只对账 qualification，差异写 authority_audit，只记录不修正。
+
+IdentityMain = IdentityMain or {}
+
+local mode = GetConvar('identity_authority_mode', 'off')
+if mode ~= 'off' then
+    print(('[core-identity] identity_authority_mode=%s 在 S1 尚未实现，按 off 运行'):format(
+        tostring(mode)))
+    mode = 'off'
+end
+IdentityMain.mode = mode
+
+local PAGE_SIZE_FALLBACK = 500
+
+local SQL_SELECT_PLAYERS = [[
+SELECT `citizenid`, `job`, `gang`, `metadata`
+FROM `players`
+ORDER BY `citizenid`
+LIMIT ? OFFSET ?
+]]
+
+local SQL_INSERT_QUAL = [[
+INSERT INTO `identity_qualification`
+    (`ref`, `citizenid`, `qual_id`, `kind`, `status`, `issuer`,
+     `issued_at`, `evidence_ref`, `grandfathered`)
+VALUES (?, ?, ?, ?, ?, ?, NOW(), ?, ?)
+ON DUPLICATE KEY UPDATE `updated_at` = `updated_at`
+]]
+
+local SQL_SELECT_QUALS = [[
+SELECT `qual_id`, `kind`, `status`, `level`, `expires_at`, `grandfathered`
+FROM `identity_qualification`
+WHERE `citizenid` = ?
+ORDER BY `qual_id`
+]]
+
+local SQL_BACKFILL_AUDIT = [[
+INSERT INTO `authority_audit` (`ref`, `verb`, `decision`, `reason`, `context_json`)
+VALUES (?, 'identity.backfill', 'info', ?, ?)
+ON DUPLICATE KEY UPDATE
+    `context_json` = VALUES(`context_json`),
+    `reason` = VALUES(`reason`)
+]]
+
+---metadata 列在不同驱动下可能是 JSON 字符串，也可能已被解码成表。
+---@param value any
+---@return table|nil
+local function decodeMetadata(value)
+    if type(value) == 'table' then
+        return value
+    end
+    if type(value) ~= 'string' or value == '' then
+        return nil
+    end
+    local ok, decoded = pcall(json.decode, value)
+    if not ok or type(decoded) ~= 'table' then
+        return nil
+    end
+    return decoded
+end
+
+---幂等写入一条 legacy 资质：唯一键 (citizenid, qual_id) 与 ref 共同兜底。
+---@param citizenid string
+---@param row table
+---@return number affected, string|nil err
+local function insertQualification(citizenid, row)
+    local ref = IdentityCore.AuditRef('qual', citizenid, row.qual_id, 'legacy')
+    local affected, err = Db.Update(SQL_INSERT_QUAL, {
+        ref,
+        citizenid,
+        row.qual_id,
+        row.kind,
+        row.status,
+        'migration:v4.10',
+        row.evidence_ref,
+        row.grandfathered or 0,
+    })
+    if err then
+        return 0, err
+    end
+    return affected or 0, nil
+end
+
+---@param citizenid string
+---@return table|nil rows, string|nil err
+local function fetchQualifications(citizenid)
+    local rows, err = Db.Query(SQL_SELECT_QUALS, { citizenid })
+    if not rows then
+        return nil, err
+    end
+    return rows, nil
+end
+
+---登录/重连时补资质行、写投影、记录对账差异。
+---@param player table QBCore player object
+---@return table|nil summary, string|nil err
+function IdentityMain.EnsurePlayer(player)
+    if type(player) ~= 'table' or type(player.PlayerData) ~= 'table' then
+        return nil, 'no_player'
+    end
+
+    local citizenid = player.PlayerData.citizenid
+    if type(citizenid) ~= 'string' or citizenid == '' then
+        return nil, 'no_citizenid'
+    end
+
+    local legacyRows = IdentityCore.MapLegacyCertificates(player.PlayerData.metadata)
+    local inserted = 0
+    for _, row in ipairs(legacyRows) do
+        local affected = insertQualification(citizenid, row)
+        if affected > 0 then
+            inserted = inserted + 1
+        end
+    end
+
+    local dbRows, err = fetchQualifications(citizenid)
+    if not dbRows then
+        print(('[core-identity] 读取资质失败（cid 尾号 %s）：%s'):format(
+            citizenid:sub(-4), tostring(err)))
+        return nil, err
+    end
+
+    IdentityProjection.Apply(player, dbRows)
+    local diffs, audited = IdentityReconcile.Compare(citizenid, legacyRows, dbRows)
+
+    return {
+        inserted = inserted,
+        qualifications = #dbRows,
+        diffs = #diffs,
+        audited = audited,
+    }
+end
+
+local backfillRunning = false
+
+---全量回填（启动一次；命令可重跑）。分页读 players，禁止 SELECT *。
+---@param reason string 'startup'|'command'
+---@return table|nil summary, string|nil err
+function IdentityMain.RunBackfill(reason)
+    if backfillRunning then
+        return nil, 'already_running'
+    end
+    backfillRunning = true
+
+    local pageSize = tonumber(Config and Config.BackfillPageSize) or PAGE_SIZE_FALLBACK
+    local summary = {
+        scanned = 0,
+        characters_with_quals = 0,
+        qualifications = 0,
+        inserted = 0,
+        failed = 0,
+    }
+    local offset = 0
+    local queryError = nil
+
+    while true do
+        local rows, err = Db.Query(SQL_SELECT_PLAYERS, { pageSize, offset })
+        if not rows then
+            queryError = err or 'query_failed'
+            summary.failed = summary.failed + 1
+            break
+        end
+        if #rows == 0 then
+            break
+        end
+
+        for _, row in ipairs(rows) do
+            summary.scanned = summary.scanned + 1
+            local legacyRows = IdentityCore.MapLegacyCertificates(
+                decodeMetadata(row.metadata))
+            if #legacyRows > 0 then
+                summary.characters_with_quals = summary.characters_with_quals + 1
+            end
+            for _, qual in ipairs(legacyRows) do
+                summary.qualifications = summary.qualifications + 1
+                local affected, insertError = insertQualification(row.citizenid, qual)
+                if insertError then
+                    summary.failed = summary.failed + 1
+                elseif affected > 0 then
+                    summary.inserted = summary.inserted + 1
+                end
+            end
+        end
+
+        offset = offset + #rows
+        if #rows < pageSize then
+            break
+        end
+    end
+
+    -- context_json 只放计数：citizenid / 姓名 / 车牌都不进审计上下文。
+    local _, auditError = Db.Update(SQL_BACKFILL_AUDIT, {
+        'backfill:v4.10',
+        tostring(reason or 'startup'),
+        json.encode(summary),
+    })
+    backfillRunning = false
+
+    return summary, queryError or auditError
+end
+
+AddEventHandler('QBCore:Server:PlayerLoaded', function(player)
+    IdentityMain.EnsurePlayer(player)
+end)
+
+MySQL.ready(function()
+    local summary, err = IdentityMain.RunBackfill('startup')
+    if summary then
+        print(('[core-identity] 回填完成：角色 %d，资质 %d，新写入 %d，失败 %d'):format(
+            summary.scanned, summary.qualifications, summary.inserted, summary.failed))
+    else
+        print(('[core-identity] 回填未执行：%s'):format(tostring(err)))
+    end
+
+    -- 资源 restart 时对在线玩家补一次（启动序列保证 qb-core 已经加载）。
+    local players = (QBCore and QBCore.Players) or {}
+    for _, player in pairs(players) do
+        IdentityMain.EnsurePlayer(player)
+    end
+end)

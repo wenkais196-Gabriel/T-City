@@ -19,6 +19,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(identity): S1 统一身份真相与授权审计（#539）
+  - 新增 `[system]/core-identity`：建 `identity_office` / `identity_qualification` /
+    `authority_audit` 三张表（`v4.10_identity_core.sql` 只 `CREATE TABLE IF NOT EXISTS`，
+    可连跑两次；`ref` 全唯一，office 用 `active_branch` 生成列兜底「每分支最多一个 active」）
+  - 从 `metadata.cert_status` / `metadata.licences` 幂等回填资质（D9）：
+    `driver→drive.light`、`heavy→drive.heavy`、`pilot→air.fixed`、`boat/weapon/hazmat` 原键映射；
+    `held→active`、`unclaimed` 不建行、`suspended/revoked` 原样；`business` 幽灵键不回填；
+    `driver` 标 `grandfathered=1`。`identity_office` 建表但 0 行（D8）
+  - 登录/资源 restart 写 `metadata.identity` 投影；legacy 与新表的 qualification 差异写
+    `authority_audit`（D10，只记录不修正）；控制台 `identity_backfill` / `identity_status`
+  - 行为不变：`identity_authority_mode` 默认 `off`，旧判定一个都不改
+  - 闸门：`tests/unit/layer3_business/test_identity_core.py`（纯函数探针 + 迁移/边界静态契约）、
+    FIT-02 owner 登记（core-identity → `identity_*` / `authority_audit`）
+
 - feat(quest): 欧卡接单/验车集中到「港口货运总站」+ 新建大车车库 `porttruckdepot`
   - 8 条港口任务（钢材/重载/油罐/集装箱/冷藏/冷链 v2/危化/黑市）的首步改为引用常量
     `TRUCK_DEPOT = (900, -3150, 5.0)`，对标「出租车从出租车公司出发 / 公交从总站出发」；

@@ -1,0 +1,48 @@
+-- config.lua — core-identity 的 S1 配置
+--
+-- 决策来源：docs/plan/identity-authority/01-plan.md 的 D8 / D9 / D10（3:0 表决）。
+-- 本文件只放常量，不读 DB、不注册事件；server/identity.lua 的纯函数从这里取映射表。
+
+Config = Config or {}
+
+-- D9：legacy cert_status / licences 的键 → v1 资质目录。
+-- 只映射已有语义的键；`business` 是历史幽灵键（没有对应玩法消费点），不回填。
+Config.QualMap = {
+    driver = 'drive.light',
+    heavy = 'drive.heavy',
+    pilot = 'air.fixed', -- v1 不拆旋翼；air.rotary 留给 S4 的授予路径
+    boat = 'boat',
+    weapon = 'weapon',
+    hazmat = 'hazmat',
+}
+
+-- cert_status 状态 → identity_qualification.status。
+-- `unclaimed` 不产行（没有资质 ≠ 有一条 unclaimed 资质）；未知状态同样不产行。
+Config.CertStatusToQual = {
+    held = 'active',
+    suspended = 'suspended',
+    revoked = 'revoked',
+}
+
+-- 只有这三种 job 在 S1 会被投影成 public_office。
+-- lawyer / ambulance 不是公职：律师是 bar 资质 + 律所组织，医护是服务岗位。
+Config.PublicJobs = {
+    police = 'security',
+    mayor = 'administration',
+    judge = 'legal',
+}
+
+-- 回填分页大小；players 表可能很大，禁止一次 SELECT 全表。
+Config.BackfillPageSize = 500
+
+-- v1 资质目录（kind 的唯一事实源）。添加新资质时先登记这里。
+Config.QuaidCatalog = {
+    ['drive.light'] = { kind = 'permit' },
+    ['drive.heavy'] = { kind = 'permit' },
+    ['drive.bike'] = { kind = 'permit' },
+    ['air.fixed'] = { kind = 'permit' },
+    ['air.rotary'] = { kind = 'permit' },
+    ['boat'] = { kind = 'permit' },
+    ['weapon'] = { kind = 'permit' },
+    ['hazmat'] = { kind = 'permit' },
+}

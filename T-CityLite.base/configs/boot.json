@@ -2,6 +2,7 @@
   "$comment": "启动顺序的唯一事实来源（P2-2）。server.cfg 是 gitignored，只有本地那份知道 exec 了哪几个模块 —— 顺序一旦只活在 cfg 和注释里，换台机器就复现不了。改启动顺序只改这里 + 对应模块 cfg，然后跑 tools/dev/boot_cfg.py --check。",
   "modules": [
     "core.cfg",
+    "identity.cfg",
     "career.cfg",
     "player.cfg",
     "voice.cfg",
