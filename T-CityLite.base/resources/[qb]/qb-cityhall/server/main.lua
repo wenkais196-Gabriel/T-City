@@ -142,8 +142,19 @@ RegisterNetEvent('qb-cityhall:server:requestId', function(item, hall)
     local itemInfo = cityhall.licenses[item]
     if not itemInfo then return end
 
+    local certType = type(itemInfo.metadata) == 'string' and itemInfo.metadata or nil
+
+    local function fail(reason, notify)
+        -- 不打印 citizenid：requestId 本身能定位到请求，item + reason 足够排查。
+        print(('[qb-cityhall] requestId failed item=%s reason=%s'):format(item, reason))
+        if notify then
+            TriggerClientEvent('QBCore:Notify', src, notify, 'error', 5000)
+        end
+    end
+
     -- 对于证件类物品，先检查背包是否已有实体证件（防止重复申领）
-    if itemInfo.metadata then
+    local licenseStatus = nil
+    if certType then
         local items = Player.PlayerData.items
         if items then
             for _, invItem in pairs(items) do
@@ -154,28 +165,24 @@ RegisterNetEvent('qb-cityhall:server:requestId', function(item, hall)
                 end
             end
         end
-    end
 
-    -- 首次申领：如果玩家没有权限，本次购买同时授予权限
-    -- 🔧 P1 修复: 委托给 custom-certificates 统一管理（不再手写 metadata）
-    if itemInfo.metadata then
-        local licences = Player.PlayerData.metadata['licences']
-        if licences and not licences[itemInfo.metadata] then
-            -- 检查状态（suspended/revoked 由 GrantLicense 内部校验）
-            local success, msg = exports['custom-certificates']:GrantLicense(src, itemInfo.metadata)
-            if not success then
-                TriggerClientEvent('QBCore:Notify', src, msg or '授权失败', 'error', 5000)
-                return
-            end
+        -- ① 状态校验必须在扣费之前：revoked/suspended 是执法/发证机关的状态，
+        --    市政厅是自助路径，不能现金买回（恢复只能走 reinstate / 补办）。
+        licenseStatus = exports['custom-certificates']:GetLicenseStatus(src, certType)
+        if licenseStatus == 'suspended' or licenseStatus == 'revoked' then
+            fail(('license_%s_use_reinstate'):format(licenseStatus),
+                ('%s is %s — contact police / reinstatement'):format(itemInfo.label, licenseStatus))
+            return
         end
     end
 
-    -- cost 为 0 是合法的（免费项目）：P1-5 之后 RemoveMoney(0) 返回 false（金额必须 > 0），
-    -- 不判这一下会把免费项目卡成"钱不够"。
-    if (tonumber(itemInfo.cost) or 0) > 0 then
-        if not Player.Functions.RemoveMoney('cash', itemInfo.cost, 'cityhall id') then
-            TriggerClientEvent('QBCore:Notify', src,
-                ('You don\'t have enough money on you, you need %s cash'):format(itemInfo.cost), 'error')
+    -- ② 扣费：cost 为 0 是合法的（免费项目）。P1-5 之后 RemoveMoney(0) 返回 false
+    --    （金额必须 > 0），不判这一下会把免费项目卡成"钱不够"。
+    local cost = tonumber(itemInfo.cost) or 0
+    if cost > 0 then
+        if not Player.Functions.RemoveMoney('cash', cost, 'cityhall id') then
+            fail('insufficient_money',
+                ('You don\'t have enough money on you, you need %s cash'):format(cost))
             return
         end
     end
@@ -230,36 +237,46 @@ RegisterNetEvent('qb-cityhall:server:requestId', function(item, hall)
         info.serial = ('cert-hazmat-%s'):format(Player.PlayerData.citizenid)
         info.citizenid = Player.PlayerData.citizenid
     else
+        if cost > 0 then
+            Player.Functions.AddMoney('cash', cost, 'cityhall-unknown-item-refund')
+        end
+        fail('unknown_item')
         return false
     end
 
+    -- ③ 发物：失败必须把刚扣的钱退回去。
     if not exports['qb-inventory']:AddItem(source, item, 1, false, info, 'qb-cityhall:server:requestId') then
-        -- 退款
-        Player.Functions.AddMoney('cash', itemInfo.cost, 'cityhall-refund')
-        TriggerClientEvent('QBCore:Notify', src, 'Failed to add certificate — $' .. itemInfo.cost .. ' refunded', 'error', 5000)
+        if cost > 0 then
+            Player.Functions.AddMoney('cash', cost, 'cityhall-refund')
+        end
+        fail('add_item_failed',
+            ('Failed to add %s — $%s refunded'):format(itemInfo.label, cost))
         return
     end
 
-    -- 买证 = 实物 + 元数据两步。第二步（licences/cert_status 标志）漏了的话，
-    -- `custom-certificates:HasLicense` 永远读到 false：玩家手里有证件照片，
-    -- 却接不了要求 heavy/hazmat 的工作（欧卡 12 条模板都挂在 min_license 上）。
-    local certType = type(itemInfo.metadata) == 'string' and itemInfo.metadata or nil
-    if certType then
+    -- ④ 授权：只有首次申领（unclaimed / 缺省）才需要。held 是补办实体卡，
+    --    再调 GrantLicense 必然 already_held；suspended/revoked 已在 ① 拒绝。
+    --    授权失败必须退物 + 退款，玩家不能「有卡无证」或「钱没了」。
+    if certType and licenseStatus ~= 'held' then
         local ok, granted, err = pcall(function()
             return exports['custom-certificates']:GrantLicense(source, certType)
         end)
         if not ok or granted ~= true then
-            print(('[qb-cityhall] 发证元数据失败 item=%s type=%s err=%s'):format(
-                tostring(item), tostring(certType),
-                tostring(ok and err or granted)))
-        else
-            TriggerClientEvent('custom-certificates:client:ForceRefreshCache', source)
+            exports['qb-inventory']:RemoveItem(source, item, 1, false, 'qb-cityhall:grant-rollback')
+            if cost > 0 then
+                Player.Functions.AddMoney('cash', cost, 'cityhall-grant-refund')
+            end
+            fail(('grant_failed:%s'):format(tostring(ok and err or granted)),
+                'Failed to register license — item and payment rolled back')
+            return
         end
+        TriggerClientEvent('custom-certificates:client:ForceRefreshCache', source)
     end
 
+    -- ⑤ 成功只发一次通知。
     TriggerClientEvent('qb-inventory:client:ItemBox', src, QBCore.Shared.Items[item], 'add')
     TriggerClientEvent('QBCore:Notify', src,
-        ('You have received your %s for $%s'):format(itemInfo.label, itemInfo.cost), 'success', 5000)
+        ('You have received your %s for $%s'):format(itemInfo.label, cost), 'success', 5000)
 end)
 
 local driverTestCooldown = {}

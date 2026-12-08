@@ -264,6 +264,16 @@ uv run --with pytest python -m pytest tests/architecture/test_cross_resource_wri
 
 ## S4 — 资质/许可统一 + 授予路径修复
 
+> **S4 已拆成两半（2026-12-08）**
+>
+> - **S4a（#542 前半，wip）**：只修「授予路径」——`custom-certificates` 的 `GrantLicense`
+>   拒绝 `suspended/revoked`，`qb-cityhall` 的 `requestId` 改成 状态校验 → 扣费 → 发物 → 授权
+>   （任一步失败回滚），`IssueCertificate` 不再忽略状态写入结果。不改存储模型、不建
+>   identity qualification 服务。测试：
+>   `T-CityLite.base/tests/unit/layer3_business/test_cert_grant_paths.py`。
+> - **S4b（#542 剩余，todo）**：本片任务 1、3–7 —— 资质收敛到 `identity_qualification`、
+>   skill/permit 目录、`driver` 迁移、执行点接投影。
+
 ### 目标
 
 把 `licences` / `cert_status` / `players.certs` / `metadata.qualifications` 收敛为
@@ -294,8 +304,8 @@ uv run --with pytest python -m pytest tests/architecture/test_cross_resource_wri
 ### 任务
 
 1. 统一写入：`Grant/Revoke/Suspend/Reinstate` 只走 identity service；custom-certificates 变成适配器。
-2. 修 `qb-cityhall`：先扣费再授权，失败回滚；`GrantLicense` 拒绝 `suspended/revoked`；
-   已 `revoked` 只能走 `reinstate`（带操作者/理由）。
+2. **（S4a）** 修 `qb-cityhall`：状态校验 → 先扣费 → 发物 → 授权，任一步失败回滚；
+   `GrantLicense` 拒绝 `suspended/revoked`；已 `revoked` 只能走 `reinstate`（带操作者/理由）。
 3. 修 `custom-career.AddPlayerCert`：不再直接写 `players.certs`/`licences`；转调 identity。
 4. `skill`/`permit` 目录落地（先 `drive.light`、`drive.heavy`、`air.fixed`、`air.rotary`、`weapon`、
    `mining`、`fish`）；`business` 幽灵键删除或登记为未使用。

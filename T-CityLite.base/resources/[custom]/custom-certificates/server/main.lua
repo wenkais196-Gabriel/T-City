@@ -102,7 +102,12 @@ local function GrantLicense(source, certType)
 
     local currentStatus = certStatus[certType] or 'unclaimed'
     if currentStatus == 'held' then
-        return false, ('player already holds %s license'):format(certType)
+        return false, 'already_held'
+    end
+    -- 已吊销/暂停的证只能由 ReinstateLicense 恢复（执法/发证机关操作）；
+    -- 市政厅、商店、任务奖励都是自助路径，不能把 revoked/suspended 买回 held。
+    if currentStatus == 'suspended' or currentStatus == 'revoked' then
+        return false, ('license_%s_use_reinstate'):format(currentStatus)
     end
 
     return SetLicenseStatus(source, certType, 'held')
@@ -260,9 +265,12 @@ local function IssueCertificate(source, certType)
         return false, 'failed to add certificate item — $%s refunded'
     end
 
-    -- 如果之前是 unclaimed，更新状态为 held
+    -- 如果之前是 unclaimed，更新状态为 held；状态没写成功就不能返回成功
     if status == 'unclaimed' then
-        SetLicenseStatus(source, certType, 'held')
+        local ok, err = SetLicenseStatus(source, certType, 'held')
+        if not ok then
+            return false, err or 'failed to update license status'
+        end
     end
 
     TriggerClientEvent('qb-inventory:client:ItemBox', source, QBCore.Shared.Items[itemName], 'add')
