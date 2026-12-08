@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(euro): 交付校验不再调客户端原生 —— `validate_delivery_arrival` 的 `require_trailer`
+  分支直接调 `GetVehicleTrailerVehicle(veh)`，这是客户端原生，服务端恒为 nil，抛
+  `attempt to call a nil value` → 校验器整体算失败，**欧卡所有带挂车的单都交不了货**
+  （真机日志：`validator failed: validate_delivery_arrival | Validator error: …:1241`）。
+  改为查 `QuestEntityRegistry` 的挂车登记（实体存在且未回收即视为还在），并把
+  另一处靠 `type(GetVehicleTrailerVehicle) == 'function'` 空转的换柜检查删掉。
+  新增架构护栏 `tests/architecture/test_server_native_guard.py`：server 侧不许出现
+  客户端原生（GetVehicleTrailerVehicle / IsVehicleAttachedToTrailer），反向注入必红。
+  0 新 net event / 0 新表。
 - fix(license): 执照目录补齐 `hazmat` + 市政厅买证真正写元数据 —— S6c 的危险品货单查
   `HasLicense(src, 'hazmat')`，但 `custom-certificates` 的发证白名单只有
   driver/pilot/boat/heavy/weapon，`GrantLicense` 永远返回「invalid certificate type」，
