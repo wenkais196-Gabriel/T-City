@@ -195,11 +195,11 @@ local function CargoHudDockHint()
     if not ok or not coords then return nil end
     local inside, aligned, delta, shortfall = QuestPlacementDockState(
         coords, GetEntityHeading(entity), zone)
-    if aligned and inside then return '已对齐，倒进去' end
+    if aligned and inside then return '在泊位内 · 可直接卸货' end
 
     local deg = math.floor(delta + 0.5)
-    if inside then return ('对齐 %d°'):format(deg) end
-    return ('对齐 %d° · 进泊位还差 %.1f m'):format(deg, shortfall)
+    if inside then return ('在泊位内 · 车头偏 %d°（不影响卸货）'):format(deg) end
+    return ('进泊位还差 %.1f m · 车头偏 %d°'):format(shortfall, deg)
 end
 
 local function CargoHudHint(view, damagePct)

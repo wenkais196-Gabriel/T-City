@@ -376,12 +376,10 @@ RegisterNetEvent('quest:server:placementComplete', function(questId, stepId, pla
         end
     end
 
-    if inside and not aligned then
-        -- 只提示、不解冻、不回收：让玩家原地把车摆正后重新触发（客户端重新判定会再发一次）。
-        TriggerClientEvent('QBCore:Notify', src,
-            ('车没摆正：还差 %.0f 度（需要 %.0f° 以内）'):format(delta, DOCK_ALIGN_TOLERANCE_DEG),
-            'error')
-        return
+    -- 朝向只作提示，不再拦交付（2026-12-08 玩家要求：落在区内就算卸好，
+    -- 「摆正」是体验分而不是门槛 —— 半挂在新手手里 20° 的容差根本对不齐）。
+    if not aligned then
+        print(('[quest-placement] ℹ️ 进了泊位但没摆正：差 %.0f°（不拦，仅记录）'):format(delta))
     end
 
     if not inside then
