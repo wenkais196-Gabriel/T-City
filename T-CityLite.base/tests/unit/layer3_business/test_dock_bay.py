@@ -405,3 +405,41 @@ def test_client_two_color_state_is_rejected(tmp_path: Path) -> None:
     problems = _color_problems(_client_results(tmp_path, mutant))
     assert any("只有 2 种状态" in item for item in problems), (
         "客户端只保留两色（琥珀分支被删）却没被测试抓到：\n" + "\n".join(problems))
+
+
+# ── 泊位必须画得出来：type 1 是圆，不能拿来画矩形 ──────────────────────────
+
+
+def _marker_problems(text: str) -> list[str]:
+    problems: list[str] = []
+    # 单个 DrawMarker 传 (length, width) 只会画出圆盘（真机：一坨直径 14 m 的绿）
+    if "zone.length, zone.width, 1.0" in text:
+        problems.append("仍然用一个 DrawMarker 传 (length, width) —— type 1 是圆，画不出矩形")
+    # 必须有点阵：DockLocalToWorld + 多处 DrawMarker
+    if "DockLocalToWorld" not in text:
+        problems.append("没有局部坐标→世界坐标的转换（点阵拼不出旋转矩形）")
+    if text.count("DrawMarker(") < 6:
+        problems.append("DrawMarker 调用太少，看不出是点阵拼的矩形")
+    # 角柱让朝向可读
+    if "0.5, 0.5, 2.4" not in text:
+        problems.append("没有四角立柱（远处看不出长轴朝向）")
+    return problems
+
+
+def test_dock_marker_is_built_from_marker_grid():
+    text = (QUEST / "client/quest_entity_placement.lua").read_text(encoding="utf-8")
+    problems = _marker_problems(text)
+    assert not problems, "\n".join(problems)
+
+
+def test_single_big_marker_is_rejected():
+    text = (QUEST / "client/quest_entity_placement.lua").read_text(encoding="utf-8")
+    broken = text.replace(
+        "    local halfLength = zone.length / 2\n    local halfWidth = zone.width / 2",
+        "    DrawMarker(1, zone.x, zone.y, z, 0,0,0, 0,0,zone.heading,"
+        " zone.length, zone.width, 1.0, r,g,b,110,false,false,0,false,nil,nil,false)\n"
+        "    local halfLength = zone.length / 2\n    local halfWidth = zone.width / 2",
+        1,
+    )
+    assert broken != text, "反向控制没生效"
+    assert _marker_problems(broken), "塞回单个大 marker 却没被抓住"
