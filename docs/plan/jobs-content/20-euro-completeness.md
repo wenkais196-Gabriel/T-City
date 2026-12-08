@@ -120,7 +120,74 @@ manifest = {
 | 玩家 | 「代运」转移货单（押金随单）；劫货仅对 `police_seized` 与新增黑市单开放 | `custom-crime` |
 | 市场 | 供给指数 ±5% 上限，冷链缺货涨价 | 新增 export（§5） |
 
-## 9. 切片计划
+## 9. 实施记录（S6a–S6f）
+
+> 本片（S6f，issue #589）把 S6a–S6e 的代码、数值与文档收口。PR 编号来自 git 历史；
+> S6f 的 PR 号由 Hermes 合并时回填。
+
+### 9.1 切片与事实源
+
+| 片 | issue | PR | 事实源文件 | 状态 |
+|---|---|---|---|---|
+| **S6a** | #584 | #590 | `resources/[custom]/custom-quest/server/quest_logistics_validators.lua`（BuildManifest / ComputeAcceptance / ComputeSettlement）、`resources/[custom]/custom-quest/server/quest_manager.lua`（押金终结路径）、`resources/[custom]/custom-quest/server/quest_settle.lua`（账单行） | ✅ |
+| **S6b** | #585 | #591 | `resources/[custom]/custom-quest/server/quest_logistics_cargo.lua`、`resources/[custom]/custom-market/server/main.lua`（GetSupply / InjectSupply）、`resources/[custom]/custom-quest/server/quest_logistics_validators.lua`（OutletBaseAmount） | ✅ |
+| **S6c** | #586 | #592 | `resources/[custom]/custom-quest/server/quest_logistics_validators.lua`（超载罚款 / 保险）、`resources/[custom]/custom-quest/server/quest_manager.lua`（hazmat 接单校验）、`resources/[custom]/custom-quest/server/quest_logistics_city.lua`（路检） | ✅ |
+| **S6d** | #587 | #593（+ NUI 产物 #594） | `resources/[custom]/custom-quest/server/quest_logistics_tiers.lua`、`resources/[custom]/custom-quest/config/quests/quest_logistics.lua`（3 条 `euro_v2_*`）、手机 JobBoard / 职业档案 | ✅ |
+| **S6e** | #588 | #595 | `resources/[custom]/custom-quest/server/quest_logistics_city.lua`（路检 / heat / 代运 / 劫货）、`resources/[custom]/custom-quest/client/quest_logistics_client.lua`（PVE 挂车隔离）、`custom-police` 既有 `police:server:autoAlert` | ✅ |
+| **S6f** | #589 | 本 PR（编号待回填） | `resources/[custom]/custom-quest/config/quests/quest_logistics.lua`（travelMin / par / hard / money）、`tools/dev/quest_econ.py`（口径注释）、`tests/architecture/test_euro_manifest_guard.py`、`tests/architecture/test_quest_economy.py` | ✅（真机首跑待回填） |
+
+### 9.2 S6f 标定口径
+
+**设计速度 50 km/h × 实测折算 0.60 = 有效 30 km/h（8.333 m/s）。**
+
+- 路线：地址池模板取候选地址的**期望单程**（各候选直线距离均值）× 1.4 绕路系数；
+  固定目的地模板取 `destCoords` 直线距离 × 1.4。地址池的 `destCoords` 只是兜底占位，
+  运行时会被 `address_pools.lua` 的随机地址替换，不能按它标定。
+- 整趟 `travelMin` = 路线 ÷ 30 km/h + 各步 `duration` + 25 s 接单/结算开销。
+  带返程步骤的模板（冷链、多站快递）把返程计入 `travelMin`（玩家要跑完才算结束）。
+- `par_min` 只算「绑定完成 → 最后一个交付校验」的交付段（不含返程），向上取整；
+  `hard_limit_min` = par × 5/3（`BuildManifest` 的既有默认比例）。
+
+| 模板 | 路线 | travelMin | par / hard | money（中位） | 目标 $/h |
+|---|---|---|---|---|---|
+| `euro_trucking_steel` | sandy_shores_rural 期望单程 9.72 km | 20.1 | 20 / 34 | $670–738 | 低技能 2,100 |
+| `euro_trucking_heavy_trailer` | paleto_bay_north 期望单程 11.03 km | 22.7 | 23 / 39 | $1,350–1,488 | 中技能 3,750 |
+| `euro_fuel_tanker` | paleto_bay_north 期望单程 10.68 km | 22.1 | 22 / 37 | $1,310–1,452 | 中技能 3,750 |
+| `euro_container_haul` | sandy_shores_rural 期望单程 9.73 km | 20.1 | 20 / 34 | $1,195–1,317 | 中技能 3,750 |
+| `euro_car_transport` | paleto_bay_north 期望单程 9.44 km | 19.6 | 20 / 34 | $1,165–1,285 | 中技能 3,750 |
+| `euro_refrigerated` | 去程 11.03 km + 返程 11.10 km | 45.0 | 23 / 39 | $2,670–2,956 | 中技能 3,750 |
+| `euro_oversized_construction` | sandy_shores_rural 期望单程 6.04 km（≥3 km 的 6 个候选） | 12.8 | 13 / 22 | $985–1,085 | 毛 4,850；扣中位超载罚款 ≈$360 后净 ≈3,170 |
+| `euro_timber_haul` | port_logistics 期望单程 10.88 km | 22.4 | 22 / 37 | $1,330–1,470 | 中技能 3,750 |
+| `euro_multi_stop_courier` | 去程 0.64 km + 返程 0.59 km | 3.3 | 2 / 4 | $110–122 | 低技能 2,100 |
+| `euro_v2_reefer` | 码头冷库 → 佩立托湾 12.89 km | 26.4 | 26 / 44 | $1,570–1,730 | 中技能 3,750 |
+| `euro_v2_hazmat` | 港口油库 → 桑迪海岸 8.71 km | 18.1 | 18 / 30 | $1,075–1,187 | 中技能 3,750 |
+| `euro_v2_blackmarket` | 港口货场 → 城外仓库 11.34 km | 23.4 | 23 / 39 | $1,390–1,536 | 中技能 3,750 |
+
+三条 `euro_v2_*` 的受闸口径是**基础运费**；S6d 档位系数（×1.05/1.10/1.15）与
+`police_seized` 的 1.5× 黑市价在结算时另计，不进 `quest_econ` 的 $/h 判定。
+
+### 9.3 回归护栏
+
+- `tests/architecture/test_euro_manifest_guard.py`：12 条欧卡模板的
+  `par_min < hard_limit_min`、`units > 0`、`weight_kg` 不超过 `class_limits` 的车型上限
+  （唯一豁免是显式 `overload_allowed = true`，目前只有超大件）。
+- 反向校验：把真实模板改成 `hard_limit_min < par_min`、`units = 0`、超重且删掉
+  `overload_allowed`，护栏必须报错（用例名带 `rejects`，计入 gate_coverage 的自证）。
+- `tests/architecture/test_quest_economy.py` 增加 12 条欧卡 `travelMin` 标定快照；
+  反向注入 `travelMin = 1` 或删掉字段，$/h 必须越带。
+
+### 9.4 遗留项
+
+| # | 项 | 现状 | 下一步 |
+|---|---|---|---|
+| 1 | 真机首跑回填 | 本轮是「设计速度 × 0.60」的标定，不是逐条真机计时 | 首跑后取结算日志 `用时=x.x 分钟` 的 3 次中位数，回填 `travelMin` / par / hard |
+| 2 | 劫货接 `custom-crime` | S6e 只有 `/hijackcargo` + `HijackLogisticsCargo` export；PVE / 黑市隔离已生效 | 接撬锁/持械等实体交互与通缉联动（新 net event 需登记预算） |
+| 3 | 玩家乘客 / 跟车 | 欧卡货单没有玩家搭车席位（载人玩法仍属 taxi / bus） | 另开切片，不在 S6 范围 |
+| 4 | 黑市价格表 | `BLACK_MARKET_MULTIPLIER = 1.5` 是过渡常量 | 有独立行情后再拆价格表；当前不进 $/h 受闸口径 |
+| 5 | class 11 小车超载 | steel / refrigerated 允许 class 11，但 `class_limits[11] = 8000`，24 t / 12 t 货必然超载 | 本轮中位口径按 class 10 主车型（无超载）；是否保留「小车高罚款」选择需真机确认 |
+| 6 | 超大件毛利率贴上沿 | 毛 4,850 $/h 在 4,500+400 容差内，是为了覆盖中位超载罚款 | 若后续下调罚款或改载重上限，同步下调 money |
+
+## 10. 切片计划
 
 | 片 | 内容 | 判据 | 依赖 | 规模 |
 |---|---|---|---|---|
@@ -129,18 +196,18 @@ manifest = {
 | **S6c** | 风险：超载罚款 + 危险品许可 + 保险勾选 | 6 | S6a | 1 PR |
 | **S6d** | 身份：`trucker` 键统一 + 四档解锁 + 手机 JobBoard/档案展示 + 3 条 `euro_v2_*` | 5 | S6a | 1 PR |
 | **S6e** | 城市关系：路检/罚没/代运 + 劫货接入 | 7 | S6b、S6c | 1–2 PR |
-| **S6f** | 真机标定：按实测给 9 条模板填 `travelMin` + 数值重平衡 + 文档收口 | 全部 | S6a–S6e | 1 PR |
+| **S6f** | 标定与收口：按地址池期望路线 ×（50 km/h × 0.60）填 12 条 `travelMin` + 数值重平衡 + 文档收口 | 全部 | S6a–S6e | 1 PR |
 
 每片验收：`quest_econ --check` 在带内 + 探针正反用例 + 真机一条线 + 反向注入。
 
-## 10. 不做
+## 11. 不做
 
 - 不做真实油耗/轮胎磨损；不做挂车物理改装；
 - 不做「雇 AI 司机车队挂机印钞」；
 - 不把现有 9 条改成新结构（只加字段/加账单行）；
 - 不做跨城地图扩展。
 
-## 11. 三方草稿自查差异（留档）
+## 12. 三方草稿自查差异（留档）
 
 | 主题 | Hermes | CC | Anti |
 |---|---|---|---|

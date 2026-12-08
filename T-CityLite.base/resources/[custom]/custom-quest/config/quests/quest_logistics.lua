@@ -53,9 +53,14 @@ return {
             rental_deposit = 500,
         },
         rewards = {
-            money = { type = 'bank', min = 100, max = 120 },
+            -- S6f 重平衡：低技能带中位 2,100 $/h × 20.1 min ≈ $704（原 $100–120 是按兜底
+            -- 目的地估的 3.2 min，实际地址池单程 ≈9.7 km）。
+            money = { type = 'bank', min = 670, max = 738 },
             rep = { trucker = 50 },
         },
+        -- S6f 标定：sandy_shores_rural 7 个候选地址期望单程 9.72 km ÷ 30 km/h
+        -- + 交互 14 s + 开销 25 s ≈ 20.1 min。
+        travelMin = 20.1,
         -- S6a 货单（服务端事实源）：接单绑定时生成，交付步按件数/品质/时限验收。
         logistics_manifest = {
             cargo = 'steel_coil',
@@ -67,8 +72,9 @@ return {
             class_limits = { [10] = 32000, [11] = 8000 },
             hazard = 0,
             quality = 100,
-            par_min = 12,
-            hard_limit_min = 20,
+            -- S6f：交付段 9.72 km ÷ 30 km/h + 装卸交互 ≈ 19.6 min → par 20；hard = par × 5/3。
+            par_min = 20,
+            hard_limit_min = 34,
             consignee = 'market',
         },
         steps = {
@@ -170,9 +176,13 @@ return {
             rental_deposit = 1200,
         },
         rewards = {
-            money = { type = 'bank', min = 220, max = 260 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 22.7 min ≈ $1,419。
+            money = { type = 'bank', min = 1350, max = 1488 },
             rep = { trucker = 120 },
         },
+        -- S6f 标定：paleto_bay_north 7 个候选地址期望单程 11.03 km ÷ 30 km/h
+        -- + 交互 10 s + 开销 25 s ≈ 22.7 min。
+        travelMin = 22.7,
         logistics_manifest = {
             cargo = 'bridge_girder',
             units = 1,
@@ -181,8 +191,9 @@ return {
             class_limits = { [10] = 44000 },
             hazard = 0,
             quality = 100,
-            par_min = 20,
-            hard_limit_min = 30,
+            -- S6f：交付段 11.03 km ÷ 30 km/h + 交互 ≈ 22.1 min → par 23；hard = par × 5/3。
+            par_min = 23,
+            hard_limit_min = 39,
             consignee = 'market',
         },
         -- v0.10: trailer 回收由 placement 节点 + QuestEntityRegistry (on_leave 延迟回收) 管理
@@ -467,6 +478,17 @@ return {
 
     -- ══════════════════════════════════════════════════════════
     -- 🚛 欧卡扩展 — 第 1 批：7 个新运输任务 (v0.8a)
+    --
+    -- S6f 标定口径（#589）：模板顶层 `travelMin` = 整趟分钟数，quest_econ 直接取它，
+    -- 不再按「步骤间直线距离 ÷ 54 km/h」估算。计算口径统一如下：
+    --   路线 = 地址池候选地址的期望单程（直线距离均值）× 1.4 绕路系数；
+    --          固定目的地的模板用 destCoords 直线距离 × 1.4。
+    --   有效速度 = 设计速度 50 km/h × 实测折算系数 0.60 = 30 km/h（8.333 m/s）。
+    --   整趟分钟 = 路线 ÷ 30 km/h + 各步 duration 之和 + 25 s 接单/结算固定开销。
+    --   `par_min` 只算「绑定完成 → 最后一个交付校验」的交付段（不含返程），向上取整；
+    --   `hard_limit_min` = par × 5/3（BuildManifest 的既有默认比例）。
+    -- 地址池模板的 destCoords 只是兜底占位，运行时会被 address_pools 里的随机地址替换，
+    -- 所以标定必须按池内候选地址的期望值算，不能按兜底坐标算。
     -- ══════════════════════════════════════════════════════════
 
     -- ==========================================================
@@ -489,9 +511,13 @@ return {
             rental_deposit = 1500,
         },
         rewards = {
-            money = { type = 'bank', min = 260, max = 300 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 22.1 min ≈ $1,381。
+            money = { type = 'bank', min = 1310, max = 1452 },
             rep = { trucker = 180 },
         },
+        -- S6f 标定：paleto_bay_north 7 个候选地址期望单程 10.68 km ÷ 30 km/h
+        -- + 交互 17 s + 开销 25 s ≈ 22.1 min。
+        travelMin = 22.1,
         logistics_manifest = {
             cargo = 'aviation_fuel',
             units = 1,
@@ -500,13 +526,14 @@ return {
             class_limits = { [10] = 34000 },
             hazard = 2,
             quality = 100,
-            par_min = 20,
-            hard_limit_min = 30,
+            -- S6f：交付段 10.68 km ÷ 30 km/h + 交互 ≈ 21.5 min → par 22；hard = par × 5/3。
+            par_min = 22,
+            hard_limit_min = 37,
             consignee = 'market',
         },
-        -- v0.8: 时效 + 货物损伤配置
+        -- v0.8: 时效 + 货物损伤配置（time_limit_min 与 manifest.par_min 保持同一口径）
         logistics_ext = {
-            time_limit_min = 20,
+            time_limit_min = 22,
             early_bonus_pct = 25,
             late_penalty_pct = 10,
             cargo_fragile = true,
@@ -632,9 +659,13 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 80, max = 100 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 20.1 min ≈ $1,256。
+            money = { type = 'bank', min = 1195, max = 1317 },
             rep = { trucker = 80 },
         },
+        -- S6f 标定：sandy_shores_rural 7 个候选地址期望单程 9.73 km ÷ 30 km/h
+        -- + 交互 14 s + 开销 25 s ≈ 20.1 min。
+        travelMin = 20.1,
         logistics_manifest = {
             cargo = 'container_goods',
             units = 1,
@@ -643,12 +674,13 @@ return {
             class_limits = { [10] = 30000 },
             hazard = 0,
             quality = 100,
-            par_min = 15,
-            hard_limit_min = 25,
+            -- S6f：交付段 9.73 km ÷ 30 km/h + 交互 ≈ 19.6 min → par 20；hard = par × 5/3。
+            par_min = 20,
+            hard_limit_min = 34,
             consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 15,
+            time_limit_min = 20,
             early_bonus_pct = 15,
             late_penalty_pct = 8,
             cargo_fragile = false,
@@ -774,9 +806,13 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 140, max = 160 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 19.6 min ≈ $1,225。
+            money = { type = 'bank', min = 1165, max = 1285 },
             rep = { trucker = 120 },
         },
+        -- S6f 标定：paleto_bay_north 7 个候选地址期望单程 9.44 km ÷ 30 km/h
+        -- + 交互 16 s + 开销 25 s ≈ 19.6 min。
+        travelMin = 19.6,
         logistics_manifest = {
             cargo = 'vehicles',
             units = 4,
@@ -785,12 +821,13 @@ return {
             class_limits = { [10] = 12000 },
             hazard = 0,
             quality = 100,
-            par_min = 18,
-            hard_limit_min = 30,
+            -- S6f：交付段 9.44 km ÷ 30 km/h + 交互 ≈ 19.0 min → par 20；hard = par × 5/3。
+            par_min = 20,
+            hard_limit_min = 34,
             consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 18,
+            time_limit_min = 20,
             early_bonus_pct = 20,
             late_penalty_pct = 10,
             cargo_fragile = true,
@@ -916,9 +953,13 @@ return {
             min_license = 'driver',
         },
         rewards = {
-            money = { type = 'bank', min = 1500, max = 1700 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 45.0 min ≈ $2,813。
+            money = { type = 'bank', min = 2670, max = 2956 },
             rep = { trucker = 60 },
         },
+        -- S6f 标定：单程 11.03 km（码头 → 葡萄籽镇）+ 返程 11.10 km，合计 22.13 km
+        -- ÷ 30 km/h + 交互 17 s + 开销 25 s ≈ 45.0 min。返程计入 $/h，不计入 par。
+        travelMin = 45.0,
         logistics_manifest = {
             cargo = 'fresh_produce',
             units = 1,
@@ -928,12 +969,13 @@ return {
             hazard = 1,
             temp_c = -18,
             quality = 100,
-            par_min = 15,
-            hard_limit_min = 25,
+            -- S6f：交付段 11.03 km ÷ 30 km/h + 装卸 ≈ 22.2 min → par 23；hard = par × 5/3。
+            par_min = 23,
+            hard_limit_min = 39,
             consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 15,
+            time_limit_min = 23,
             early_bonus_pct = 30,
             late_penalty_pct = 15,
             cargo_fragile = true,
@@ -1042,9 +1084,15 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 160, max = 180 },
+            -- S6f 重平衡：这趟天生超载 20 t，中位罚款 ≈ 20 t × 6.0 km × $3 ≈ $360（S6c）。
+            -- 毛收入按 4,850 $/h × 12.8 min ≈ $1,035；扣掉中位罚款后净额 ≈ 3,170 $/h，
+            -- 仍在中技能带内（毛 $/h 贴近带上沿是这条的已知代价，不是漏标定）。
+            money = { type = 'bank', min = 985, max = 1085 },
             rep = { trucker = 250 },
         },
+        -- S6f 标定：sandy_shores_rural 6 个满足 ≥3 km 的候选地址期望单程 6.04 km
+        -- ÷ 30 km/h + 交互 20 s + 开销 25 s ≈ 12.8 min。
+        travelMin = 12.8,
         logistics_manifest = {
             cargo = 'bridge_beam',
             units = 1,
@@ -1052,14 +1100,17 @@ return {
             -- 超大件：80 t 货对 60 t 法定载重 —— 这趟天生超载 20 t，罚款是已知成本。
             max_weight_kg = 60000,
             class_limits = { [10] = 60000 },
+            -- S6f 护栏豁免：设计内超载（罚款照扣），不是载重上限配错。
+            overload_allowed = true,
             hazard = 0,
             quality = 100,
-            par_min = 25,
-            hard_limit_min = 40,
+            -- S6f：交付段 6.04 km ÷ 30 km/h + 吊装交互 ≈ 12.3 min → par 13；hard = par × 5/3。
+            par_min = 13,
+            hard_limit_min = 22,
             consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 25,
+            time_limit_min = 13,
             early_bonus_pct = 20,
             late_penalty_pct = 10,
             cargo_fragile = true,
@@ -1185,9 +1236,13 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 70, max = 80 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 22.4 min ≈ $1,400。
+            money = { type = 'bank', min = 1330, max = 1470 },
             rep = { trucker = 70 },
         },
+        -- S6f 标定：port_logistics 7 个候选地址期望单程 10.88 km ÷ 30 km/h
+        -- + 交互 14 s + 开销 25 s ≈ 22.4 min。
+        travelMin = 22.4,
         logistics_manifest = {
             cargo = 'timber',
             units = 1,
@@ -1196,12 +1251,13 @@ return {
             class_limits = { [10] = 30000 },
             hazard = 0,
             quality = 100,
-            par_min = 18,
-            hard_limit_min = 30,
+            -- S6f：交付段 10.88 km ÷ 30 km/h + 交互 ≈ 21.9 min → par 22；hard = par × 5/3。
+            par_min = 22,
+            hard_limit_min = 37,
             consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 18,
+            time_limit_min = 22,
             early_bonus_pct = 15,
             late_penalty_pct = 8,
             cargo_fragile = false,
@@ -1342,9 +1398,13 @@ return {
             rental_deposit = 500,
         },
         rewards = {
-            money = { type = 'bank', min = 900, max = 1000 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 26.4 min ≈ $1,650（熟练档 ×1.05 另乘）。
+            money = { type = 'bank', min = 1570, max = 1730 },
             rep = { trucker = 90 },
         },
+        -- S6f 标定：码头冷库 → 佩立托湾诊所 12.89 km ÷ 30 km/h
+        -- + 交互 14 s + 开销 25 s ≈ 26.4 min。
+        travelMin = 26.4,
         logistics_manifest = {
             cargo = 'frozen_goods',
             units = 1,
@@ -1354,8 +1414,9 @@ return {
             hazard = 1,
             temp_c = -18,
             quality = 100,
-            par_min = 15,
-            hard_limit_min = 25,
+            -- S6f：交付段 12.89 km ÷ 30 km/h + 装卸 ≈ 25.9 min → par 26；hard = par × 5/3。
+            par_min = 26,
+            hard_limit_min = 44,
             consignee = 'market',
         },
         steps = {
@@ -1451,9 +1512,13 @@ return {
             rental_deposit = 1500,
         },
         rewards = {
-            money = { type = 'bank', min = 700, max = 800 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 18.1 min ≈ $1,131（专家档 ×1.10 另乘）。
+            money = { type = 'bank', min = 1075, max = 1187 },
             rep = { trucker = 150 },
         },
+        -- S6f 标定：港口油库 → 桑迪海岸 8.71 km ÷ 30 km/h
+        -- + 交互 18 s + 开销 25 s ≈ 18.1 min。
+        travelMin = 18.1,
         logistics_manifest = {
             cargo = 'hazmat_chemicals',
             units = 1,
@@ -1462,8 +1527,9 @@ return {
             class_limits = { [10] = 32000 },
             hazard = 2,
             quality = 100,
+            -- S6f：交付段 8.71 km ÷ 30 km/h + 装卸 ≈ 17.6 min → par 18；hard = par × 5/3。
             par_min = 18,
-            hard_limit_min = 28,
+            hard_limit_min = 30,
             consignee = 'market',
         },
         entity_tracking = {
@@ -1595,9 +1661,14 @@ return {
             rental_deposit = 1500,
         },
         rewards = {
-            money = { type = 'bank', min = 700, max = 800 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 23.4 min ≈ $1,463（资深档 ×1.15 另乘；
+            -- police_seized 的 1.5× 黑市价是风险溢价，不进受闸口径）。
+            money = { type = 'bank', min = 1390, max = 1536 },
             rep = { trucker = 220 },
         },
+        -- S6f 标定：港口货场 → 城外仓库 11.34 km ÷ 30 km/h
+        -- + 交互 18 s + 开销 25 s ≈ 23.4 min。
+        travelMin = 23.4,
         logistics_manifest = {
             cargo = 'seized_goods',
             units = 1,
@@ -1606,8 +1677,9 @@ return {
             class_limits = { [10] = 22000 },
             hazard = 0,
             quality = 100,
-            par_min = 20,
-            hard_limit_min = 32,
+            -- S6f：交付段 11.34 km ÷ 30 km/h + 装卸 ≈ 22.8 min → par 23；hard = par × 5/3。
+            par_min = 23,
+            hard_limit_min = 39,
             consignee = 'police_seized',
         },
         entity_tracking = {
@@ -1737,9 +1809,13 @@ return {
             rental_deposit = 300,
         },
         rewards = {
-            money = { type = 'bank', min = 60, max = 90 },
+            -- S6f 重平衡：低技能带中位 2,100 $/h × 3.3 min ≈ $116。
+            money = { type = 'bank', min = 110, max = 122 },
             rep = { trucker = 30 },
         },
+        -- S6f 标定：三站环线去程 0.64 km + 返程 0.59 km = 1.22 km ÷ 30 km/h
+        -- + 交互 25 s + 开销 25 s ≈ 3.3 min。返程计入 $/h，不计入 par。
+        travelMin = 3.3,
         logistics_manifest = {
             cargo = 'parcels',
             units = 3,
@@ -1748,12 +1824,13 @@ return {
             class_limits = { [10] = 3000, [11] = 3000 },
             hazard = 0,
             quality = 100,
-            par_min = 20,
-            hard_limit_min = 30,
+            -- S6f：交付段（绑定 → Mission Row 第三站）0.64 km ÷ 30 km/h + 三站交互 ≈ 1.6 min → par 2。
+            par_min = 2,
+            hard_limit_min = 4,
             consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 20,
+            time_limit_min = 2,
             early_bonus_pct = 10,
             late_penalty_pct = 5,
             cargo_fragile = false,
