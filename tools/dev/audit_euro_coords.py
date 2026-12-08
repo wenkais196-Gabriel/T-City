@@ -29,7 +29,10 @@ import zipfile
 from pathlib import Path
 
 RESOURCE = Path("resources/[custom]/custom-quest")
+GARAGES_CONFIG = Path("resources/[qb]/qb-garages/config.lua")
 EURO_POOLS = ("sandy_shores_rural", "paleto_bay_north", "port_logistics")
+# 大车车库：总站车库 + 两个既有的 rig 车库（用来证明新点不是例外）
+AUDITED_GARAGES = ("porttruckdepot", "rigdepot", "dumborigparking")
 
 MAX_ROAD_DIST_M = 60.0     # 进场路最大距离
 MAX_Z_OFFSET_M = 18.0      # 与路面最大高差
@@ -143,6 +146,30 @@ def read_pools(text: str) -> dict[str, list[tuple[float, float, float, str]]]:
     return pools
 
 
+def read_garages(text: str) -> dict[str, dict]:
+    """从 qb-garages/config.lua 里抠出车库的 takeVehicle 与 spawnPoint 坐标。
+
+    只做「够用」的解析：`id = {` 到下一个同级 `},` 之间取 vector3/vector4。
+    不做 Lua 求值 —— 这个文件是数据表，正则足够且没有执行副作用。
+    """
+    garages: dict[str, dict] = {}
+    for block in re.finditer(r"^\s{4}([A-Za-z0-9_]+) = \{(.*?)^\s{4}\},", text, re.M | re.S):
+        body = block.group(2)
+        take = re.search(r"takeVehicle = vector3\((-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+)\)", body)
+        if not take:
+            continue
+        spawn = [
+            (float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4)))
+            for m in re.finditer(
+                r"vector4\((-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+)\)", body)
+        ]
+        garages[block.group(1)] = {
+            "take": (float(take.group(1)), float(take.group(2)), float(take.group(3))),
+            "spawn": spawn,
+        }
+    return garages
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--resource", type=Path, default=RESOURCE,
@@ -178,6 +205,19 @@ def main() -> int:
             entries.append(audit_point(
                 nearest, "dest", quest_id,
                 float(dest.group(1)), float(dest.group(2)), float(dest.group(3))))
+
+    if GARAGES_CONFIG.exists():
+        garages = read_garages(GARAGES_CONFIG.read_text(encoding="utf-8"))
+        for garage_id in AUDITED_GARAGES:
+            garage = garages.get(garage_id)
+            if garage is None:
+                print(f"  ⚠️ 车库 {garage_id} 不存在于 {GARAGES_CONFIG}", file=sys.stderr)
+                continue
+            tx, ty, tz = garage["take"]
+            entries.append(audit_point(nearest, "garage_take", garage_id, tx, ty, tz))
+            for index, (sx, sy, sz, _h) in enumerate(garage["spawn"]):
+                entries.append(audit_point(
+                    nearest, "garage_spawn", f"{garage_id}#{index + 1}", sx, sy, sz))
 
     payload = {
         "generated_by": "tools/dev/audit_euro_coords.py",

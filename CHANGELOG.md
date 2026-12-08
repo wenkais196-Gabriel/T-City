@@ -19,6 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(quest): 欧卡接单/验车集中到「港口货运总站」+ 新建大车车库 `porttruckdepot`
+  - 8 条港口任务（钢材/重载/油罐/集装箱/冷藏/冷链 v2/危化/黑市）的首步改为引用常量
+    `TRUCK_DEPOT = (900, -3150, 5.0)`，对标「出租车从出租车公司出发 / 公交从总站出发」；
+    装货步仍是各货主货场坐标，不会出现「接完单开 9 km 去装货」
+  - 车行（运车）、伐木场（原木）、市区工场（超大件）、GO Postal（快递）保留各自场站 ——
+    它们本来就是不同公司
+  - 新增 qb-garages 车库 `porttruckdepot`：`type='depot'` + `category=rig` +
+    `requiredLicense='heavy'`，3 个车位沿 Buccaneer Way 西侧路肩（车头朝北），
+    取车点距签到场 12.5 m；坐标经车辆节点图核对（3.0–12.5 m、高差 ≤0.03 m）
+  - 护栏 `tests/architecture/test_euro_depot.py`：任务起点被写死 / 别的场站被一起搬走 /
+    车库缺 heavy 执照 / 车位离取车点超过 60 m，四种注入必红
+  - 文档 §14 记录口径与车库字段依据
+
 - fix(quest): 欧卡坐标全面审计（68 点）—— 每个卸货点都必须能回答「这里为什么能停半挂」
   - 新增 `tools/dev/audit_euro_coords.py`：用 GTA V 车辆节点图（21.2 万节点）逐点核对
     三条硬规则 —— 60 m 内有道路节点 / 最近节点不在水上 / 与路面高差 ≤ 18 m；

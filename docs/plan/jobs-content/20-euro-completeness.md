@@ -231,7 +231,7 @@ manifest = {
 | 与最近节点高差 | ≤ 18 m | 屋顶、峡谷底部、悬空点 |
 
 审计范围 68 点：3 个地址池（sandy 5 / paleto 5 / port 7）+ 25 个泊位 + 12 条装货点 + 5 条固定 `destCoords`。
-结果入库 `tests/architecture/fixtures/euro_coord_audit.json`，**全部 ✅**。
+结果入库审计夹具（tests/architecture/fixtures/euro_coord_audit.json），**全部 ✅**。
 
 本轮修掉的 3 个无支撑目的地：
 
@@ -256,3 +256,50 @@ python3 tools/dev/audit_euro_coords.py --nodes <nodes.zip> \
 ```
 
 `problems` 为空才提交。
+
+## 14. 总站化：接单/验车集中 + 大车车库（2026-12-08）
+
+真机反馈：欧卡的接单验车点散在 7 个码头角落，没有「公司」的实体感 ——
+对标「出租车从出租车公司出发 / 公交从总站出发」，欧卡也应该从一个货运公司院子出发。
+
+### 口径
+
+| 任务 | 起点 | 理由 |
+|---|---|---|
+| 钢材 / 重载 / 油罐 / 集装箱 / 冷藏 / 冷链 v2 / 危化 / 黑市（8 条） | **港口货运总站** `TRUCK_DEPOT = (900, -3150, 5.0)` | 货主都在港口同一片区，装货最远 400 m |
+| 运车 `euro_car_transport` | 车行 (500, -2000) | 车行自己的场站 |
+| 原木 `euro_timber_haul` | 伐木场 (-600, 5600) | 搬到港口会让玩家空驶 9 km 去装木头 |
+| 超大件 `euro_oversized_construction` | 市区工场 (600, -200) | 工地自己的场站 |
+| 快递 `euro_multi_stop_courier` | GO Postal 总部 (69, 127) | 按玩家要求不动 |
+
+代码上只有一个常量 `TRUCK_DEPOT`（quest_logistics.lua 顶部），8 条港口任务的
+**绑定步**写成 `coords = { x = TRUCK_DEPOT.x, ... }`；装货步仍是各货主的货场坐标
+（`step_load_*` / `step_hook_*` 不动），因此不存在「接完单还要开 9 公里去装货」。
+
+### 总站车库 `porttruckdepot`
+
+按 `qb-garages` 既有的 `rigdepot` / `dumborigparking` 规范落表：
+
+| 字段 | 值 | 依据 |
+|---|---|---|
+| `type` | `depot` | 与 `rigdepot` 一致（车库列表里归到「场站」，不是路边停车） |
+| `category` | `Config.VehicleClass['rig']` | 车位只放大车车头 |
+| `requiredLicense` | `heavy` | 与欧卡任务 `min_license = 'heavy'` 一致 |
+| `takeVehicle` | `(894.0, -3146.0, 5.0)` | 距签到场 12.5 m，走两步就取车 |
+| `spawnPoint` | 3 个车位沿 Buccaneer Way 西侧路肩 | 车头朝北（0°）与道路切向一致，出场直接并线 |
+
+坐标证据（GTA 车辆节点图）：取车点最近节点 12.5 m、3 个车位 8.1 / 3.0 / 5.5 m，
+高差 ≤ 0.03 m，节点非水面 —— 与签到场同一块铺装地。
+
+### 护栏
+
+`tests/architecture/test_euro_depot.py`：
+
+1. 8 条港口任务的首步必须是 `TRUCK_DEPOT` 引用（写死坐标会红）；
+2. 车行 / 伐木场 / 工场 / GO Postal 的首步必须保持自己的场站（被一起搬走会红）；
+3. 车库必须满足 `type=depot` / `category=rig` / `requiredLicense=heavy` / ≥2 车位 /
+   朝向合法 / 取车点离签到场 ≤60 m；
+4. 车位被移到 1 km 外、或把 `requiredLicense` 删掉 → 反向用例必红；
+5. 车库坐标必须在审计夹具（tests/architecture/fixtures/euro_coord_audit.json）里有记录且三条规则全过。
+
+`quest_econ --check`：受闸 23 条仍在带内（起点改动不影响运费口径）。
