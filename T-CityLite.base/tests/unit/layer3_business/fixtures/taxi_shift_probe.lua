@@ -38,6 +38,10 @@ local npcFsm = lib.load_block(fsmSource, 'quest-npc-fsm', {
 local taxiReadout = lib.load_block(clientSource, 'quest-taxi-readout', {
     'FormatFare', 'FormatTripTime', 'FormatDistance',
 })
+-- #549：接客半径门闩（客户端纯函数块，和服务端计费半径共用 8 m）。
+local pickupGate = lib.load_block(clientSource, 'quest-taxi-pickup', {
+    'NPC_PICKUP_RADIUS_FALLBACK_M', 'TaxiPickupGate',
+})
 
 --- 真配置：生成请求里的车位表必须与 config/quests/taxi_shift.lua 一致，不在探针里抄一份。
 --- 反向注入 taxi_trip.lua 时 RES 是临时目录，所以配置文件目录单独传（默认与 RES 相同）。
@@ -88,6 +92,42 @@ local captured = lib.shift_environment(state, {
 })
 
 local function check(name, ok, detail) lib.check(results, name, ok, detail) end
+
+-- ==============================================================
+-- #550 常量钉住：改任一常量 → 本探针必须红。
+-- 时间戳一律从这些**期望值**推导，不能只从模块读回常量再自乘 —— 那样
+-- 「20000 → 1」会跟着缩放，探针仍然全绿（#550 的原始漏洞）。
+-- ==============================================================
+local constants = TaxiTrip.TestConstants
+check('NPC_FSM_CONSTANTS_PINNED',
+    npcFsm.NPC_FSM_WALK_TIMEOUT_MS == 20000
+        and npcFsm.NPC_FSM_BOARD_TIMEOUT_MS == 5000
+        and npcFsm.NPC_ALIGHT_TIMEOUT_MS == 5000
+        and npcFsm.NPC_ALIGHT_WANDER_MS == 1000,
+    ('walk=%s board=%s alight=%s wander=%s'):format(
+        tostring(npcFsm.NPC_FSM_WALK_TIMEOUT_MS), tostring(npcFsm.NPC_FSM_BOARD_TIMEOUT_MS),
+        tostring(npcFsm.NPC_ALIGHT_TIMEOUT_MS), tostring(npcFsm.NPC_ALIGHT_WANDER_MS)))
+check('TAXI_CONFIG_CONSTANTS_PINNED',
+    constants.maxPlausibleMps == 80.0
+        and constants.detourFactorMax == 1.6
+        and constants.earlyBonusFactor == 1.25
+        and constants.fareCapPerTrip == 400.0
+        and constants.deposit == 200
+        and constants.shiftMaxMinutes == 20
+        and shiftTemplate.conditions ~= nil
+        and shiftTemplate.conditions.max_minutes == 20,
+    ('maxMps=%s detour=%s earlyBonus=%s fareCap=%s deposit=%s shiftMin=%s'):format(
+        tostring(constants.maxPlausibleMps), tostring(constants.detourFactorMax),
+        tostring(constants.earlyBonusFactor), tostring(constants.fareCapPerTrip),
+        tostring(constants.deposit), tostring(constants.shiftMaxMinutes)))
+check('NPC_PICKUP_RADIUS_PINNED',
+    constants.pickupRadiusM == 8.0
+        and pickupGate.NPC_PICKUP_RADIUS_FALLBACK_M == 8.0
+        and pickupGate.TaxiPickupGate(8.0, constants.pickupRadiusM) == 'arrived'
+        and pickupGate.TaxiPickupGate(8.01, constants.pickupRadiusM) == 'too_far'
+        and pickupGate.TaxiPickupGate(20.0, constants.pickupRadiusM) == 'too_far',
+    ('server=%s client=%s'):format(
+        tostring(constants.pickupRadiusM), tostring(pickupGate.NPC_PICKUP_RADIUS_FALLBACK_M)))
 
 local SPAWN_EVENT = 'taxi:client:state'
 local ENTITY_QUEST_ID = 'taxi_shift'
@@ -215,6 +255,66 @@ check('SHIFT_DUPLICATE_CLIENT_REPORT_IGNORED',
     TaxiTrip.HandleShiftSpawnResult(3, request.payload.request_id, true, spawnedNetId, nil) == false
         and #state.registerCalls == 1,
     ('registered=%d'):format(#state.registerCalls))
+
+-- ── 1.5 #548：重复报到不得重置 netId；重建记录必须合并写 ─────────────
+-- 反向用例（issue 原文）：连续两次 SpawnShiftTaxi，第二次在第一次成功后 →
+-- 记录里的 netId 不得变成 0；回收日志必须是 netId=<真实值>，不能是 netId=0。
+do
+local cidRepeat = 'cid-repeat0016'
+shiftPlayer(state, 28, cidRepeat, 'miner')
+lib.taxi_quest(state, cidRepeat, 'step_serve_trips')
+local repeatRequested = TaxiTrip.SpawnShiftTaxi(cidRepeat)
+local repeatRequest = lastSpawnRequest()
+local repeatHandled, repeatEntity, repeatNetId = simulateClientSpawn(28, repeatRequest)
+local repeatRecord = TaxiTrip.GetShiftVehicle(cidRepeat)
+local repeatCreatedBefore = state.created
+local repeatCashBefore = state.players[28].money.cash
+local repeatSkipStart = #captured.output
+local repeatAgain, repeatAgainReason = TaxiTrip.SpawnShiftTaxi(cidRepeat)
+local repeatSkipLogs = lib.logs(captured, '[taxi] 发车跳过', repeatSkipStart)
+repeatRecord = TaxiTrip.GetShiftVehicle(cidRepeat)
+check('SHIFT_REPEAT_REPORT_PRESERVES_NETID',
+    repeatRequested == true and repeatHandled == true and repeatNetId ~= nil
+        and repeatRecord ~= nil and repeatRecord.netId == repeatNetId
+        and repeatAgain == true and repeatAgainReason == 'already_spawned'
+        and state.created == repeatCreatedBefore
+        and state.players[28].money.cash == repeatCashBefore
+        and #repeatSkipLogs == 1
+        and repeatSkipLogs[1]:find('原因=already_spawned', 1, true) ~= nil
+        and repeatSkipLogs[1]:find('netId=' .. tostring(repeatNetId), 1, true) ~= nil,
+    ('netId=%s again=%s reason=%s created=%d cash=%s: %s'):format(
+        tostring(repeatRecord and repeatRecord.netId), tostring(repeatAgain),
+        tostring(repeatAgainReason), state.created, tostring(state.players[28].money.cash),
+        table.concat(repeatSkipLogs, ' | ')))
+
+-- 服务端暂时看不到旧车（存活判定为 false）→ 重建记录时仍要保留 netId；
+-- 新请求成功后由 onSpawnResult 覆盖成新的真实 netId，回收日志不得出现 0。
+state.exists[repeatEntity] = false
+local respawnRequested = TaxiTrip.SpawnShiftTaxi(cidRepeat)
+local respawnRequest = lastSpawnRequest()
+local respawnRecord = TaxiTrip.GetShiftVehicle(cidRepeat)
+check('SHIFT_RESPAWN_MERGES_NETID',
+    respawnRequested == true and respawnRequest ~= nil
+        and respawnRequest.payload.plate ~= repeatRequest.payload.plate
+        and respawnRecord ~= nil and respawnRecord.netId == repeatNetId
+        and state.players[28].money.cash == repeatCashBefore,
+    ('requested=%s oldNetId=%s newRecordNetId=%s cash=%s'):format(
+        tostring(respawnRequested), tostring(repeatNetId),
+        tostring(respawnRecord and respawnRecord.netId), tostring(state.players[28].money.cash)))
+local respawnHandled, _, respawnNetId = simulateClientSpawn(28, respawnRequest)
+local repeatReleaseStart = #captured.output
+local repeatReleased = TaxiTrip.ReleaseShiftTaxi(cidRepeat, 'shift_complete')
+local repeatRecycleLogs = lib.logs(captured, '[taxi] 回收', repeatReleaseStart)
+check('SHIFT_REPEAT_REPORT_RECYCLE_NETID',
+    respawnHandled == true and repeatReleased == true
+        and respawnNetId ~= nil
+        and #repeatRecycleLogs == 1
+        and repeatRecycleLogs[1]:find('netId=' .. tostring(respawnNetId), 1, true) ~= nil
+        and repeatRecycleLogs[1]:find('netId=0', 1, true) == nil,
+    ('handled=%s released=%s netId=%s: %s'):format(
+        tostring(respawnHandled), tostring(repeatReleased), tostring(respawnNetId),
+        table.concat(repeatRecycleLogs, ' | ')))
+end
 
 -- ── 2. IsDriverOnShift：职业锁已放开 ─────────────────────────────────
 check('SHIFT_MINER_JOB_STILL_ON_SHIFT', TaxiTrip.IsDriverOnShift(3) == true,
@@ -351,12 +451,13 @@ local spawnedOk = TaxiTrip.SpawnShiftTaxi(cidG)
 local gRequest = lastSpawnRequest()
 local gSpawnOk, entityG = simulateClientSpawn(8, gRequest)
 lib.fire(state, 'quest:server:onQuestCompleted', cidG, 'taxi_shift')
+local gRecycleCall = state.recycleCalls[#state.recycleCalls]
 check('SHIFT_RELEASE_RECYCLES_REGISTERED_ENTITY',
-    spawnedOk == true and gSpawnOk == true and #state.recycleCalls == 1
-        and state.recycleCalls[1].citizenid == cidG
-        and state.recycleCalls[1].questId == 'taxi_shift'
+    spawnedOk == true and gSpawnOk == true and recycleCount(cidG) == 1
+        and gRecycleCall ~= nil and gRecycleCall.citizenid == cidG
+        and gRecycleCall.questId == 'taxi_shift'
         and state.exists[entityG] == false,
-    ('recycle=%d exists=%s'):format(#state.recycleCalls, tostring(state.exists[entityG])))
+    ('recycle=%d exists=%s'):format(recycleCount(cidG), tostring(state.exists[entityG])))
 check('SHIFT_RELEASE_IS_IDEMPOTENT', TaxiTrip.ReleaseShiftTaxi(cidG, 'again') == false,
     '第二次收车应返回 not_spawned')
 
@@ -442,7 +543,7 @@ check('SHIFT_SPAWN_PLATE_FALLBACK',
     ('requested=%s handled=%s registered=%d'):format(tostring(pRequested),
         tostring(pHandled), #state.registerCalls - pRegisteredBefore))
 
--- ── 9. NPC 上下车状态机（#531）：真跑客户端纯函数块 ──────────────────
+-- ── 9. NPC 上下车状态机（#531 / #549）：真跑客户端纯函数块 ─────────────
 local t0 = 100000
 do
     local machine = npcFsm.NewNpcFsm(t0)
@@ -453,6 +554,40 @@ do
         walk == 'walk_to_car' and board == 'board' and seated == 'seated'
             and machine.state == 'seated' and machine.retryUsed == false,
         ('actions=%s,%s,%s state=%s'):format(walk, board, seated, tostring(machine.state)))
+
+    -- #549 回归：司机在 20 m 外停 30 s（> 8 m 接客半径）→ 原地等待、不计时；
+    -- 随后开到 5 m → 才开始 walking_to_car（20 s 从这一刻算）并成功上车。
+    local farFsm = npcFsm.NewNpcFsm(t0)
+    local farWait = npcFsm.NpcFsmStep(farFsm, t0, { driverArrived = false })
+    local farWait30 = npcFsm.NpcFsmStep(farFsm, t0 + 30000, { driverArrived = false })
+    local farApproach = npcFsm.NpcFsmStep(farFsm, t0 + 30001, { driverArrived = true })
+    local farDeadline = farFsm.walkDeadline
+    local farBoard = npcFsm.NpcFsmStep(farFsm, t0 + 30100, { atDoor = true })
+    local farSeated = npcFsm.NpcFsmStep(farFsm, t0 + 30200, { seated = true })
+    check('NPC_FSM_TOO_FAR_WAITS_THEN_BOARDS',
+        farWait == 'wait' and farWait30 == 'wait'
+            and farFsm.retryUsed == false
+            and farApproach == 'walk_to_car'
+            and farDeadline == t0 + 30001 + npcFsm.NPC_FSM_WALK_TIMEOUT_MS
+            and farBoard == 'board' and farSeated == 'seated'
+            and farFsm.state == 'seated',
+        ('wait=%s wait30s=%s approach=%s deadline=%s board=%s seated=%s state=%s'):format(
+            tostring(farWait), tostring(farWait30), tostring(farApproach),
+            tostring(farDeadline), tostring(farBoard), tostring(farSeated),
+            tostring(farFsm.state)))
+
+    -- #550 边界：走位超时整点不触发，+1 ms 才 retry（20000 被改成 1 时这里会红）。
+    local walkBoundary = npcFsm.NewNpcFsm(t0)
+    npcFsm.NpcFsmStep(walkBoundary, t0, { driverArrived = true })
+    local atWalkDeadline = npcFsm.NpcFsmStep(
+        walkBoundary, t0 + npcFsm.NPC_FSM_WALK_TIMEOUT_MS, {})
+    local overWalkDeadline = npcFsm.NpcFsmStep(
+        walkBoundary, t0 + npcFsm.NPC_FSM_WALK_TIMEOUT_MS + 1, {})
+    check('NPC_FSM_WALK_TIMEOUT_BOUNDARY',
+        atWalkDeadline == 'walk' and overWalkDeadline == 'retry'
+            and walkBoundary.retryUsed == true,
+        ('at=%s over=%s action=%s'):format(
+            tostring(atWalkDeadline), tostring(overWalkDeadline), tostring(overWalkDeadline)))
 
     local retryFsm = npcFsm.NewNpcFsm(t0)
     npcFsm.NpcFsmStep(retryFsm, t0, { driverArrived = true })
@@ -476,6 +611,18 @@ do
         boardRetry == 'retry' and boardFsm.state == 'walking_to_car',
         ('action=%s state=%s'):format(boardRetry, tostring(boardFsm.state)))
 
+    -- #550 边界：上车超时整点仍是 board，+1 ms 才 retry。
+    local boardBoundary = npcFsm.NewNpcFsm(t0)
+    npcFsm.NpcFsmStep(boardBoundary, t0, { driverArrived = true })
+    npcFsm.NpcFsmStep(boardBoundary, t0 + 1, { atDoor = true })
+    local boardDeadline = t0 + 1 + npcFsm.NPC_FSM_BOARD_TIMEOUT_MS
+    local atBoardDeadline = npcFsm.NpcFsmStep(boardBoundary, boardDeadline, {})
+    local overBoardDeadline = npcFsm.NpcFsmStep(boardBoundary, boardDeadline + 1, {})
+    check('NPC_FSM_BOARD_TIMEOUT_BOUNDARY',
+        atBoardDeadline == 'board' and overBoardDeadline == 'retry'
+            and boardBoundary.retryUsed == true,
+        ('at=%s over=%s'):format(tostring(atBoardDeadline), tostring(overBoardDeadline)))
+
     local goneFsm = npcFsm.NewNpcFsm(t0)
     npcFsm.NpcFsmStep(goneFsm, t0, { driverArrived = true })
     local gone = npcFsm.NpcFsmStep(goneFsm, t0 + 100, { vehicleGone = true })
@@ -492,6 +639,17 @@ do
         leave == 'wait_leave' and walkedOut == 'walk_away' and wander == 'wander'
             and deleted == 'delete' and alight.state == 'done',
         ('actions=%s,%s,%s,%s'):format(leave, walkedOut, wander, deleted))
+
+    -- #550 边界：下车超时整点仍是 wait_leave，+1 ms 才 timeout_delete。
+    local alightBoundary = npcFsm.NewNpcAlight(t0)
+    local atAlightDeadline = npcFsm.NpcAlightStep(
+        alightBoundary, t0 + npcFsm.NPC_ALIGHT_TIMEOUT_MS, { inVehicle = true })
+    local overAlightDeadline = npcFsm.NpcAlightStep(
+        alightBoundary, t0 + npcFsm.NPC_ALIGHT_TIMEOUT_MS + 1, { inVehicle = true })
+    check('NPC_ALIGHT_TIMEOUT_BOUNDARY',
+        atAlightDeadline == 'wait_leave' and overAlightDeadline == 'timeout_delete'
+            and alightBoundary.state == 'done',
+        ('at=%s over=%s'):format(tostring(atAlightDeadline), tostring(overAlightDeadline)))
 
     local timeoutAlight = npcFsm.NewNpcAlight(t0)
     local stillIn = npcFsm.NpcAlightStep(timeoutAlight, t0, { inVehicle = true })
@@ -614,6 +772,22 @@ local lateRequested = TaxiTrip.SpawnShiftTaxi(cidLate)
 local lateRequest = lastSpawnRequest()
 local lateRecord = TaxiTrip.GetShiftVehicle(cidLate)
 local lateSpawnOk, lateEntity = simulateClientSpawn(22, lateRequest)
+-- #550 shiftMaxMinutes：交班定时器必须按模板 20 分钟排（改值 → 这里红）。
+do
+    local deadlineTimerMs = nil
+    for _, timer in ipairs(rig.deferred) do
+        if math.abs((timer.ms or 0) - 20 * 60 * 1000) <= 2000 then
+            deadlineTimerMs = timer.ms
+            break
+        end
+    end
+    check('SHIFT_MAX_MINUTES_BEHAVIOR',
+        lateSpawnOk == true and deadlineTimerMs ~= nil
+            and shiftTemplate.conditions ~= nil
+            and shiftTemplate.conditions.max_minutes == 20,
+        ('timer=%s template=%s'):format(tostring(deadlineTimerMs),
+            tostring(shiftTemplate.conditions and shiftTemplate.conditions.max_minutes)))
+end
 local failBefore = #state.failCalls
 local lateLogStart = #captured.output
 local drained = rig.drain()
@@ -889,5 +1063,212 @@ check('NPC_TRIP_TOTAL_CAPPED_400',
 check('NPC_TRIP_CAP_WARNING_LOG',
     #capLogs == 1 and capLogs[1]:find('上限=$50', 1, true) ~= nil,
     ('lines=%d: %s'):format(#capLogs, table.concat(capLogs, ' | ')))
+
+-- ==============================================================
+-- 11. #550 常量行为边界 + #551 结算字段/账单映射
+-- ==============================================================
+local function checkConstantsAndSettlementLogs()
+
+-- 11.1 maxPlausibleMps：80 m/s 整点计入，+1 m/s 判瞬移。
+-- 行为用例写**期望值 80**（不读模块常量再自乘），否则 80→100 会跟着缩放仍全绿。
+do
+    local atLimit = { waitSec = 0 }
+    local overLimit = { waitSec = 0 }
+    local atAction = TaxiTrip.Accumulate(atLimit, {
+        distanceM = 80.0 * 5.0,
+        speedMps = 30.0, deltaSec = 5.0,
+    })
+    local overAction = TaxiTrip.Accumulate(overLimit, {
+        distanceM = 80.0 * 5.0 + 1.0,
+        speedMps = 30.0, deltaSec = 5.0,
+    })
+    check('NPC_MAX_PLAUSIBLE_MPS_BOUNDARY',
+        atAction == 'counted' and overAction == 'teleport'
+            and atLimit.distanceM == 400.0
+            and (overLimit.distanceM or 0) == 0,
+        ('at=%s over=%s distance=%s'):format(
+            tostring(atAction), tostring(overAction), tostring(atLimit.distanceM)))
+end
+
+-- 11.2 detourFactorMax：参考 ×1.6 整点不扣，+100 m 才产生「绕路扣减」。
+-- 同样写期望值 1.6：改成 2.0 后 3200 m 不再扣减，用例必红。
+do
+    local ref = 2000.0
+    local capM = ref * 1.6
+    local atCap = TaxiTrip.ComputeNpcFare(capM, 0.0, {
+        referenceM = ref, elapsedSec = 100.0, tripId = 'probe-detour-at-cap',
+    })
+    local overCap = TaxiTrip.ComputeNpcFare(capM + 100.0, 0.0, {
+        referenceM = ref, elapsedSec = 100.0, tripId = 'probe-detour-over-cap',
+    })
+    local atMetrics = TaxiTrip.SettlementMetrics(atCap)
+    local overMetrics = TaxiTrip.SettlementMetrics(overCap)
+    check('NPC_DETOUR_FACTOR_BOUNDARY',
+        atCap.detourDeduction == 0 and overCap.detourDeduction > 0
+            and atMetrics:find('绕路扣减=none', 1, true) ~= nil
+            and overMetrics:find('绕路扣减=$', 1, true) ~= nil,
+        ('atDed=%s overDed=%s at=%s over=%s'):format(
+            tostring(atCap.detourDeduction), tostring(overCap.detourDeduction),
+            atMetrics, overMetrics))
+end
+
+-- 11.2b earlyTipMultiplier（issue #550 旧名 earlyBonusFactor）：提前送达 ×1.25
+-- 必须能在不触顶的样本上观察到；改成 1.0 时 tip 会回落到 78 → 红。
+local earlyMultiplierFare = TaxiTrip.ComputeNpcFare(2000.0, 0.0, {
+    referenceM = 2000.0, elapsedSec = 100.0, tripId = 'probe-early-multiplier',
+})
+check('NPC_EARLY_BONUS_MULTIPLIER',
+    earlyMultiplierFare.tipBonus == true
+        and earlyMultiplierFare.tipBase == 78.0
+        and earlyMultiplierFare.tip == 97.5
+        and TaxiTrip.SettlementMetrics(earlyMultiplierFare)
+            :find('准时奖励=true', 1, true) ~= nil,
+    ('bonus=%s tipBase=%s tip=%s'):format(
+        tostring(earlyMultiplierFare.tipBonus), tostring(earlyMultiplierFare.tipBase),
+        tostring(earlyMultiplierFare.tip)))
+
+-- 11.2c maxTripTotal（issue #550 旧名 fareCapPerTrip）：默认上限 $400 必须真的咬住。
+-- 样本总额 428.5；改成 500 时 total 会回到 428.5 → 红。
+local fareCapFare = TaxiTrip.ComputeNpcFare(100000.0, 0.0, {
+    referenceM = 100000.0, elapsedSec = 100.0, tripId = 'probe-fare-cap-400',
+})
+check('NPC_FARE_CAP_400_BEHAVIOR',
+    fareCapFare.total == 400.0,
+    ('total=%s cap=%s'):format(
+        tostring(fareCapFare.total), tostring(constants.fareCapPerTrip)))
+
+-- 11.3 结算字段：未触发扣减也必须显式打 none；金额一律 %.0f。
+-- 断言走真实的 SettlementFields + SettlementMetrics（不是探针另抄一份格式）。
+local function logField(text, name)
+    -- 字段边界必须钉死：`里程=` 不能误命中 `计费里程=`。
+    local source = tostring(text)
+    return source:match('^' .. name .. '=([^%s]+)')
+        or source:match('%s' .. name .. '=([^%s]+)')
+end
+local function logMoney(text, name)
+    local raw = logField(text, name)
+    if raw == nil or raw == 'none' then return nil end
+    return tonumber((raw:gsub('%$', '')))
+end
+local function roundedMoney(value)
+    return math.floor((tonumber(value) or 0) + 0.5)
+end
+
+local normalFare = TaxiTrip.ComputeNpcFare(1000.0, 0.0, {
+    referenceM = 1000.0, elapsedSec = 100.0, tripId = 'probe-log-normal',
+})
+local normalMetrics = TaxiTrip.SettlementMetrics(normalFare)
+local detourMetrics = TaxiTrip.SettlementMetrics(detour)
+local timeCapMetrics = TaxiTrip.SettlementMetrics(timeCapped)
+local earlyMetrics = TaxiTrip.SettlementMetrics(early)
+
+local function settlementLine(fare, metrics)
+    return TaxiTrip.SettlementFields(fare.base, fare.distance, fare.wait, fare.tip,
+        fare.commission, fare.net, (fare.cityCents or 0) / 100, metrics)
+end
+local normalLine = settlementLine(normalFare, normalMetrics)
+local detourLine = settlementLine(detour, detourMetrics)
+local timeCapLine = settlementLine(timeCapped, timeCapMetrics)
+local earlyLine = settlementLine(early, earlyMetrics)
+
+check('NPC_SETTLEMENT_LOG_NORMAL_NONE',
+    logField(normalLine, '计费里程') == '1000'
+        and logField(normalLine, '实际里程') == '1000'
+        and logField(normalLine, '绕路系数') == '1.00'
+        and logField(normalLine, '超时扣减') == 'none'
+        and logField(normalLine, '绕路扣减') == 'none'
+        and normalLine:find('扣减=none', 1, true) ~= nil
+        and logField(normalLine, '准时奖励') == 'false',
+    normalLine)
+
+--- 一条结算行与它自己的账单行是否逐项对得上。
+local function mapsToRows(text, fare)
+    local function byId(id)
+        for _, row in ipairs(fare.rows or {}) do
+            if row.id == id then return row end
+        end
+        return nil
+    end
+    local function sameMoney(field, rowId)
+        local logged = logMoney(text, field)
+        local row = byId(rowId)
+        -- 账单行有正负号（in 正 / out 负），日志字段是金额绝对值。
+        local expected = row and roundedMoney(math.abs(row.amount)) or nil
+        if logged == nil or expected == nil then return logged == nil and expected == nil end
+        return roundedMoney(logged) == expected
+    end
+    local function sameDeduction(field, rowId)
+        local logged = logMoney(text, field)
+        local row = byId(rowId)
+        local expected = row and roundedMoney(math.abs(row.amount)) or nil
+        if expected == nil then return logged == nil end
+        return logged ~= nil and roundedMoney(logged) == expected
+    end
+    local tipRow = byId('tip')
+    local distanceRow = byId('distance')
+    local ratio = 'none'
+    if tonumber(fare.referenceM) and fare.referenceM > 0 then
+        ratio = ('%.2f'):format(fare.distanceM / fare.referenceM)
+    end
+    -- 账单「里程费」是扣减前的毛额；日志「里程」是扣减后的净额，
+    -- 所以：日志里程 + 超时扣减 + 绕路扣减 == 账单里程行（这才是 #551 要求的对应关系）。
+    local distanceGross = roundedMoney((logMoney(text, '里程') or 0)
+        + (logMoney(text, '超时扣减') or 0)
+        + (logMoney(text, '绕路扣减') or 0))
+    local checks = {
+        base = sameMoney('起步', 'base'),
+        wait = sameMoney('等待', 'wait'),
+        tip = sameMoney('小费', 'tip'),
+        commission = sameMoney('抽成', 'commission'),
+        distance = distanceRow ~= nil and distanceGross == roundedMoney(distanceRow.amount),
+        time = sameDeduction('超时扣减', 'time_deduction'),
+        detour = sameDeduction('绕路扣减', 'detour_deduction'),
+        bonus = (logField(text, '准时奖励') == 'true')
+            == (tipRow ~= nil and tipRow.label:find('准时奖励', 1, true) ~= nil),
+        billable = logField(text, '计费里程') == ('%.0f'):format(fare.billableM or fare.distanceM),
+        actual = roundedMoney(logField(text, '实际里程')) == roundedMoney(fare.distanceM),
+        ratio = logField(text, '绕路系数') == ratio,
+    }
+    local all, failed = true, {}
+    for key, value in pairs(checks) do
+        if not value then
+            all = false
+            failed[#failed + 1] = key
+        end
+    end
+    table.sort(failed)
+    return all, table.concat(failed, ',')
+end
+
+local normalMapOk, normalMapFail = mapsToRows(normalLine, normalFare)
+local detourMapOk, detourMapFail = mapsToRows(detourLine, detour)
+local timeCapMapOk, timeCapMapFail = mapsToRows(timeCapLine, timeCapped)
+local earlyMapOk, earlyMapFail = mapsToRows(earlyLine, early)
+check('NPC_SETTLEMENT_LOG_MAPS_TO_BILL_ROWS',
+    normalMapOk and detourMapOk and timeCapMapOk and earlyMapOk,
+    ('ok=%s/%s/%s/%s fail=[%s][%s][%s][%s] | normal=%s | detour=%s | time=%s | early=%s'):format(
+        tostring(normalMapOk), tostring(detourMapOk), tostring(timeCapMapOk),
+        tostring(earlyMapOk), normalMapFail, detourMapFail, timeCapMapFail, earlyMapFail,
+        normalLine, detourLine, timeCapLine, earlyLine))
+check('NPC_SETTLEMENT_LOG_WRAPS_160',
+    (function()
+        local prefix = '[taxi] 结算 mode=npc cid=**0064 trip=probe-wrap-0000000000000000'
+        local continuation = '[taxi] 结算'
+        local fields = normalLine .. ' 等待来源=traffic'
+        local lines = TaxiTrip.WrapLogLine(prefix, fields, 160, continuation)
+        if #lines ~= 2 then return false end
+        local joined = table.concat(lines, ' ')
+        if lines[1]:sub(1, #prefix) ~= prefix then return false end
+        for index, line in ipairs(lines) do
+            if #line > 160 then return false end
+            if index > 1 and line:sub(1, #continuation) ~= continuation then return false end
+        end
+        return joined:find('计费里程=1000', 1, true) ~= nil
+            and joined:find('等待来源=traffic', 1, true) ~= nil
+    end)(),
+    '超过 160 字符必须折成两行：首行完整前缀、续行保持 [taxi] 结算')
+end
+
+checkConstantsAndSettlementLogs()
 
 lib.emit(results)

@@ -148,6 +148,25 @@ TaxiTrip.Config.shift = {
     spotRadiusM = 3.5,
 }
 
+--- 只读常量出口（#550）：探针必须能钉住这些值。
+--- 注意是只读代理：写入会抛错，避免运行期被别的模块改掉。
+local testConstants = {
+    maxPlausibleMps = TaxiTrip.Config.maxPlausibleMps,   -- 瞬移判据 80 m/s
+    detourFactorMax = TaxiTrip.Config.npc.detourFactorMax,
+    earlyBonusFactor = TaxiTrip.Config.npc.earlyTipMultiplier, -- issue #550 的旧名
+    fareCapPerTrip = TaxiTrip.Config.npc.maxTripTotal,         -- issue #550 的旧名
+    deposit = TaxiTrip.Config.shift.deposit,
+    shiftMaxMinutes = TaxiTrip.Config.maxShiftMinutes,
+    pickupRadiusM = TaxiTrip.Config.npc.pickupRadiusM,         -- #549 接客半径 8 m
+}
+TaxiTrip.TestConstants = setmetatable({}, {
+    __index = testConstants,
+    __newindex = function()
+        error('TaxiTrip.TestConstants 只读', 2)
+    end,
+    __metatable = 'TaxiTrip.TestConstants',
+})
+
 local STATES = {
     requested = { accepted = true, cancelled = true },
     accepted = { arrived = true, cancelled = true },
@@ -256,15 +275,78 @@ local function logTaxi(event, mode, citizenid, tripId, fields)
 end
 
 --- 结算行（两条路径共用）：金额全部 tostring()；extras 追加口径字段（#534）。
-local function logSettlement(mode, citizenid, tripId, base, distance, wait, tip, commission, net,
-    city, extras)
+--- #551：NPC 单追加「计费里程/实际里程/绕路系数/超时扣减/绕路扣减/准时奖励」；
+--- 单行超过 160 字符时按词折行，第二行仍以 `[taxi] 结算` 开头，便于 grep。
+local function settlementDeduction(value)
+    local amount = tonumber(value) or 0
+    if amount <= 0 then return 'none' end
+    return ('$%.0f'):format(amount)
+end
+
+--- 结算口径字段（#551，纯函数；探针直接断言）。
+---@param fare table { distanceM, billableM, referenceM, timeDeduction, detourDeduction, tipBonus }
+---@return string
+function TaxiTrip.SettlementMetrics(fare)
+    fare = type(fare) == 'table' and fare or {}
+    local actual = tonumber(fare.distanceM) or 0
+    local billable = tonumber(fare.billableM)
+    if billable == nil then billable = actual end
+    local ratio = 'none'
+    local reference = tonumber(fare.referenceM)
+    if reference and reference > 0 then ratio = ('%.2f'):format(actual / reference) end
+    return ('计费里程=%.0f 实际里程=%.0f 绕路系数=%s 超时扣减=%s 绕路扣减=%s 准时奖励=%s'):format(
+        billable, actual, ratio,
+        settlementDeduction(fare.timeDeduction),
+        settlementDeduction(fare.detourDeduction),
+        fare.tipBonus == true and 'true' or 'false')
+end
+
+--- 按 160 字符折行（#551）：首行带完整前缀，续行保持 `[taxi] 结算`；
+--- 按空格切词，不拆字段，便于 grep。
+---@param prefix string
+---@param fields string
+---@param maxChars number|nil
+---@param continuationPrefix string|nil
+---@return string[]
+function TaxiTrip.WrapLogLine(prefix, fields, maxChars, continuationPrefix)
+    local limit = tonumber(maxChars) or 160
+    local head = tostring(prefix or '')
+    local cont = tostring(continuationPrefix or prefix or '')
+    local lines = {}
+    local line = head
+    local current = head
+    for word in tostring(fields or ''):gmatch('%S+') do
+        if #line + 1 + #word > limit and line ~= current then
+            lines[#lines + 1] = line
+            current = cont
+            line = current
+        end
+        line = line .. ' ' .. word
+    end
+    if line ~= current then lines[#lines + 1] = line end
+    return lines
+end
+
+--- 结算字段串（#551 纯函数）：账单 6 行与日志 6 个基础字段一一对应。
+---@return string
+function TaxiTrip.SettlementFields(base, distance, wait, tip, commission, net, city, extras)
     local fields = ('起步=$%s 里程=$%s 等待=$%s 小费=$%s 抽成=$%s 净=$%s 市政=$%s'):format(
         tostring(base), tostring(distance), tostring(wait), tostring(tip),
         tostring(commission), tostring(net), tostring(city))
     if type(extras) == 'string' and extras ~= '' then
         fields = fields .. ' ' .. extras
     end
-    logTaxi('结算', mode, citizenid, tripId, fields)
+    return fields
+end
+
+local function logSettlement(mode, citizenid, tripId, base, distance, wait, tip, commission, net,
+    city, extras)
+    local fields = TaxiTrip.SettlementFields(base, distance, wait, tip, commission, net, city, extras)
+    local prefix = ('[taxi] 结算 mode=%s cid=%s trip=%s'):format(
+        tostring(mode), maskCitizenid(citizenid), tostring(tripId))
+    for _, line in ipairs(TaxiTrip.WrapLogLine(prefix, fields, 160, '[taxi] 结算')) do
+        print(line)
+    end
 end
 
 --- 班次进度上报（#522）：玩家单/NPC 单共用一次 OnCustomEvent 调用与失败日志。
@@ -519,16 +601,19 @@ function TaxiTrip.SpawnShiftTaxi(citizenid)
         local age = os.time() - (tonumber(existing.spawnedAt) or 0)
         local stale = existing.pending == true and age > 25
         if not stale then
-            print(('[taxi] 发车跳过 cid=%s 原因=already_spawned pending=%s 年龄=%ds 车牌=%s'):format(
-                maskCitizenid(citizenid), tostring(existing.pending == true), age,
-                tostring(existing.plate)))
+            -- #548：重复报到必须留下「被跳过的是哪辆车」的证据；netId 是回收时的关键字段。
+            print(('[taxi] 发车跳过 cid=%s 原因=already_spawned netId=%s pending=%s 年龄=%ds 车牌=%s'):format(
+                maskCitizenid(citizenid), tostring(existing.netId or 0),
+                tostring(existing.pending == true), age, tostring(existing.plate)))
             return true, 'already_spawned'
         end
         print(('[taxi] 发车清理僵尸记录 cid=%s 车牌=%s 年龄=%ds'):format(
             maskCitizenid(citizenid), tostring(existing.plate), age))
-        if type(existing.plate) == 'string' and existing.plate ~= '' then
-            pcall(function() exports['custom-vehicles']:DeleteVehicleByPlate(existing.plate) end)
-        end
+    end
+    -- #548：新记录创建前先按旧车牌删一次（客户端可能已经创建、服务端还没登记）。
+    -- 存活分支上面已经早退，所以这里只会清理僵尸/已不可见的旧车，不会误删新班次车。
+    if type(existing) == 'table' and type(existing.plate) == 'string' and existing.plate ~= '' then
+        pcall(function() exports['custom-vehicles']:DeleteVehicleByPlate(existing.plate) end)
     end
 
     local Player = getPlayer(nil, citizenid)
@@ -563,15 +648,16 @@ function TaxiTrip.SpawnShiftTaxi(citizenid)
     ShiftSpawnSeq = ShiftSpawnSeq + 1
     local plate = ('%s%05d'):format(cfg.platePrefix, ShiftSpawnSeq % 100000)
 
-    local record = {
-        plate = plate,
-        spawnedAt = os.time(),
-        pending = true,
-        depot = depot,
-        cabSpawns = cabSpawns,
-        deposit = carriedDeposit,
-        depositState = carriedDeposit > 0 and 'held' or 'none',
-    }
+    -- #548 合并写：只覆盖本次发车确实带来的字段，保留既有 netId / entity / requestId。
+    -- 整条覆盖会让第二次报到把已登记的 netId 抹成 0，回收时只能按车牌兜底。
+    local record = copyTable(existing or {})
+    record.plate = plate
+    record.spawnedAt = os.time()
+    record.pending = true
+    record.depot = depot
+    record.cabSpawns = cabSpawns
+    record.deposit = carriedDeposit
+    record.depositState = carriedDeposit > 0 and 'held' or 'none'
     ShiftVehicles[citizenid] = record
     -- 交班时限（#533）：到点仍未收班 → 押金没收 + 回收 + 任务 failed。
     TaxiTrip.ScheduleShiftDeadline(citizenid, record)
@@ -1047,6 +1133,7 @@ local function settleOrder(kind, ownerCid, orderId, fare, opts)
         receipt.context.detour_ratio = fare.detourRatio
         receipt.context.detour_deduction = fare.detourDeduction
         receipt.context.time_deduction = fare.timeDeduction
+        receipt.context.billable_m = fare.billableM
         receipt.context.timeout_cancelled = fare.timeoutCancelled
         receipt.commission = fare.commission
     end
@@ -1091,13 +1178,10 @@ local function settleOrder(kind, ownerCid, orderId, fare, opts)
 
     -- 日志只在每个节点打一行；顺序与重构前一致（玩家：事件→日志→回执；NPC：回执→日志→事件）。
     -- #534 的口径字段（等待来源 / 绕路系数 / 准时奖励 / 超时取消）追加在同一行，不多打日志。
+    -- #551：NPC 单再追加计费里程/实际里程/两项扣减，账单行与日志字段一一对应。
     local logExtras = { '等待来源=' .. tostring(opts.waitSource or 'traffic') }
     if isNpc then
-        local ref = tonumber(fare.referenceM)
-        if ref and ref > 0 and tonumber(fare.distanceM) then
-            logExtras[#logExtras + 1] = ('绕路系数=%.2f'):format(tonumber(fare.distanceM) / ref)
-        end
-        if fare.tipBonus then logExtras[#logExtras + 1] = '准时奖励=true' end
+        logExtras[#logExtras + 1] = TaxiTrip.SettlementMetrics(fare)
         if fare.timeoutCancelled then logExtras[#logExtras + 1] = '超时取消=true' end
     end
     if isNpc then issue() end
@@ -1904,6 +1988,8 @@ local function pushNpcState(order, phase, detail, extra)
         detail = detail or '',
         trip_id = order.id,
         pickup = order.pickup,
+        -- #549：客户端按同一接客半径决定 NPC 何时开始走位；不在客户端另抄一份 8 m。
+        pickup_radius_m = TaxiTrip.Config.npc.pickupRadiusM,
         passenger_name = order.passengerName,
         clear_npc = false,
         distance_m = meter.distance_m,
@@ -2295,13 +2381,13 @@ function TaxiTrip.TickNpcOrder(orderId)
         if inPickupZone and not hasPassenger and not order.waitNoPassengerLogged then
             order.waitNoPassengerLogged = true
             logTaxi('接客等待', 'npc', order.driverCid, order.id,
-                ('上车点距=%s 速度=%s 乘客=0 原因=no_npc_passenger 计费未开始'):format(
+                ('上车点距=%s 速度=%s 乘客=0 原因=no_npc_passenger 等待来源=boarding 计费未开始'):format(
                     taxiDistance(distance), taxiSpeed(speed or 0)))
         elseif coords and not inPickupZone and (speed or 0) < TaxiTrip.Config.npc.minSpeedMps
             and distance <= 30.0 and not order.waitTooFarLogged then
             order.waitTooFarLogged = true
             logTaxi('接客等待', 'npc', order.driverCid, order.id,
-                ('上车点距=%s 速度=%s 原因=too_far 计费未开始'):format(
+                ('上车点距=%s 速度=%s 原因=too_far 等待来源=too_far 计费未开始'):format(
                     taxiDistance(distance), taxiSpeed(speed or 0)))
         end
         if os.time() - (order.createdAt or os.time()) >= TaxiTrip.Config.npc.pickupTimeoutSec then
