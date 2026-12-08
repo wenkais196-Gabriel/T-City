@@ -406,5 +406,12 @@ end)
 -- ==========================================
 
 print('[custom-certificates] Certificate License System loaded successfully')
-print('[custom-certificates] Registered types: driver, pilot, boat, heavy, weapon')
+-- 按配置输出，别再手写一份：手写的清单漏了 hazmat 之后，启动日志一直在骗人
+-- （配置里有、发证正常，日志却报旧的五个类型）。
+do
+    local names = {}
+    for certType in pairs(Config.CertificateTypes) do names[#names + 1] = certType end
+    table.sort(names)
+    print(('[custom-certificates] Registered types: %s'):format(table.concat(names, ', ')))
+end
 print('[custom-certificates] Exports: GetLicenseStatus, HasLicense, GetCertificateSerial, SetLicenseStatus, GrantLicense, RevokeLicense, SuspendLicense, ReinstateLicense, IssueCertificate')
