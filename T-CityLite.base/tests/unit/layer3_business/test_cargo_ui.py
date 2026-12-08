@@ -113,3 +113,50 @@ def test_injecting_notify_back_into_countdown_is_detected():
     )
     assert broken != block, "反向控制没生效：Notify 没被塞回倒计时段落"
     assert "QBCore.Functions.Notify" in broken
+
+
+# ── 「剩余」列必须读交付时限，不是违规倒计时 ───────────────────────────────
+
+
+def _hud_source() -> str:
+    return (QUEST / "client" / "quest_logistics_hud.lua").read_text(encoding="utf-8")
+
+
+def _countdown_fn(source: str) -> str:
+    match = re.search(
+        r"local function CargoHudCountdownSec\(\).*?\nend", source, re.S
+    )
+    assert match, "HUD 里找不到 CargoHudCountdownSec"
+    body = match.group(0)
+    # 注释里会提到被淘汰的那个导出（说明为什么换掉），判据只看代码行
+    return "\n".join(
+        line for line in body.splitlines() if not line.strip().startswith("--")
+    )
+
+
+def test_cargo_left_column_reads_delivery_timer_not_violation_timer():
+    """真机：卡片停在 2:30 不动 —— 因为读的是「脱钩违规倒计时」（不违规就不走）。"""
+    hud = _hud_source()
+    fn = _countdown_fn(hud)
+    assert "GetTransportTimer" in fn, "「剩余」列没有读交付时限（par_min 起算的那个）"
+    assert "GetLogisticsCountdown" not in fn, (
+        "「剩余」列又读回违规倒计时了 —— 不违规时它会一直停在初值，卡片看起来不走"
+    )
+    # 违规倒计时仍然要有地方用（胶囊告警），只是不能当主计时。
+    assert "GetLogisticsCountdown" in hud, "违规倒计时被整体删了，胶囊没有告警来源"
+
+
+def test_swapping_timer_source_back_is_detected():
+    hud = _hud_source()
+    fn = _countdown_fn(hud)
+    broken = fn.replace("GetTransportTimer", "GetLogisticsCountdown")
+    assert broken != fn, "反向控制没生效"
+    assert "GetTransportTimer" not in broken
+    assert "GetLogisticsCountdown" in broken
+
+
+def test_transport_timer_is_exported_for_hud():
+    source = (QUEST / "client" / "quest_logistics_client.lua").read_text(encoding="utf-8")
+    assert "exports('GetTransportTimer'" in source, (
+        "客户端没有导出 GetTransportTimer —— HUD 读不到交付时限"
+    )

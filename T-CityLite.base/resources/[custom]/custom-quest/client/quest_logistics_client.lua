@@ -912,6 +912,17 @@ local TransportTimer = {
     phase = 'normal',     -- fast / normal / overtime
 }
 
+--- 只读导出：左上角货运卡片（client/quest_logistics_hud.lua）读交付时限。
+--- 这是**结算用的那个时间**（par_min 起算），不是脱钩违规倒计时。
+exports('GetTransportTimer', function()
+    return {
+        active = TransportTimer.active,
+        remainingSec = TransportTimer.remainingSec,
+        timeLimitSec = TransportTimer.timeLimitSec,
+        phase = TransportTimer.phase,
+    }
+end)
+
 RegisterNetEvent('quest:client:transportHudActivate', function(data)
     if not data then return end
     TransportTimer.active = true
@@ -968,10 +979,9 @@ Citizen.CreateThread(function()
         end
         TransportTimer.phase = phase
 
-        -- 委托给 qb-hud 显示（与 drug dealer 一致）
-        if exports['qb-hud'] then
-            exports['qb-hud']:ShowTaskTimer(mins, secs, phase)
-        end
+        -- 不再委托 qb-hud 画任务计时器：左上角货运卡片已经从 GetTransportTimer 读同一份数据，
+        -- 两处显示会重复（而且 qb-hud 那个贴在屏幕另一处，风格与前四张卡不一致）。
+        -- 保留 phase 计算，供未来卡片做配色。
 
         ::timer_end::
     end
