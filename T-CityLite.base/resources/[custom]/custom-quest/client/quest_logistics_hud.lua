@@ -1,20 +1,12 @@
 -- client/quest_logistics_hud.lua — 欧卡货运左上角常驻卡片（本次）
 --
 -- 与热狗 #status / 出租车 #taxi / 公交 #bus 同锚点同宽度（left/top 26px、width 340px），
--- 复用同一个 ui_page（html/vendor.html 的 #cargo 卡片）：0 新 net event、0 新表。
---
--- 数据来源（不新造统计）：
---   * 剩余：exports['custom-quest']:GetLogisticsCountdown()
---     —— quest_logistics_client.lua 里 EntityTracker.countdownRemaining 的只读副本；
---   * 距离：玩家到当前步骤目标点（装货点 / 目的地）的三维距离；
---   * 货损：exports['custom-quest']:GetCargoDamage()（quest_cargo_damage.lua 的事实源）；
---   * 标题 / 车牌 / 货单：quest:client:accepted（title + steps）、
---     quest:client:cargoDamageStart（绑定车牌）、
---     quest:client:transportHudActivate（manifest）。
---
--- 200 ms 一拍；payload 拼成签名后与上次相同就不发（照 quest_bus_client.lua 的
--- 「没变化就不发」口径）。只有当前这一单是 euro_* 货运任务时才 visible = true；
--- 完成 / 失败 / 放弃 / 回收都会收到 quest:client:clearAllNodes，立刻收起。
+-- 复用同一个 ui_page（html/vendor.html 的 #cargo 卡片）：0 新 net event、0 新 DB 表。
+-- 数据来源：剩余 = GetLogisticsCountdown（EntityTracker.countdownRemaining 的只读副本）；
+-- 距离 = 玩家到当前步骤目标点（装货点 / 目的地）；货损 = GetCargoDamage；
+-- 标题 / 车牌 / 货单 = accepted（title+steps）/ cargoDamageStart（plate）/
+-- transportHudActivate（manifest）。200 ms 一拍，payload 签名相同就不发；
+-- 只有 euro_* 货运任务在跑时 visible = true，clearAllNodes（完成 / 失败 / 放弃 / 回收）立刻收起。
 
 local CARGO_HUD_TICK_MS = 200
 local CARGO_HUD_SIGNATURE_SEP = '\31'
@@ -64,10 +56,8 @@ end
 --- 当前步骤的目标点：装货点 / 目的地 / 挂车生成点（缺字段时保留上一个点）。
 local function CargoHudApplyTarget(data, stepTitle)
     data = type(data) == 'table' and data or {}
-    local coords = CargoHudCoords(data.coords)
-        or CargoHudCoords(data.destCoords)
-        or CargoHudCoords(data.targetCoords)
-        or CargoHudCoords(data.spawn_coords)
+    local coords = CargoHudCoords(data.coords) or CargoHudCoords(data.destCoords)
+        or CargoHudCoords(data.targetCoords) or CargoHudCoords(data.spawn_coords)
     if coords then cargoHud.targetCoords = coords end
     -- 目的地地址池解析出的真实地名优先于步骤标题 / 操作提示。
     local label = data._resolved_label or stepTitle or data.label
@@ -281,11 +271,8 @@ local function CargoHudOnNode(data)
 end
 
 for _, eventName in ipairs({
-    'quest:client:nodeGoto',
-    'quest:client:nodeInteract',
-    'quest:client:nodeValidator',
-    'quest:client:nodeDeliver',
-    'quest:client:nodePlacement',
+    'quest:client:nodeGoto', 'quest:client:nodeInteract', 'quest:client:nodeValidator',
+    'quest:client:nodeDeliver', 'quest:client:nodePlacement',
 }) do
     RegisterNetEvent(eventName, CargoHudOnNode)
 end
