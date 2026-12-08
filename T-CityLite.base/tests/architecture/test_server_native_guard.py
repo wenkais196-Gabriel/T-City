@@ -20,6 +20,7 @@ BASE = Path(__file__).resolve().parents[2]
 CLIENT_ONLY_NATIVES = (
     "GetVehicleTrailerVehicle",
     "IsVehicleAttachedToTrailer",
+    "SetEntityInvincible",
 )
 
 CALL_RE = re.compile(r"\b(" + "|".join(CLIENT_ONLY_NATIVES) + r")\s*\(")
