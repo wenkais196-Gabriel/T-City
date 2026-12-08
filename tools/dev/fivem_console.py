@@ -171,6 +171,52 @@ def confirm_effect(command: str, log_path: str, wait_seconds: float = 20.0) -> b
     return False
 
 
+# ── restart 连带停掉依赖资源 → 自动补回 ────────────────────────────────────
+# FiveM 的 `restart X` 只重启 X；依赖 X 的资源会被**停掉且不自动拉起**，
+# 控制台只留一句 `Stopping resource`、不报错。2026-12-08 两次实测：
+# `restart custom-quest` 之后在线从 87 掉到 83（story-engine / custom-vehicles /
+# custom-director / qb-mechanicjob 全停），玩家侧表现是「功能突然没了」。
+# 规矩：只要发的是 restart/stop，就顺手按 boot.json 顺序把缺的补回来并打印补了哪些。
+SWEEP_VERBS = ("restart", "stop")
+SWEEP_ENV_GUARD = "TCITY_NO_AUTO_SWEEP"
+
+
+def should_auto_sweep(command: str, environ: dict | None = None) -> bool:
+    """这条命令之后要不要自动 restart_sweep。
+
+    只认 restart/stop；`start` 不能再触发（restart_sweep 内部就是发 `start X`，
+    否则无限递归）。环境变量 TCITY_NO_AUTO_SWEEP 是给嵌套调用留的保险。
+    """
+    env = os.environ if environ is None else environ
+    if env.get(SWEEP_ENV_GUARD):
+        return False
+    parts = command.strip().split()
+    if not parts:
+        return False
+    return parts[0].lower() in SWEEP_VERBS
+
+
+def auto_sweep() -> None:
+    """跑 restart_sweep.py，只回显结论行（在线数 / start 结果 / 补完之后）。"""
+    sweep = Path(__file__).with_name("restart_sweep.py")
+    if not sweep.is_file():
+        return
+    env = dict(os.environ)
+    env[SWEEP_ENV_GUARD] = "1"
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(sweep)],
+            capture_output=True, text=True, env=env, timeout=600,
+        )
+    except (OSError, subprocess.SubprocessError) as error:  # 补不上也不该让重启判失败
+        print(f"[console] 自动补资源失败：{error}", file=sys.stderr)
+        return
+    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    for line in output.splitlines():
+        if line.startswith(("在线", "  start", "补完之后")):
+            print(f"[sweep] {line}")
+
+
 def call_tool(tool: str, arguments: dict, timeout: float) -> str:
     address = os.environ.get("FIVEM_RCON_ADDRESS", "127.0.0.1:30130")
     password = os.environ.get("FIVEM_RCON_PASSWORD", "")
@@ -229,12 +275,16 @@ def main() -> int:
         log_path = os.path.join(os.environ.get("TEMP") or ".", "tcity_console.log")
         if confirm_effect(args.command, log_path, args.verify_within):
             print(f"[console] 回执超时，但日志已证实命令生效：{args.command}")
+            if should_auto_sweep(args.command):
+                auto_sweep()
             return 0
         print(f"[console] 回执超时，且日志里没看到效果：{args.command}", file=sys.stderr)
         return 5
 
     if args.wait:
         time.sleep(args.wait)
+    if (not args.key) and should_auto_sweep(args.command):
+        auto_sweep()
     return 0
 
 

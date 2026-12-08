@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(dev): `fivem_console.py` 发 `restart`/`stop` 后自动补回被连带停掉的依赖资源 ——
+  FiveM 的 `restart X` 不会把依赖 X 的资源拉起来，它们被停掉且不报错（真机两次：
+  `restart custom-quest` 之后在线 87 → 83，`story-engine` / `custom-vehicles` /
+  `custom-director` / `qb-mechanicjob` 全停在停态），玩家侧表现是「功能突然没了」而控制台干净。
+  现在工具在命令生效后按 `configs/boot.json` 顺序跑 `restart_sweep.py`，只 `start` 缺的并打印
+  补了哪几个；`start` 不触发（避免嵌套递归），环境变量 `TCITY_NO_AUTO_SWEEP` 是嵌套保险。
 - fix(euro): 交付校验不再调客户端原生 —— `validate_delivery_arrival` 的 `require_trailer`
   分支直接调 `GetVehicleTrailerVehicle(veh)`，这是客户端原生，服务端恒为 nil，抛
   `attempt to call a nil value` → 校验器整体算失败，**欧卡所有带挂车的单都交不了货**
