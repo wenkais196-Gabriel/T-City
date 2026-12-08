@@ -290,6 +290,26 @@
         }
       }
     },
+    "identity": {
+      "status": "implemented",
+      "owner": "core-identity",
+      "methods": {
+        "Get": {
+          "args": [
+            "source"
+          ],
+          "returns": "table|nil（metadata.identity 投影；未投影时用 legacy 资质现算，不写库）",
+          "failure": "nil（玩家离线 / 无 PlayerData）",
+          "reviewed": true
+        },
+        "Mode": {
+          "args": [],
+          "returns": "'off'|'shadow'（S1/S2；enforce 未实现）",
+          "failure": "-",
+          "reviewed": true
+        }
+      }
+    },
     "job": {
       "status": "implemented",
       "owner": "core-framework",
