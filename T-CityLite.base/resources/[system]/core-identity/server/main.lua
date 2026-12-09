@@ -282,11 +282,33 @@ local function getIdentity(source)
     return IdentityCore.BuildProjection(player.PlayerData.job, legacyRows)
 end
 
+---S5：跨资源门禁入口。actor 从 qb-core 的 PlayerData + identity 投影现场解析，
+---不信任调用方传来的身份字段（服务端权威）。
+---@param source number
+---@param verb string
+---@param target table|nil
+---@param ctx table|nil
+---@return string decision, string|nil reason
+local function can(source, verb, target, ctx)
+    local player = QBCore.Functions.GetPlayer(tonumber(source) or 0)
+    if not player or type(player.PlayerData) ~= 'table' then
+        return 'deny', 'no_player'
+    end
+    local metadata = type(player.PlayerData.metadata) == 'table'
+        and player.PlayerData.metadata or {}
+    local actor = IdentityCore.ResolveActor(player.PlayerData, metadata.identity)
+    return IdentityCore.Can(actor, verb, target, ctx, Config.Policy)
+end
+
 if Bus and Bus.RegisterService then
     Bus.RegisterService('identity', {
         Get = getIdentity,
         Mode = function() return mode end,
         Shadow = IdentityShadow.Check,
+        -- S5：技能门禁与日配额。Consume 是唯一写路径；调用方只 pcall + fail closed。
+        Can = can,
+        SkillUsage = IdentitySkill.Usage,
+        SkillConsume = IdentitySkill.Consume,
         -- S3：读者（custom-storage / custom-industry）先调这个；未命中再回退 legacy。
         GetOrgMembership = IdentityOrg.GetMembership,
         ListMemberships = IdentityOrg.ListMemberships,
@@ -394,6 +416,17 @@ MySQL.ready(function()
             summary.scanned, summary.qualifications, summary.inserted, summary.failed))
     else
         print(('[core-identity] 回填未执行：%s'):format(tostring(err)))
+    end
+
+    -- S5：现有 miner job 角色没有 mining 资质，上线即断档；启动回填一次。
+    local skillSummary, skillError = IdentitySkill.BackfillMiners('startup')
+    if skillSummary then
+        print(('[core-identity] 采矿技能回填：角色 %d，授予 %d，跳过 %d，失败 %d%s'):format(
+            skillSummary.scanned, skillSummary.granted, skillSummary.skipped,
+            skillSummary.failed,
+            skillError and ('（首个错误：' .. tostring(skillError) .. '）') or ''))
+    else
+        print(('[core-identity] 采矿技能回填未执行：%s'):format(tostring(skillError)))
     end
 
     -- 资源 restart 时对在线玩家补一次（启动序列保证 qb-core 已经加载）。

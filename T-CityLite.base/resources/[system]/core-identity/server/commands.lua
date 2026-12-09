@@ -42,6 +42,22 @@ RegisterCommand('identity_backfill', function(source)
     printBackfill(summary)
 end, true)
 
+---S5：job.name='miner' 的 mining 资质回填（启动时已跑一次；此命令可重跑）。
+RegisterCommand('identity_skill_backfill', function(source)
+    if source ~= 0 then
+        print('[core-identity] identity_skill_backfill 只能在控制台执行')
+        return
+    end
+    local summary, err = IdentitySkill.BackfillMiners('command')
+    if not summary then
+        print(('[core-identity] identity_skill_backfill 失败：%s'):format(tostring(err)))
+        return
+    end
+    print(('[core-identity] 采矿技能回填：角色 %d，授予 %d，跳过 %d，失败 %d%s'):format(
+        summary.scanned, summary.granted, summary.skipped, summary.failed,
+        err and ('（首个错误：' .. tostring(err) .. '）') or ''))
+end, true)
+
 RegisterCommand('identity_status', function(source, args)
     if source ~= 0 then
         print('[core-identity] identity_status 只能在控制台执行')

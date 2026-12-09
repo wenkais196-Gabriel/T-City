@@ -35,6 +35,26 @@ Config.PublicJobs = {
 -- 回填分页大小；players 表可能很大，禁止一次 SELECT 全表。
 Config.BackfillPageSize = 500
 
+-- S5（#543，Q2=A）：平民技能的每日产出配额，按产出单位记账。
+-- 配额由 DB 派生（identity_skill_usage），跨重启不清零；convar 只覆盖上限。
+-- 纯 Lua 探针没有 GetConvar，缺失时用默认值。
+local function dailyLimit(convarName, fallback)
+    local raw = nil
+    if type(GetConvar) == 'function' then
+        raw = GetConvar(convarName, tostring(fallback))
+    end
+    local value = tonumber(raw)
+    if not value or value < 0 then
+        return fallback
+    end
+    return math.floor(value)
+end
+
+Config.SkillDailyLimits = {
+    ['mining.ore'] = dailyLimit('mining_daily_ore', 300),
+    ['mining.bar'] = dailyLimit('mining_daily_bar', 150),
+}
+
 -- v1 资质目录（kind 的唯一事实源）。添加新资质时先登记这里。
 Config.QuaidCatalog = {
     ['drive.light'] = { kind = 'permit' },

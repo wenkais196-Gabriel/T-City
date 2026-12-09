@@ -86,13 +86,14 @@ local policyVerbs = {}
 for verb in pairs(policy) do policyVerbs[#policyVerbs + 1] = verb end
 table.sort(policyVerbs)
 
-check('policy_has_exactly_five_verbs',
-    #policyVerbs == 5
+check('policy_has_exactly_six_verbs',
+    #policyVerbs == 6
         and policyVerbs[1] == 'cert.issue'
         and policyVerbs[2] == 'document.verify'
         and policyVerbs[3] == 'justice.sentence'
         and policyVerbs[4] == 'police.arrest'
-        and policyVerbs[5] == 'police.cite',
+        and policyVerbs[5] == 'police.cite'
+        and policyVerbs[6] == 'skill.mining',
     ('verbs=%s'):format(table.concat(policyVerbs, ',')))
 
 local arrestRule = policy['police.arrest'] or {}
@@ -134,6 +135,14 @@ check('policy_cert_reads_qual_id_as_active',
         and certRule.qualification.param == 'qual_id'
         and certRule.qualification.status == 'active',
     ('qualification=%s'):format(tostring(certRule.qualification)))
+
+local skillRule = policy['skill.mining'] or {}
+local skillQual = skillRule.qualification or {}
+check('policy_skill_mining_reads_qual_id_as_active',
+    type(skillRule.office) ~= 'table'
+        and skillQual.param == 'qual_id'
+        and skillQual.status == 'active',
+    ('qualification=%s'):format(tostring(skillQual)))
 
 local verifyOffice = (policy['document.verify'] or {}).office or {}
 check('policy_document_verify_matches_police',
@@ -381,6 +390,41 @@ expectDecision('verify_police_grade1_onduty_allows',
 expectDecision('verify_off_duty_is_denied',
     makeActor('police', 1, false), 'document.verify', { target = 42 },
     'deny', 'off_duty')
+
+-- ==============================================================
+-- 6b. Can()：skill.mining（S5）
+-- ==============================================================
+
+local civilianMiner = makeActor('unemployed', 0, false, {}, {
+    class = 'civilian',
+    quals = { ['mining'] = { status = 'active', kind = 'skill' } },
+})
+expectDecision('skill_mining_active_allows',
+    civilianMiner, 'skill.mining', { qual_id = 'mining' }, 'allow', nil)
+
+expectDecision('skill_mining_missing_denies',
+    makeActor('unemployed', 0, false), 'skill.mining', { qual_id = 'mining' },
+    'deny', 'qual_missing')
+
+local suspendedMiner = makeActor('unemployed', 0, false, {}, {
+    class = 'civilian',
+    quals = { ['mining'] = { status = 'suspended', kind = 'skill' } },
+})
+expectDecision('skill_mining_suspended_denies',
+    suspendedMiner, 'skill.mining', { qual_id = 'mining' },
+    'deny', 'qual_suspended')
+
+local revokedMiner = makeActor('unemployed', 0, false, {}, {
+    class = 'civilian',
+    quals = { ['mining'] = { status = 'revoked', kind = 'skill' } },
+})
+expectDecision('skill_mining_revoked_denies',
+    revokedMiner, 'skill.mining', { qual_id = 'mining' },
+    'deny', 'qual_revoked')
+
+expectDecision('skill_mining_police_without_skill_denied',
+    makeActor('police', 3, true), 'skill.mining', { qual_id = 'mining' },
+    'deny', 'qual_missing')
 
 -- ==============================================================
 -- 7. 未登记 verb / nil actor

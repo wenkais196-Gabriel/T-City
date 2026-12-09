@@ -1416,6 +1416,17 @@ CREATE TABLE IF NOT EXISTS `identity_org_member` (
   KEY `idx_member_citizen` (`citizenid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- v4.13_identity_skill_usage.sql — S5 (#543) daily skill output quota.
+CREATE TABLE IF NOT EXISTS `identity_skill_usage` (
+  `citizenid` varchar(11) NOT NULL,
+  `skill_id` varchar(48) NOT NULL,
+  `day` date NOT NULL,
+  `units` int unsigned NOT NULL DEFAULT 0,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`citizenid`, `skill_id`, `day`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

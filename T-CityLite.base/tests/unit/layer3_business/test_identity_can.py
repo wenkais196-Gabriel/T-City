@@ -8,7 +8,7 @@
   can.lua 按契约只放纯函数，所以不需要 FiveM / MySQL 桩。
 * 静态契约：五个调用点都在 pcall(function() ... end) 内、can.lua 保持纯函数、
   shadow.lua 只写 authority_audit 且 context_json 不含 PII、identity.cfg
-  默认 shadow、策略表只登记五个 verb。
+  默认 shadow、策略表只登记 S2 五个 verb + S5 的 skill.mining。
 
 S2 的行为不变量：旧判定继续决定结果；影子只并行计算并写差异审计。
 真机上的 shadow 行落库与旧功能结果不变另见报告的 ⛔ 段。
@@ -43,12 +43,14 @@ CALL_SITES = (
     (CUSTOM / "custom-documents" / "server" / "main.lua", "document.verify"),
 )
 
-S2_VERBS = {
+# S2 的五个代表动词 + S5 的 skill.mining（同一张声明式策略表）。
+POLICY_VERBS = {
     "police.arrest",
     "police.cite",
     "justice.sentence",
     "cert.issue",
     "document.verify",
+    "skill.mining",
 }
 
 SHADOW_CALL = "service_identity_Shadow"
@@ -75,7 +77,8 @@ def test_probe_cases_are_all_green(probe_data):
     assert probe_data["ok"] is True and probe_data["failed"] == 0
     names = {row["name"] for row in probe_data["results"]}
     required = {
-        "policy_has_exactly_five_verbs",
+        "policy_has_exactly_six_verbs",
+        "policy_skill_mining_reads_qual_id_as_active",
         "policy_arrest_is_security_lspd_rank1_duty_city",
         "policy_cite_matches_arrest_requirements",
         "policy_sentence_is_legal_court_rank2_state_without_duty",
@@ -116,6 +119,11 @@ def test_probe_cases_are_all_green(probe_data):
         "normalize_qual_id_is_safe",
         "verify_police_grade1_onduty_allows",
         "verify_off_duty_is_denied",
+        "skill_mining_active_allows",
+        "skill_mining_missing_denies",
+        "skill_mining_suspended_denies",
+        "skill_mining_revoked_denies",
+        "skill_mining_police_without_skill_denied",
         "unregistered_verb_returns_not_policy",
         "nil_actor_returns_no_actor",
         "non_table_actor_returns_no_actor",
@@ -251,16 +259,16 @@ def test_reverse_shadow_pii_checker_detects_citizenid():
     assert shadow_pii_problems(mutated), "往 context_json 塞 citizenid 后检查器仍然全绿"
 
 
-def test_policy_registers_only_the_five_s2_verbs():
+def test_policy_registers_only_the_five_s2_verbs_plus_skill_mining():
     assert POLICY.is_file(), f"缺少 {POLICY}"
     text = POLICY.read_text(encoding="utf-8")
     verbs = set(POLICY_VERB_RE.findall(text))
-    assert verbs == S2_VERBS, f"策略表登记了意外 verb：{sorted(verbs ^ S2_VERBS)}"
+    assert verbs == POLICY_VERBS, f"策略表登记了意外 verb：{sorted(verbs ^ POLICY_VERBS)}"
 
     mutated = text + (
         "\nConfig.Policy['police.search'] = { office = { branch = 'security' } }\n"
     )
-    assert set(POLICY_VERB_RE.findall(mutated)) != S2_VERBS, (
+    assert set(POLICY_VERB_RE.findall(mutated)) != POLICY_VERBS, (
         "多登记一个 verb 后策略表检查器仍然全绿"
     )
 

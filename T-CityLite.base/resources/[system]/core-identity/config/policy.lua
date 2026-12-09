@@ -66,4 +66,11 @@ Config.Policy = {
             jurisdictions = { 'city' },
         },
     },
+    -- S5（#543）：平民技能门禁。采矿不再要求 job=miner，只看 mining 资质。
+    ['skill.mining'] = {
+        qualification = {
+            param = 'qual_id',
+            status = 'active',
+        },
+    },
 }
