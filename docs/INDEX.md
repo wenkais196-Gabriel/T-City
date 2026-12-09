@@ -193,7 +193,7 @@
 | [Blip 本地化维护速查卡](../T-CityLite.base/docs/systems/blip-i18n-quickref.md) | manual | ✅ active | 2026-10-25 | 2027-01-30 |  | `T-CityLite.base/docs/systems/blip-i18n-quickref.md` |
 | [GPS 任务消息模式 — 模板文档](../T-CityLite.base/docs/systems/gps-message-pattern.md) | manual | ✅ active | 2026-10-25 | 2027-01-30 |  | `T-CityLite.base/docs/systems/gps-message-pattern.md` |
 | [custom-phone — 高性能 Phone-First 手机系统](02_script_index/custom-phone.md) | manual | 📦 archived | 2026-06-21 | 2027-01-30 |  | `docs/02_script_index/custom-phone.md` |
-| [手机架构（目标态 v2）](client/PHONE_ARCHITECTURE.md) | manual | ✅ active | 2026-10-27 | 2027-01-30 |  | `docs/client/PHONE_ARCHITECTURE.md` |
+| [手机架构（目标态 v2）](client/PHONE_ARCHITECTURE.md) | manual | ✅ active | 2026-12-09 | 2027-01-30 |  | `docs/client/PHONE_ARCHITECTURE.md` |
 | [qb-phone 调研报告](../T-CityLite.base/docs/agent/phone/qb-phone-research.md) | research | 📌 final | 2026-10-25 | 2027-01-30 |  | `T-CityLite.base/docs/agent/phone/qb-phone-research.md` |
 | [custom-phone 性能与职业 App 接口设计（旧副本，现行版在 docs/agent/phone/DESIGN.md）](../T-CityLite.base/docs/agent/phone/DESIGN.md) | spec | ♻️ superseded | 2026-10-25 | 2027-04-30 |  | `T-CityLite.base/docs/agent/phone/DESIGN.md` |
 | [custom-phone 性能与职业 App 接口设计](agent/phone/DESIGN.md) | spec | ✅ active | 2026-10-31 | 2027-04-30 | ★ | `docs/agent/phone/DESIGN.md` |
