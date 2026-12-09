@@ -74,13 +74,6 @@ Config.Documents = {
         fields = { 'firstname', 'lastname' },
         presentText = '{firstname} {lastname} 出示了律师证',
     },
-    -- 未来扩展示例:
-    -- business_license = {
-    --     label = 'Business License',
-    --     icon = 'fas fa-store',
-    --     fields = { 'businessName', 'type' },
-    --     presentText = '{firstname} {lastname} 出示了营业执照',
-    -- },
 }
 
 -- ============================================================
@@ -93,6 +86,7 @@ Config.CertStatusLabels = {
     held = '✅ 持有',
     suspended = '⏸ 暂停',
     revoked = '❌ 吊销',
+    expired = '⌛ 过期',
 }
 
 Config.CertLabelMap = {
@@ -101,5 +95,4 @@ Config.CertLabelMap = {
     pilot = '飞行执照',
     boat = '船舶执照',
     heavy = '重型载具执照',
-    business = '营业执照',
 }

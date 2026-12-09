@@ -4,7 +4,7 @@ type: spec
 status: draft
 system: identity
 owner: hermes
-updated: 2026-12-08
+updated: 2026-12-09
 review_by: 2027-06-30
 tracks: [qb-core, custom-career, custom-certificates, custom-storage, custom-police, custom-justice]
 source_of_truth: true
@@ -689,6 +689,11 @@ P2 起逐 verb `enforce`。任何时候都能一键回到旧行为。
 | D6 | 辖区 | **city/county/state/federal/water/base** | 县警/FIB/军队要分权 | 先只做 city/county |
 | D7 | 迁移方式 | **投影先行 + 影子模式 + 逐 verb enforce** | 可回滚、可测试 | `identity_authority_mode=off` |
 | D11 | S2 影子 actor 视图 | **瞬态派生**：`police` → `security/lspd/city`、`judge` → `legal/court/state`；rank 取 `job.grade.level`，status 固定 `active`；quals 优先 `metadata.identity.quals`，缺失才回退 legacy 映射 | S2 还没有 office 行（D8）与 org（S3），写库会造出孤儿权力 | S6 换成 `identity_office` 查询 |
+| D16 | 新角色默认驾照 | **新角色 `licences.driver=false`、`cert_status.driver='unclaimed'`**；存量玩家保持 `grandfathered=1` 回填。地面载具（car/boat/bike）软执法：unclaimed 放行/提示，suspended/revoked 硬拦；航空硬拦 | 「人人有驾照」让软执法没有意义，也让新玩家一进服就“有卡无证”。地面不锁死新手，航空/武器才硬拦（D18） | 把 `driver` 初始值改回 true 并删 `grandfathered` 测试 |
+| D17 | 资质唯一写者 | **`core-identity` 是 `identity_qualification` 唯一写者**；`custom-certificates` / `custom-career` / `custom-quest` / `qb-cityhall` 全部改成适配器；`metadata.licences` / `cert_status` 由投影派生；`players.certs` 停止写入（列保留到 P3） | 双写会让 state machine、审计、过期判定全部失效；先收写路径，读路径保留 legacy 回退 | 适配器改回直接写 metadata（会立刻丢失审计与幂等） |
+| D18 | S4b 执行点 | **只硬拦航空（air.fixed/air.rotary）与武器购买**；地面（driver/heavy/boat/bike）走投影 + 软执法，不给新角色上锁；武器要求 `weapon=active`，unclaimed 拒绝 | 新角色默认没证，全硬拦会把取车/买车锁死；航空与武器是当前玩法里最需要资格的入口 | 把地面也改硬拦（需同时调整新角色默认值） |
+| D19 | 过期判定 | **读时用 DB 时间 `NOW()`**；每日 reconcile 把 `active/suspended` 且 `expires_at <= NOW()` 的行落 `expired`；`suspended + 过期` 一律按 `expired` 处理；reinstate 必须新 ref，不能把过期证“救活”成同一张 | 客户端/服务端时钟不可信；过期是状态迁移而不是纯展示 | 把读时判定改回 Lua 时钟（会被客户端时区/时钟漂移影响） |
+| D20 | `business` 幽灵键 | **删除**：`qb-core` 默认 `licences` / `cert_status` 不再有 `business`；`custom-documents` 的查验与标签一并删除；`Config.QualMap` 不回填 | 该键没有证书类型、没有物品、没有消费方；保留只会让投影和查验多一条永远 unclaimed 的假数据 | 重新登记 `business` 资质目录并接玩法后再加 |
 
 ---
 

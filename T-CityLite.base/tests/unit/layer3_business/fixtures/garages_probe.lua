@@ -47,7 +47,12 @@ local QBCoreMock = {
     GetDutyCount = function() return 0 end,
   },
   Shared = {
-    Vehicles = setmetatable({}, { __index = function() return { category = 'sedan', type = 'automobile' } end }),
+    -- category 必须与 server/main.lua 的 vehicleClasses 键一致（sedans/helicopters），
+    -- 否则 S4b 的执照门禁根本不会被走到。
+    Vehicles = setmetatable({}, { __index = function(_, model)
+      if model == 'helicopter' then return { category = 'helicopters', type = 'heli' } end
+      return { category = 'sedans', type = 'automobile' }
+    end }),
     Items = setmetatable({}, { __index = function(_, k) return { label = tostring(k) } end }),
   },
   Commands = { Add = function() end },
@@ -283,6 +288,47 @@ end
 fireAs(1, 'qb-garages:server:PayDepotPrice', { plate = 'PRICEONLY' })
 emit('DEPOT_PRICE_ONLY', tostring(taken == 1))
 TriggerClientEvent = originalTrigger
+
+-- ── 9. S4b 资质门禁：地面软执法 / 航空硬拦 ──
+emit('SCENARIO', 'qualification-gates')
+state.dbRows['HELI'] = { citizenid = 'TESTCID', vehicle = 'helicopter', state = 1, depotprice = 0, mods = '{}' }
+
+local function setMetadata(metadata)
+  player.PlayerData.metadata = metadata or {}
+end
+
+local function spawnAllowed(plate, model)
+  state.spawned = {}
+  local packed = callCallback('qb-garages:server:spawnvehicle', 1, plate, model,
+    { x = 0.0, y = 0.0, z = 0.0, w = 0.0 })
+  return packed ~= nil and packed[1] ~= nil
+end
+
+-- 新角色：driver=unclaimed 仍可开地面载具（Q1-A / Q3-A 软执法）
+setMetadata({ identity = { quals = { ['drive.light'] = { status = 'unclaimed' } } } })
+emit('SPAWN_DRIVER_UNCLAIMED_ALLOWED', tostring(spawnAllowed('MINE', 'adder')))
+
+-- suspended / revoked / expired 硬拦
+setMetadata({ identity = { quals = { ['drive.light'] = { status = 'suspended' } } } })
+emit('SPAWN_DRIVER_SUSPENDED_BLOCKED', tostring(not spawnAllowed('MINE', 'adder')))
+setMetadata({ identity = { quals = { ['drive.light'] = { status = 'revoked' } } } })
+emit('SPAWN_DRIVER_REVOKED_BLOCKED', tostring(not spawnAllowed('MINE', 'adder')))
+setMetadata({ identity = { quals = { ['drive.light'] = { status = 'expired' } } } })
+emit('SPAWN_DRIVER_EXPIRED_BLOCKED', tostring(not spawnAllowed('MINE', 'adder')))
+
+-- 航空硬拦：unclaimed 拒绝，active（固定翼或旋翼）放行
+setMetadata({ identity = { quals = { ['air.fixed'] = { status = 'unclaimed' } } } })
+emit('SPAWN_PILOT_UNCLAIMED_BLOCKED', tostring(not spawnAllowed('HELI', 'helicopter')))
+setMetadata({ identity = { quals = { ['air.fixed'] = { status = 'active' } } } })
+emit('SPAWN_PILOT_ACTIVE_ALLOWED', tostring(spawnAllowed('HELI', 'helicopter')))
+setMetadata({ identity = { quals = { ['air.rotary'] = { status = 'active' } } } })
+emit('SPAWN_ROTARY_ACTIVE_ALLOWED', tostring(spawnAllowed('HELI', 'helicopter')))
+
+-- 无 identity 投影时回退 legacy：held 放行、suspended 拒绝
+setMetadata({ licences = { pilot = true }, cert_status = { pilot = 'held' } })
+emit('SPAWN_PILOT_LEGACY_HELD_ALLOWED', tostring(spawnAllowed('HELI', 'helicopter')))
+setMetadata({ licences = { driver = true }, cert_status = { driver = 'suspended' } })
+emit('SPAWN_DRIVER_LEGACY_SUSPENDED_BLOCKED', tostring(not spawnAllowed('MINE', 'adder')))
 
 emit('SCENARIO', 'done')
 io.write(table.concat(OUT, '\n'), '\n')

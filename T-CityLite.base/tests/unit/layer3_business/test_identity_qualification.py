@@ -234,3 +234,253 @@ def test_qualification_sql_is_parameterised_and_has_no_select_star():
         text,
         re.S,
     ), "审计 context 形状变了：应只有 from/to/qual_id"
+
+
+# ---------------------------------------------------------------------------
+# 适配器静态契约
+# ---------------------------------------------------------------------------
+
+def test_certificates_is_an_adapter_not_a_writer():
+    text = CERT_SERVER.read_text(encoding="utf-8")
+    assert "service_identity_GrantQualification" in text
+    assert "service_identity_RevokeQualification" in text
+    assert "service_identity_SuspendQualification" in text
+    assert "service_identity_ReinstateQualification" in text
+    assert "SetMetaData('licences'" not in text, "custom-certificates 不得再写 licences"
+    assert "SetMetaData('cert_status'" not in text, "custom-certificates 不得再写 cert_status"
+    assert "license_%s_use_reinstate" in text
+    assert "'unclaimed_not_allowed'" in text
+
+
+def test_career_reads_certs_from_identity_not_players_column():
+    text = CAREER_SERVER.read_text(encoding="utf-8")
+    assert "service_identity_GrantQualification" in text
+    assert "service_identity_RevokeQualification" in text
+    assert "service_identity_ListQualifications" in text
+    assert "UPDATE players SET certs" not in text, "custom-career 仍写 players.certs"
+    assert "SetMetaData('licences'" not in text, "custom-career 仍写 licences"
+    assert "licences['driver'] = true" not in text, "pilot 授予仍隐式送 driver"
+
+
+def test_quest_commands_have_no_metadata_fallback():
+    text = QUEST_SERVER.read_text(encoding="utf-8")
+    # 注释里说明“不再写 metadata.licences”是允许的；判的是真实赋值/写入。
+    code = re.sub(r"--[^\n]*", "", text)
+    grant = code.split("RegisterCommand('grantheavy'", 1)[1].split(
+        "RegisterCommand('debugquest'", 1)[0]
+    assert "licences['heavy']" not in grant, "/grantheavy 仍直接写 heavy 布尔"
+    assert "SetMetaData('licences'" not in grant
+    assert "exports['custom-certificates']:GrantLicense" in grant
+    assert "exports['custom-certificates']:RevokeLicense" in grant
+
+
+def test_documents_drop_business_and_read_projection():
+    server = DOCUMENTS_SERVER.read_text(encoding="utf-8")
+    config = DOCUMENTS_CONFIG.read_text(encoding="utf-8")
+    assert "'business'" not in server, "custom-documents 仍在查验 business"
+    assert "business = " not in config, "custom-documents 仍登记 business 标签"
+    assert "metadata.identity" in server, "custom-documents 没有读 identity 投影"
+    assert "expired = " in config, "CertStatusLabels 缺少 expired"
+
+
+def test_starter_items_and_defaults_match_s4b():
+    shared = re.sub(r"--[^\n]*", "", QB_SHARED.read_text(encoding="utf-8"))
+    starter = re.search(r"QBShared\.StarterItems\s*=\s*\{(.*?)\n\}", shared, re.S)
+    assert starter is not None, "找不到 StarterItems 块"
+    assert "driver_license" not in starter.group(1), "StarterItems 仍自动发 driver_license"
+    assert "phone" in starter.group(1) and "id_card" in starter.group(1)
+
+    config = re.sub(r"--[^\n]*", "", QB_CONFIG.read_text(encoding="utf-8"))
+    licences = re.search(r"licences\s*=\s*\{(.*?)\}", config, re.S)
+    cert_status = re.search(r"cert_status\s*=\s*\{(.*?)\}", config, re.S)
+    assert licences and "driver = false" in licences.group(1)
+    assert cert_status and "driver = 'unclaimed'" in cert_status.group(1)
+    assert "business" not in licences.group(1), "licences 仍有 business 幽灵键"
+    assert "business" not in cert_status.group(1), "cert_status 仍有 business 幽灵键"
+
+
+def test_gate_resources_read_identity_projection():
+    for path in (GARAGES_SERVER, GARAGES_CLIENT, SHOPS_SERVER, VEHICLESHOP_BUS):
+        text = path.read_text(encoding="utf-8")
+        assert "metadata.identity" in text or "playerQuals" in text, (
+            f"{path.relative_to(REPO).as_posix()} 没有读 identity 投影"
+        )
+        assert "quals" in text, f"{path.relative_to(REPO).as_posix()} 没有读 quals"
+
+
+# ---------------------------------------------------------------------------
+# 运行时门禁：地面软执法 / 航空硬拦 / 武器 active
+# ---------------------------------------------------------------------------
+
+def _run_gate_probe(probe: Path, resource: Path) -> dict[str, str]:
+    proc = run_probe_process(probe, resource)
+    assert proc.returncode == 0, f"门禁探针失败：{proc.stderr}\n{proc.stdout}"
+    data: dict[str, str] = {}
+    for line in proc.stdout.splitlines():
+        key, sep, value = line.partition("|")
+        if sep:
+            data.setdefault(key.strip(), value.strip())
+    assert "HANDLER_ERROR" not in data, f"handler 抛错：{data.get('HANDLER_ERROR')}"
+    return data
+
+
+def test_garages_ground_and_aviation_gates():
+    data = _run_gate_probe(GARAGES_PROBE, BASE / "resources" / "[qb]" / "qb-garages")
+    for key in (
+        "SPAWN_DRIVER_UNCLAIMED_ALLOWED",
+        "SPAWN_DRIVER_SUSPENDED_BLOCKED",
+        "SPAWN_DRIVER_REVOKED_BLOCKED",
+        "SPAWN_DRIVER_EXPIRED_BLOCKED",
+        "SPAWN_PILOT_UNCLAIMED_BLOCKED",
+        "SPAWN_PILOT_ACTIVE_ALLOWED",
+        "SPAWN_ROTARY_ACTIVE_ALLOWED",
+        "SPAWN_PILOT_LEGACY_HELD_ALLOWED",
+        "SPAWN_DRIVER_LEGACY_SUSPENDED_BLOCKED",
+    ):
+        assert data.get(key) == "true", f"{key}={data.get(key)}（期望 true）"
+
+
+def test_shops_weapon_gate():
+    data = _run_gate_probe(SHOPS_PROBE, BASE / "resources" / "[qb]" / "qb-shops")
+    for key in (
+        "WEAPON_UNCLAIMED_BLOCKED",
+        "WEAPON_KNIFE_STILL_VISIBLE",
+        "WEAPON_ACTIVE_ALLOWED",
+        "WEAPON_SUSPENDED_BLOCKED",
+        "WEAPON_REVOKED_BLOCKED",
+        "WEAPON_LEGACY_HELD_ALLOWED",
+        "WEAPON_LEGACY_UNCLAIMED_BLOCKED",
+    ):
+        assert data.get(key) == "true", f"{key}={data.get(key)}（期望 true）"
+
+
+# ---------------------------------------------------------------------------
+# 反向注入 1：PlanTransition 允许 revoked → active
+# ---------------------------------------------------------------------------
+
+def test_reverse_injection_revoked_to_active_is_red(tmp_path):
+    old = "        revoked = { action = 'reject', reason = 'use_reinstate' },"
+    new = "        revoked = { action = 'update', to = 'active' },"
+    root = prepare_mutant(
+        tmp_path,
+        [
+            (RESOURCE / "config.lua", "config.lua"),
+            (IDENTITY, "server/identity.lua"),
+            (QUALIFICATION, "server/qualification.lua"),
+        ],
+        mutate_src=QUALIFICATION,
+        mutate_relative="server/qualification.lua",
+        old=old,
+        new=new,
+    )
+    proc = run_probe_process(PROBE, root)
+    data = parse_probe(proc)
+    assert data["ok"] is False, "revoked→active 注入后探针仍然全绿"
+    assert "plan_grant_revoked_rejected" in failed_names(data), (
+        "revoked→active 没有被 grant 用例拦住：" + json.dumps(failed_names(data), ensure_ascii=False)
+    )
+
+
+# ---------------------------------------------------------------------------
+# 反向注入 2：去掉 ref 重复检查
+# ---------------------------------------------------------------------------
+
+def test_reverse_injection_missing_ref_check_is_red(tmp_path):
+    old = "    if existing.citizenid == citizenid and existing.qual_id == qualId then"
+    new = "    if false and existing.citizenid == citizenid and existing.qual_id == qualId then"
+    root = prepare_mutant(
+        tmp_path,
+        [
+            (RESOURCE / "config.lua", "config.lua"),
+            (IDENTITY, "server/identity.lua"),
+            (QUALIFICATION, "server/qualification.lua"),
+        ],
+        mutate_src=QUALIFICATION,
+        mutate_relative="server/qualification.lua",
+        old=old,
+        new=new,
+    )
+    proc = run_probe_process(PROBE, root)
+    data = parse_probe(proc)
+    assert data["ok"] is False, "去掉 ref 重复检查后探针仍然全绿"
+    assert "db_grant_duplicate_ref_same_target" in failed_names(data), (
+        "ref 幂等用例没有拦住：" + json.dumps(failed_names(data), ensure_ascii=False)
+    )
+
+
+# ---------------------------------------------------------------------------
+# 反向注入 3：投影改回读 players.certs
+# ---------------------------------------------------------------------------
+
+def test_reverse_injection_projection_reads_players_certs_is_red(tmp_path):
+    old = "            elseif licences[legacyKey] == true then"
+    new = (
+        "            elseif licences[legacyKey] == true"
+        " or (type(metadata.certs) == 'table' and #metadata.certs > 0) then"
+    )
+    root = prepare_mutant(
+        tmp_path,
+        [
+            (RESOURCE / "config.lua", "config.lua"),
+            (IDENTITY, "server/identity.lua"),
+            (QUALIFICATION, "server/qualification.lua"),
+        ],
+        mutate_src=IDENTITY,
+        mutate_relative="server/identity.lua",
+        old=old,
+        new=new,
+    )
+    proc = run_probe_process(PROBE, root)
+    data = parse_probe(proc)
+    assert data["ok"] is False, "投影读 players.certs 后探针仍然全绿"
+    assert "map_player_certs_list_is_ignored" in failed_names(data), (
+        "players.certs 用例没有拦住：" + json.dumps(failed_names(data), ensure_ascii=False)
+    )
+
+
+# ---------------------------------------------------------------------------
+# 反向注入 4：把 unclaimed 当拒绝（地面软执法）
+# ---------------------------------------------------------------------------
+
+def test_reverse_injection_unclaimed_rejected_is_red(tmp_path):
+    old = "    return status ~= 'suspended' and status ~= 'revoked' and status ~= 'expired'"
+    new = "    return status == 'active'"
+    root = prepare_mutant(
+        tmp_path,
+        [
+            (BASE / "resources" / "[qb]" / "qb-garages" / "config.lua", "config.lua"),
+            (GARAGES_SERVER, "server/main.lua"),
+        ],
+        mutate_src=GARAGES_SERVER,
+        mutate_relative="server/main.lua",
+        old=old,
+        new=new,
+    )
+    data = _run_gate_probe(GARAGES_PROBE, root)
+    assert data["SPAWN_DRIVER_UNCLAIMED_ALLOWED"] == "false", (
+        "把 unclaimed 当拒绝后，新角色地面取车用例仍然放行"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 反向注入 5：武器购买不检查 weapon
+# ---------------------------------------------------------------------------
+
+def test_reverse_injection_weapon_gate_removed_is_red(tmp_path):
+    old = "    if license == 'weapon' then"
+    new = "    if false then"
+    root = prepare_mutant(
+        tmp_path,
+        [
+            (BASE / "resources" / "[qb]" / "qb-shops" / "config.lua", "config.lua"),
+            (SHOPS_SERVER, "server/main.lua"),
+        ],
+        mutate_src=SHOPS_SERVER,
+        mutate_relative="server/main.lua",
+        old=old,
+        new=new,
+    )
+    data = _run_gate_probe(SHOPS_PROBE, root)
+    assert data["WEAPON_UNCLAIMED_BLOCKED"] == "false", (
+        "去掉 weapon 硬拦后，unclaimed 玩家仍然买不到枪（门禁用例没有区分度）"
+    )

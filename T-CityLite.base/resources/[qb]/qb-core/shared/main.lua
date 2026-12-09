@@ -6,7 +6,8 @@ local NumberCharset = {}
 QBShared.StarterItems = {
     ['phone'] = { amount = 1, item = 'phone' },
     ['id_card'] = { amount = 1, item = 'id_card' },
-    ['driver_license'] = { amount = 1, item = 'driver_license' },
+    -- S4b：不再自动发 driver_license。新角色 driver 初始 unclaimed（软执法），
+    -- 实体卡由市政厅 $150 申领路径发放并同时授予 identity 资质。
 }
 
 for i = 48, 57 do NumberCharset[#NumberCharset + 1] = string.char(i) end

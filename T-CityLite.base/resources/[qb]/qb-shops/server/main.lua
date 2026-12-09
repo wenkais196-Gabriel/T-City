@@ -43,6 +43,54 @@ local function checkTable(inputValue, requiredValue)
     return false
 end
 
+-- S4b：资质投影 → legacy 执照键。qb-shops 只有武器商品带 requiredLicense，
+-- 口径是硬拦：weapon 必须 active（unclaimed 不放行）。
+local QUAL_BY_LICENSE = {
+    driver = 'drive.light',
+    heavy = 'drive.heavy',
+    pilot = 'air.fixed',
+    boat = 'boat',
+    weapon = 'weapon',
+    hazmat = 'hazmat',
+}
+
+local function licenseStatus(player, license)
+    local metadata = type(player) == 'table' and type(player.PlayerData) == 'table'
+        and player.PlayerData.metadata or nil
+    local identity = type(metadata) == 'table' and metadata.identity or nil
+    local quals = type(identity) == 'table' and identity.quals or nil
+    local qualId = QUAL_BY_LICENSE[license]
+    if type(quals) == 'table' then
+        -- 投影存在（即使 quals 是空表）就是权威：无行 = unclaimed。
+        local row = qualId and quals[qualId] or nil
+        if type(row) == 'table' and type(row.status) == 'string' then
+            return row.status
+        end
+        return 'unclaimed'
+    end
+
+    -- 未投影才回退 legacy。
+    local certStatus = type(metadata) == 'table'
+        and type(metadata.cert_status) == 'table' and metadata.cert_status or {}
+    local status = certStatus[license]
+    if status == 'held' then return 'active' end
+    if status == 'suspended' or status == 'revoked' or status == 'expired' then
+        return status
+    end
+    local licences = type(metadata) == 'table'
+        and type(metadata.licences) == 'table' and metadata.licences or {}
+    if licences[license] == true then return 'active' end
+    return 'unclaimed'
+end
+
+local function licenseAllows(player, license)
+    local status = licenseStatus(player, license)
+    if license == 'weapon' then
+        return status == 'active'
+    end
+    return status ~= 'suspended' and status ~= 'revoked' and status ~= 'expired'
+end
+
 -- 📊 动态定价: 读取 NPCPricing 引擎或 economy_baseline 的实时价格
 ---@param itemName string
 ---@param basePrice number
@@ -274,7 +322,8 @@ RegisterNetEvent('qb-shops:server:openShop', function(data)
             addProduct = false
         end
 
-        if addProduct and curProduct.requiredLicense and not checkTable(playerData.metadata['licences'], curProduct.requiredLicense) then
+        if addProduct and curProduct.requiredLicense
+            and not licenseAllows(Player, curProduct.requiredLicense) then
             addProduct = false
         end
 
