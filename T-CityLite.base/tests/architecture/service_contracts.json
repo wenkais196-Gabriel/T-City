@@ -280,6 +280,17 @@
       "status": "implemented",
       "owner": "core-identity",
       "methods": {
+        "Can": {
+          "args": [
+            "source",
+            "verb",
+            "target",
+            "ctx"
+          ],
+          "returns": "'allow'|'deny'|'not_policy', reason",
+          "failure": "'deny', 'no_player'（玩家离线/无 PlayerData）；未登记 verb 返回 'not_policy'",
+          "reviewed": true
+        },
         "Get": {
           "args": [
             "source"
@@ -319,12 +330,26 @@
           "failure": "false, 'bad_citizenid'|'unknown_qual'|'missing_issuer'|'bad_ref'|'bad_expires'|'already_active'|'use_reinstate'|'duplicate'|'ref_conflict'|'conflict'|<db_error>",
           "reviewed": true
         },
+        "ListMemberships": {
+          "args": [
+            "citizenid"
+          ],
+          "returns": "unverified",
+          "failure": "unverified",
+          "reviewed": false
+        },
         "ListQualifications": {
           "args": [
             "target"
           ],
           "returns": "table[]（按 qual_id 排序；status 已按 DB NOW() 判定过期）",
           "failure": "{}, <db_error>（无玩家/非法入参返回空表）",
+          "reviewed": true
+        },
+        "Mode": {
+          "args": [],
+          "returns": "'off'|'shadow'（S1/S2；enforce 未实现）",
+          "failure": "-",
           "reviewed": true
         },
         "ReinstateQualification": {
@@ -351,31 +376,6 @@
           "failure": "false, 'no_row'|'expired'|'already_revoked'|<db_error>",
           "reviewed": true
         },
-        "SuspendQualification": {
-          "args": [
-            "citizenid",
-            "qualId",
-            "issuer",
-            "reason"
-          ],
-          "returns": "true, 'suspended'",
-          "failure": "false, 'no_row'|'revoked'|'expired'|'already_suspended'|<db_error>",
-          "reviewed": true
-        },
-        "ListMemberships": {
-          "args": [
-            "citizenid"
-          ],
-          "returns": "unverified",
-          "failure": "unverified",
-          "reviewed": false
-        },
-        "Mode": {
-          "args": [],
-          "returns": "'off'|'shadow'（S1/S2；enforce 未实现）",
-          "failure": "-",
-          "reviewed": true
-        },
         "Shadow": {
           "args": [
             "src",
@@ -387,6 +387,37 @@
           ],
           "returns": "'allow'|'deny'|'not_policy', reason（nil）",
           "failure": "nil（探针失败只打日志，不改变旧判定）",
+          "reviewed": true
+        },
+        "SkillConsume": {
+          "args": [
+            "citizenid",
+            "skillKey",
+            "units",
+            "limit"
+          ],
+          "returns": "true, nil, used, limit（used = 扣减后当天用量）",
+          "failure": "false, 'daily_limit'|'bad_citizenid'|'bad_skill'|'bad_units'|'no_limit'|'db_error', used, limit",
+          "reviewed": true
+        },
+        "SkillUsage": {
+          "args": [
+            "citizenid",
+            "skillKey"
+          ],
+          "returns": "number（当天已用单位；无行 = 0）, nil",
+          "failure": "nil, 'bad_citizenid'|'bad_skill'|<db_error>",
+          "reviewed": true
+        },
+        "SuspendQualification": {
+          "args": [
+            "citizenid",
+            "qualId",
+            "issuer",
+            "reason"
+          ],
+          "returns": "true, 'suspended'",
+          "failure": "false, 'no_row'|'revoked'|'expired'|'already_suspended'|<db_error>",
           "reviewed": true
         },
         "SyncMember": {

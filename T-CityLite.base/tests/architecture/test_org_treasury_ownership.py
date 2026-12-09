@@ -30,9 +30,11 @@ MIGRATION = BASE / "migrations" / "v4.9_org_treasury_converge.sql"
 TREASURY = RESOURCES / "[custom]" / "custom-industry" / "server" / "treasury.lua"
 DOC = REPO / "docs" / "server-design" / "13-org-money-ownership.md"
 
-#: `mining_co = { kind = 'job', name = 'miner' }`
+#: `mining_co = { kind = 'org', name = 'miner' }`（S5 起授权按 identity org；
+#: `name` 是历史 job 名，用于 v4.9 旧账户收敛与 outage 兼容）。
 WHITELIST = re.compile(
-    r"([A-Za-z0-9_]+)\s*=\s*\{\s*kind\s*=\s*'(job|gang)'\s*,\s*name\s*=\s*'([^']+)'\s*\}"
+    r"([A-Za-z0-9_]+)\s*=\s*\{\s*kind\s*=\s*'(job|gang|org)'\s*,"
+    r"\s*name\s*=\s*'([^']+)'\s*\}"
 )
 #: 迁移里的映射行：`SELECT 'miner' AS account_name, 'mining_co' AS org_id, 'job' AS account_type`
 #: 以及 UNION ALL 的短形式 `SELECT 'cartel', 'cartel', 'gang'`。
@@ -54,7 +56,11 @@ def read(path: Path) -> str:
 
 
 def parse_whitelist(text: str) -> set[tuple[str, str, str]]:
-    """{(account_name, org_id, kind)} —— 经济实体的双边名字。"""
+    """{(account_name, org_id, kind)} —— 经济实体的双边名字。
+
+    S5 的 org 型白名单（mining_co）把历史账户名放在 `name` 里；v4.9 迁移收敛的是
+    旧 job/gang 账户，所以比较前把 `org` 归一成它登记的 legacy 类型（job）。
+    """
     return {(name, org, kind) for org, kind, name in WHITELIST.findall(text)}
 
 
@@ -62,9 +68,18 @@ def parse_mapping(text: str) -> set[tuple[str, str, str]]:
     return {(name, org, kind) for name, org, kind in MAPPING.findall(text)}
 
 
+def normalize_whitelist(whitelist: set) -> set[tuple[str, str, str]]:
+    """org 型白名单 → 它登记的历史 job 账户（`name`）。"""
+    return {
+        (name, org, 'job' if kind == 'org' else kind)
+        for name, org, kind in whitelist
+    }
+
+
 def drift(whitelist: set, mapping: set) -> tuple[list, list]:
     """(白名单有、迁移没收敛, 迁移里有、白名单已不存在)。"""
-    return sorted(whitelist - mapping), sorted(mapping - whitelist)
+    normalized = normalize_whitelist(whitelist)
+    return sorted(normalized - mapping), sorted(mapping - normalized)
 
 
 def credits_to(names: set[str], text: str) -> list[str]:

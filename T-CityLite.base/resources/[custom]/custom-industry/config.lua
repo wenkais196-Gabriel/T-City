@@ -13,7 +13,9 @@ Config.Industry = {
     Enabled = GetConvar('industry_enable', 'false') == 'true',
 
     OrgWhitelist = {
-        mining_co = { kind = 'job', name = 'miner' },
+        -- S5（#543，Q3=A）：mining_co 只按 identity_org_member 判定，不再看 job。
+        -- `name` 仅保留给 ui.lua 的展示兜底（标签/职级名），不参与授权。
+        mining_co = { kind = 'org', name = 'miner' },
         cartel = { kind = 'gang', name = 'cartel' },
     },
 

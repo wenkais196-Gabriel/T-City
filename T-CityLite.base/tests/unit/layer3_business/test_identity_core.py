@@ -62,6 +62,7 @@ SERVER_SCRIPTS = (
     "'server/can.lua'",
     "'server/org.lua'",
     "'server/qualification.lua'",
+    "'server/skill_gate.lua'",
     "'server/projection.lua'",
     "'server/reconcile.lua'",
     "'server/shadow.lua'",

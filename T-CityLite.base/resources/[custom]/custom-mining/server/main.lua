@@ -36,9 +36,8 @@ RegisterNetEvent('mining:server:mineOre', function(siteId)
         return
     end
 
-    -- 1. 职业校验 (必须是 miner)
-    local job = Player.PlayerData.job
-    if not job or job.name ~= 'miner' then
+    -- 1. 技能校验（S5）：mining 资质 active 即可，不再要求 job=miner。
+    if not MiningIdentityGate.Allowed(src) then
         feedback(src, _L(src, 'mining_staff_only'), 'error')
         return
     end
@@ -89,7 +88,9 @@ RegisterNetEvent('mining:server:mineOre', function(siteId)
     local tool = Config.Mining.Tools[toolName]
 
     -- 6. 加权随机选矿 (按 weight 权重)
-    local grade = job.grade and job.grade.level or 0
+    -- 平民技能的 grade 取当前 job 的等级（unemployed = 0，只够采入门矿）。
+    local job = Player.PlayerData.job
+    local grade = job and job.grade and job.grade.level or 0
     local eligibleOres = {}
     local totalWeight = 0
     for _, ore in ipairs(site.ores) do
@@ -120,6 +121,18 @@ RegisterNetEvent('mining:server:mineOre', function(siteId)
             return exports['core-framework']:service_security_ValidateItemEvent(src, selectedOre.name, yield)
         end)
         if callOk and ok and tonumber(cleanedCount) then yield = cleanedCount end
+    end
+
+    -- 8b. 日配额（S5）：按最终产出单位记账；超限不产出、不扣耐久。
+    local quotaOk, quotaReason, used, limit = MiningIdentityGate.Consume(
+        cid, 'mining.ore', yield)
+    if not quotaOk then
+        if quotaReason == 'daily_limit' then
+            feedback(src, _L(src, 'mining_daily_limit', used or 0, limit or 0), 'error')
+        else
+            feedback(src, _L(src, 'mining_quota_unavailable'), 'error')
+        end
+        return
     end
 
     -- 9. 尝试存入组织仓库 (优先)
