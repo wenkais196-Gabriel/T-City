@@ -106,6 +106,12 @@ SetTimeout = function() end
 Wait = function() end
 GetGameTimer = function() return clock end
 GetConvar = function(_, default) return default end
+local convars = { pilot_exam_required = 0 }
+GetConvarInt = function(name, default)
+    local value = convars[name]
+    if value == nil then return default end
+    return value
+end
 GetPlayerName = function(source) return 'player' .. tostring(source) end
 GetPlayerPed = function(source) return source end
 
@@ -154,8 +160,10 @@ exports = setmetatable({}, {
                 GetLicenseStatus = function(_, src, kind)
                     local player = state.players[tonumber(src) or -1]
                     if not player then return nil end
+                    -- 与 custom-certificates 的 GetProjectedStatus 一致：
+                    -- 没有行 = unclaimed（不是 nil）。
                     local certStatus = player.PlayerData.metadata.cert_status
-                    return certStatus and certStatus[kind] or nil
+                    return certStatus and certStatus[kind] or 'unclaimed'
                 end,
                 GrantLicense = function(_, src, kind)
                     state.licenses[#state.licenses + 1] = { src = src, kind = kind }
@@ -347,6 +355,45 @@ fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
 emit('HELD_REISSUE_NO_REGRANT',
     tostring(#state.licenses == 0 and #state.added == 1 and #state.money == 1
         and state.players[1].PlayerData.metadata.cert_status.pilot == 'held'))
+
+-- ── 7. S9b：pilot 首次申领的航校考试闸门 ──
+-- 默认 pilot_exam_required=0 完全保持现状；=1 时 unclaimed 在扣费之前拒绝。
+emit('SCENARIO', 'pilot-exam-gate')
+
+convars.pilot_exam_required = 0
+resetCertScenario()
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('CITYHALL_EXAM_FLAG_OFF_UNCLAIMED_ALLOWED',
+    tostring(#state.money == 1 and #state.added == 1 and #state.licenses == 1))
+
+convars.pilot_exam_required = 1
+resetCertScenario()
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+local examNotify = state.notifications[#state.notifications]
+emit('CITYHALL_EXAM_FLAG_ON_UNCLAIMED_BLOCKED',
+    tostring(#state.money == 0 and #state.added == 0 and #state.licenses == 0
+        and countEvents('refund') == 0 and countEvents('remove') == 0))
+emit('CITYHALL_EXAM_FLAG_ON_NOTIFY_HAS_FLIGHT_SCHOOL',
+    tostring(examNotify ~= nil and examNotify.args[1] ~= nil
+        and tostring(examNotify.args[1]):lower():find('flight exam', 1, true) ~= nil))
+
+-- held 补卡不受考试闸门影响（也不重新授权）。
+resetCertScenario({ pilot = 'held' }, { pilot = true })
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('CITYHALL_EXAM_FLAG_ON_HELD_REISSUE_ALLOWED',
+    tostring(#state.money == 1 and #state.added == 1 and #state.licenses == 0))
+
+-- 非 pilot 证件不受影响。
+resetCertScenario()
+fireAs(1, 'qb-cityhall:server:requestId', 'driver_license', 1)
+emit('CITYHALL_EXAM_FLAG_ON_OTHER_CERT_ALLOWED',
+    tostring(#state.money == 1 and #state.added == 1 and #state.licenses == 1))
+
+-- revoked/suspended 仍走原来的 reinstatement 拒绝，不被误报成 exam_required。
+resetCertScenario({ pilot = 'revoked' }, { pilot = false })
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('CITYHALL_EXAM_FLAG_ON_REVOKED_STILL_REINSTATE',
+    tostring(#state.money == 0 and #state.added == 0 and #state.licenses == 0))
 
 emit('SCENARIO', 'done')
 io.write(table.concat(OUT, '\n'), '\n')

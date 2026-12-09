@@ -364,6 +364,12 @@ if Bus and Bus.RegisterService then
         -- S7：法律动作审计的唯一写入口。custom-justice 不能直接写 authority_audit
         -- （FIT-02）；判决/辩护通过这个 Bus 方法落 owner 审计。
         RecordLegalAction = IdentityLegal.RecordAction,
+        -- S9b：航校（custom-flight-school）的会话入口。判定只信服务端采样；
+        -- 这 4 个方法是跨资源边界，Start 会再校验 source 与 citizenid 一致。
+        ExamStart = IdentityExam.Start,
+        ExamCheckpoint = IdentityExam.Checkpoint,
+        ExamAbort = IdentityExam.Abort,
+        ExamGet = IdentityExam.Get,
     })
 end
 
