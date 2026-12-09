@@ -13,7 +13,7 @@
 | [P1-5 施工计划：真机缺陷（跨资源引用 / 金额格式化 / 审计与运维）](../engineering/2026-11-foundation-p1-5-plan.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-11-17 |
 | [P1-6 施工计划：重启后的「失效函数引用」与审计留存](../engineering/2026-11-foundation-p1-6-plan.md) | active | 单片 | 1 | 0 | - | 2026-11-17 |
 | [2026-11 基石加固计划（P0 / P1 / P2）](../engineering/2026-11-foundation-plan.md) | active | 14 | 10 | 4 | - | 2026-11-10 |
-| [2026 圣诞上线冲刺（v0.8-christmas）](2026-12-christmas-sprint.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-12-09 |
+| [2026 圣诞上线冲刺（v0.8-christmas）](2026-12-christmas-sprint.md) | active | 6 | 0 | 0 | P0 wip | 2026-12-09 |
 | [Agent 控制平面升级计划](agent-control-plane-upgrade.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-11-17 |
 | [🧪 T-City Lite 自动化测试方案](automated-testing-plan.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-11-17 |
 | [计划：经济系统摸底收口与统一账本（Hermes × CC）](economy/01-plan.md) | active | 单片 | 0 | 0 | 整体 未开始 | 2026-11-28 |

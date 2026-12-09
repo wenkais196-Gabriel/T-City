@@ -90,5 +90,10 @@ plan_status: 1
 | 并发改仓 | 未提交成果被另一会话清掉（2026-12-09 已发生一次） | 每批立刻 commit；长任务在 worktree 里做 |
 
 ```plan-status
-ALL | wip | - | 2026-12-09
+P0 | wip | - | 2026-12-09
+P1 | todo | - | -
+P2 | todo | - | -
+P3 | todo | - | -
+P4 | todo | - | -
+P5 | todo | - | -
 ```
