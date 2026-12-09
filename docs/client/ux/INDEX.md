@@ -22,6 +22,7 @@ review_by: 2027-02-28
 | 模块 | 文档 | 覆盖的资源 | 状态 | 备注 |
 |---|---|---|---|---|
 | 手机 | [modules/phone.md](./modules/phone.md) | `custom-phone`、`custom-ui`（焦点/层） | **active** | 文字输入已修；Garage 标注已加 |
+| 市政厅 App | [modules/cityhall.md](./modules/cityhall.md) | `custom-phone` 的 CityHall（前端 Svelte + 服务端只读查询） | **active** | 2026-12-09 定稿 **CH-B 档案优先**；文案表为契约，P 拆两条 issue（CityHall 改造 / 拖车费服务端） |
 | 经济与交易 | [modules/economy.md](./modules/economy.md) | `qb-shops`、`qb-banking`、`custom-market`、`qb-pawnshop`、`core_economy` | **active · 已交付** | 商店单入口 `[E]`；购买回执带余额与差额 |
 | 医疗与急救 | [modules/medical.md](./modules/medical.md) | `qb-ambulancejob`、`custom-consumables` | **active · 已交付** | 复活护甲 0 / 饥渴 50；施救与医院热区改 `[E]` |
 | 通知与提示 | [modules/notify-prompt.md](./modules/notify-prompt.md) | `custom-notify`、`custom-prompt`、`qb-core` Notify | **active** | 横向组件，其余模块都依赖它；N-5 字号已按 A 改（待真机复核）、N-6 闪烁方案已定（根因 custom-mining） |
