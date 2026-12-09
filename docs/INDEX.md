@@ -2,9 +2,9 @@
 
 > 由 `python tools/docs_lifecycle.py --index` 生成。规范：[`standards/doc-lifecycle.md`](standards/doc-lifecycle.md)。
 
-**文档总数**：369 ｜ **已登记**：369 ｜ **未登记**：0
+**文档总数**：372 ｜ **已登记**：372 ｜ **未登记**：0
 
-**状态分布**：✅ active 206 ・ 🟡 draft 31 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 209 ・ 🟡 draft 31 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
@@ -363,7 +363,7 @@
 | [运维手册（RUNBOOK）— T-City Lite](ops/RUNBOOK.md) | runbook | ✅ active | 2026-10-26 | 2027-01-30 |  | `docs/ops/RUNBOOK.md` |
 | [🚀 T-City 生产部署架构设计书](../T-CityLite.base/docs/design/tcity-deployment-design-spec.md) | spec | ✅ active | 2026-10-25 | 2027-04-30 |  | `T-CityLite.base/docs/design/tcity-deployment-design-spec.md` |
 
-### meta（71）
+### meta（74）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
@@ -415,7 +415,9 @@
 | [工作树与分支流程](engineering/WORKTREE.md) | meta | ✅ active | 2026-11-16 | 2027-04-30 |  | `docs/engineering/WORKTREE.md` |
 | [Agent 时代的工程运行模型（T-City 落地提案 v1）](engineering/agent-operating-model.md) | meta | ✅ active | 2026-11-15 | 2027-04-30 |  | `docs/engineering/agent-operating-model.md` |
 | [LLM 通用工艺准则（原 CLAUDE.md，2026-10-25 归档）](engineering/llm-craft.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/llm-craft.md` |
+| [多 agent 拓扑（B 方案：1 编排 + 2 写 + 2 读 + 值守）](engineering/multi-agent-topology.md) | meta | ✅ active | 2026-12-09 | 2027-04-30 |  | `docs/engineering/multi-agent-topology.md` |
 | [交付：<主题>](engineering/templates/delivery.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/templates/delivery.md` |
+| [任务书 · <切片名>](engineering/templates/multi-agent-task.md) | meta | ✅ active | 2026-12-09 | 2027-04-30 |  | `docs/engineering/templates/multi-agent-task.md` |
 | [计划：<主题>](engineering/templates/plan.md) | meta | ✅ active | 2026-11-16 | 2027-04-30 |  | `docs/engineering/templates/plan.md` |
 | [调研：<主题>](engineering/templates/research.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/templates/research.md` |
 | [任务清单：<主题>](engineering/templates/tasks.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/templates/tasks.md` |
@@ -428,6 +430,7 @@
 | [仓库整理总方案（合并三份提案）](cleanup/PLAN.md) | plan | 📌 final | 2026-10-23 | 2027-04-30 |  | `docs/cleanup/PLAN.md` |
 | [抽象收敛施工计划（2026-11）](engineering/2026-11-abstraction-convergence-plan.md) | plan | ✅ active | 2026-11-16 | 2027-03-31 |  | `docs/engineering/2026-11-abstraction-convergence-plan.md` |
 | [2026-11 基石加固计划（P0 / P1 / P2）](engineering/2026-11-foundation-plan.md) | plan | ✅ active | 2026-11-16 | 2026-12-31 |  | `docs/engineering/2026-11-foundation-plan.md` |
+| [2026 圣诞上线冲刺（v0.8-christmas）](plan/2026-12-christmas-sprint.md) | plan | ✅ active | 2026-12-09 | 2026-12-26 |  | `docs/plan/2026-12-christmas-sprint.md` |
 | [下一轮（2026-12 → 2027-01）：可运营化与收口](plan/next-wave/00-index.md) | plan | ✅ active | 2026-11-27 | 2027-03-31 |  | `docs/plan/next-wave/00-index.md` |
 | [候选清单（2026-11-27 盘点）](plan/next-wave/01-candidates.md) | plan | ✅ active | 2026-11-27 | 2027-03-31 |  | `docs/plan/next-wave/01-candidates.md` |
 | [分片建议：issue 草稿（按依赖排序）](plan/next-wave/02-shards.md) | plan | ✅ active | 2026-11-27 | 2027-03-31 |  | `docs/plan/next-wave/02-shards.md` |

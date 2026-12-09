@@ -1,6 +1,6 @@
 {
   "since": "2026-10-25",
-  "max_unproven": 281,
+  "max_unproven": 284,
   "note": "未证明 = 既没在 gate_history 里失败过、也不是变异冒烟用例、自身也不是反向校验的架构规则。它与另一个数字配套：gate_mutation_smoke 目前覆盖 20 条规则。这个预算只许往下走——每加一条变异用例（或给某条规则补反向校验），就把 max_unproven 减到新的实测值。",
   "measured": {
     "total": 618,
@@ -343,6 +343,12 @@
       "max_unproven": 281,
       "previous": 278,
       "why": "单片计划（正文无切片表 → 单行 ALL）新增 3 条前向规则：正例（接受 ALL）、有切片表时 ALL 被拒（名字带 rejects，已计入反向校验一侧）、看板显示「单片 / 整体 wip」。前向规则默认 +1；到期条件：等下一批计划补块完，把这 3 条正例合并进已有的反向用例后再下调。"
+    },
+    {
+      "date": "2026-12-09",
+      "max_unproven": 284,
+      "previous": 281,
+      "why": "多 agent 工具链：新增 tools/dev/nightly_audit.py 的纯函数契约 4 条（尾部截取/全绿渲染/红项保留失败输出/解释器能 import pytest）。其中红项那条按命名（detects）计入反向校验，其余 3 条为前向规则，预算 +3。到期条件：等 gate_mutation_smoke 覆盖 render_report 的红/绿两态后，把 3 条合并并下调。"
     }
   ]
 }
