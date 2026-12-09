@@ -2,9 +2,9 @@
 
 > 由 `python tools/docs_lifecycle.py --index` 生成。规范：[`standards/doc-lifecycle.md`](standards/doc-lifecycle.md)。
 
-**文档总数**：368 ｜ **已登记**：368 ｜ **未登记**：0
+**文档总数**：369 ｜ **已登记**：369 ｜ **未登记**：0
 
-**状态分布**：✅ active 206 ・ 🟡 draft 30 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 206 ・ 🟡 draft 31 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
@@ -235,7 +235,7 @@
 | [管理与审计 · UX 设计](client/ux/modules/admin.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/admin.md` |
 | [Reasonix 通知声音配置](reasonix-hooks-config.md) | runbook | ✅ active | 2026-06-21 | 2027-01-30 |  | `docs/reasonix-hooks-config.md` |
 
-### ux（31）
+### ux（32）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
@@ -246,7 +246,7 @@
 | [HUD 与状态 · UX 设计](client/ux/modules/hud.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/hud.md` |
 | [医疗与急救 · UX 设计](client/ux/modules/medical.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/medical.md` |
 | [通知与交互提示 · UX 设计](client/ux/modules/notify-prompt.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/notify-prompt.md` |
-| [手机 · UX 设计](client/ux/modules/phone.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/phone.md` |
+| [手机 · UX 设计](client/ux/modules/phone.md) | manual | ✅ active | 2026-12-09 | 2027-02-28 |  | `docs/client/ux/modules/phone.md` |
 | [<模块名> · UX 设计](client/ux/modules/template.md) | manual | 🟡 draft | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/template.md` |
 | [客户端与 NUI 资料库](client/README.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/client/README.md` |
 | [客户端基线与手机查询故障 —— 计划（2026-10-25）](client/plans/2026-10-25-client-baseline.md) | plan | 📦 archived | 2026-10-25 | 2027-04-30 |  | `docs/client/plans/2026-10-25-client-baseline.md` |
@@ -258,6 +258,7 @@
 | [输入层与键位冲突（调研）](client/research/input-layers-and-keybindings.md) | research | ✅ active | 2026-10-27 | 2027-01-30 |  | `docs/client/research/input-layers-and-keybindings.md` |
 | [手机/平板 NUI 的键盘与手柄导航（研究 + 设计）](client/research/keyboard-and-gamepad-navigation.md) | research | ✅ active | 2026-10-27 | 2027-01-30 |  | `docs/client/research/keyboard-and-gamepad-navigation.md` |
 | [NUI POST 未到达客户端 Lua 回调 —— 系统排查手册](client/research/nui-debug-playbook.md) | research | ✅ active | 2026-10-27 | 2027-01-30 |  | `docs/client/research/nui-debug-playbook.md` |
+| [调研（阶段 R）：custom-phone 语义与风格一致性](plan/ux-semantics/01-research.md) | research | 🟡 draft | 2026-12-09 | 2027-02-28 |  | `docs/plan/ux-semantics/01-research.md` |
 | [QBCore 客户端代码面分析（T-City 实测 + 上游对照）](qbcore-client-code-analysis.md) | research | 📌 final | 2026-10-27 | 2027-01-30 |  | `docs/qbcore-client-code-analysis.md` |
 | [真机验证清单（按模块）](client/ux/PLAYTEST.md) | runbook | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/PLAYTEST.md` |
 | [qb-menu / qb-input 适配层 · 20 条最小真机清单](client/ux/menu-regression-checklist.md) | runbook | ✅ active | 2026-11-27 | 2027-02-28 |  | `docs/client/ux/menu-regression-checklist.md` |
