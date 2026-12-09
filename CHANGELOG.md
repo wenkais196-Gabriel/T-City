@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `PhoneIdentity` 增加 class/office/orgs/quals；`OFFICE_ROLE` 映射 security/legal/administration/treasury；JobBoard 市长发布改 office-first，MDT 显示 agency/rank。
   - Web JobBoard/PoliceMDT 显示新字段；构建产物 `index-B6y546oy.js` / `index-cmrssnRw.css`；NUI 54 passed。
 - feat(identity): S9a 飞行员首次发照考试服务端基础（#653，PR #654）
-  - 新增 `T-CityLite.base/resources/[system]/core-identity/server/exam.lua` 与 `config/exam.lua`：内存会话、检查点/时间窗/降落判定、审计。
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/server/exam.lua` 与 `T-CityLite.base/resources/[system]/core-identity/config/exam.lua`：内存会话、检查点/时间窗/降落判定、审计。
   - `pilot_exam_required` 默认 0；flag=1 时首次 `air.fixed` 要求 `exam:` evidence，补卡/恢复不拦，admin issuer 旁路。
   - `/givemelicense` 显式 `admin:` issuer，避免闸门挡住管理员。
 - feat(identity): S7 法律 / 行政 / 财政分支（#545）
