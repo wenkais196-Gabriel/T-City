@@ -261,8 +261,9 @@ QBCore.Commands.Add('trial', '开庭审判案件 (法官)', {
     local src = source
     local caseId = args and args[1] and tostring(args[1]) or ''
     local Judge = QBCore.Functions.GetPlayer(src)
-    local legacyAllowed = Judge ~= nil and type(Judge.PlayerData) == 'table'
-        and type(Judge.PlayerData.job) == 'table'
+    -- 控制台 source=0 / 玩家本帧掉线时 GetPlayer 为 nil：先判空再读 PlayerData。
+    if not Judge or type(Judge.PlayerData) ~= 'table' then return end
+    local legacyAllowed = type(Judge.PlayerData.job) == 'table'
         and Judge.PlayerData.job.name == 'judge'
     -- S2 影子探针：旧 job 判定只做对照；失败静默，不改变结果。
     pcall(function()
