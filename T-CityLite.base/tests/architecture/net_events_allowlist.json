@@ -313,15 +313,6 @@
       "expires": "2027-03-31"
     },
     {
-      "name": "police:server:Impound",
-      "file": "custom-police/server/vehicle.lua",
-      "category": "already_checked",
-      "reason": "扣押/没收要求 job.type == 'leo' 且 onduty；非法调用写 custom-logs 安全日志后 return。",
-      "evidence": "vehicle.lua:37 Impound — job.type ~= 'leo' or not job.onduty → LogSecurity + return",
-      "owner": "custom-police",
-      "expires": "2027-03-31"
-    },
-    {
       "name": "police:server:KidnapPlayer",
       "file": "custom-police/server/interactions.lua",
       "category": "civilian",
@@ -336,15 +327,6 @@
       "category": "civilian",
       "reason": "把被铐/倒地目标放进车里，同上：只改客户端姿态，要求目标状态和 2.5m 距离。",
       "evidence": "interactions.lua:99 PutPlayerInVehicle — metadata['ishandcuffed'] or metadata['isdead'] + 2.5m guard",
-      "owner": "custom-police",
-      "expires": "2027-03-31"
-    },
-    {
-      "name": "police:server:SearchPlayer",
-      "file": "custom-police/server/interactions.lua",
-      "category": "already_checked",
-      "reason": "搜身要求 job.type == 'leo' + 2.5m 距离；打开的是对方背包（qb-inventory 自身再做权限）。",
-      "evidence": "interactions.lua:9 SearchPlayer — PlayerData.job.type ~= 'leo' → return",
       "owner": "custom-police",
       "expires": "2027-03-31"
     },

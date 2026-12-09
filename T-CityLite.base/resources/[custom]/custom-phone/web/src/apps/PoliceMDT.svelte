@@ -29,6 +29,9 @@
     priority: number; review: boolean; age_minutes: number; created_by?: string;
   };
   type Me = { citizenid: string; callsign: string; grade: number; status?: string };
+  // S8b：officers query 里的 office 快照（只读展示，权限仍由服务端判）。
+  type OfficerOffice = { office_id?: number | string; branch?: string; agency?: string; rank_name?: string };
+  type Officer = { citizenid: string; name?: string; grade?: number; office?: OfficerOffice | null };
 
   // Five pages. Sub-segments live inside each page; only the active one renders.
   type Page = 'dispatch' | 'person' | 'report' | 'case' | 'me';
@@ -106,6 +109,7 @@
   const inflight = new Set<string>();
 
   let units = $state<Unit[]>([]);
+  let officers = $state<Officer[]>([]);
   let incidents = $state<Incident[]>([]);
   let drafts = $state<Draft[]>([]);
   let draftBusy = $state<number | null>(null);
@@ -121,6 +125,25 @@
   const selectedIncident = $derived(
     incidents.find((item) => item.id === activeIncidentId) ?? incidents[0] ?? null,
   );
+
+  const officerByCitizen = $derived.by(() => {
+    const map: Record<string, Officer> = {};
+    for (const officer of officers) {
+      if (officer?.citizenid) map[officer.citizenid] = officer;
+    }
+    return map;
+  });
+
+  // 有 office 快照就显示 agency · rank_name；没有则回退旧的 grade。
+  function officerLabel(citizenid: string): string {
+    const officer = officerByCitizen[citizenid];
+    if (!officer) return '';
+    const office = officer.office;
+    if (office?.agency || office?.rank_name) {
+      return [office.agency, office.rank_name].filter(Boolean).join(' · ');
+    }
+    return `职级 ${Number(officer.grade ?? 0)}`;
+  }
   let loading = $state(false);
   let lastRefreshAt = $state('');
   let error = $state('');
@@ -386,10 +409,11 @@
     loading = true;
     error = '';
     try {
-      const [u, i, d] = await Promise.all([
+      const [u, i, d, o] = await Promise.all([
         queryApp(DB, 'units'),
         queryApp(DB, 'incidents'),
         queryApp(DB, 'drafts'),
+        queryApp(DB, 'officers'),
       ]);
       if (u?.success) units = u.data?.rows ?? [];
       else error = errorText(u?.error ?? 'units_failed');
@@ -397,6 +421,8 @@
       else error = error || errorText(i?.error ?? 'incidents_failed');
       // 草稿箱读失败不覆盖主列表的错误：它只是辅助面
       if (d?.success) drafts = d.data?.rows ?? [];
+      // office 快照同样是辅助面：查失败只丢这一列，不影响单位/警情主列表。
+      if (o?.success) officers = o.data?.rows ?? [];
     } finally {
       loading = false;
       lastRefreshAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -1013,7 +1039,9 @@
               <div class="row">
                 <div>
                   <b>{unit.callsign || unit.name || unit.citizenid}</b>
-                  <p class="muted">{unit.name} · {unit.dept}</p>
+                  <p class="muted">
+                    {unit.name} · {unit.dept}{#if officerLabel(unit.citizenid)}<span class="officer-office"> · {officerLabel(unit.citizenid)}</span>{/if}
+                  </p>
                 </div>
                 <span class="tag">{statusLabel[unit.status] ?? unit.status}</span>
               </div>
@@ -1513,6 +1541,7 @@
   .mdt-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
   .mdt-head h2 { margin: 0; font-size: 16px; }
   .sub, .muted { margin: 2px 0 0; opacity: 0.6; font-size: 11px; }
+  .officer-office { color: #93c5fd; }
   .status-pill { font-size: 11px; padding: 4px 8px; border-radius: 999px; background: rgba(255,255,255,.1); }
   .status-pill.on { background: rgba(34,197,94,.25); color: #86efac; }
   .tabs { display: flex; gap: 4px; margin-bottom: 10px; overflow-x: auto; }

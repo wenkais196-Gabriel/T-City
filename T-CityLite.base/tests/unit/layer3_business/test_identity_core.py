@@ -7,9 +7,9 @@
   metadata.identity 投影、legacy vs DB 对账、确定性审计 ref。
   identity.lua 按契约只放纯函数，所以不需要 FiveM / MySQL 桩。
 * 静态契约：迁移幂等（只 CREATE TABLE IF NOT EXISTS）、三张表的唯一键与
-  active_branch 生成列、S1 不写 identity_office、资源里没有 net event、
-  投影不碰 job/gang（S4b 起只允许 projection.lua 派生 licences/cert_status）、
-  boot.json 顺序与 table_owners 登记。
+  active_branch 生成列、identity_office 的写者只有 server/office.lua（S6）、
+  资源里没有 net event、投影不碰 job/gang（S4b 起只允许 projection.lua 派生
+  licences/cert_status）、boot.json 顺序与 table_owners 登记。
 
 S1 的纯函数不变量保持不变。S2 起 `identity.cfg` 默认 `shadow`：影子只并行计算，
 旧判定仍决定结果；Can()/策略/影子的用例在 test_identity_can.py。
@@ -56,6 +56,7 @@ SERVER_SCRIPTS = (
     "'@oxmysql/lib/MySQL.lua'",
     "'@core-framework/server/db.lua'",
     "'config.lua'",
+    "'config/agencies.lua'",
     "'config/policy.lua'",
     "'config/orgs.lua'",
     "'server/identity.lua'",
@@ -63,10 +64,13 @@ SERVER_SCRIPTS = (
     "'server/org.lua'",
     "'server/qualification.lua'",
     "'server/skill_gate.lua'",
+    # S6：office 依赖 org 成员桥，必须在 projection/main 之前
+    "'server/office.lua'",
     "'server/projection.lua'",
     "'server/reconcile.lua'",
     "'server/shadow.lua'",
     "'server/qualification_commands.lua'",
+    "'server/office_commands.lua'",
     "'server/main.lua'",
     "'server/commands.lua'",
     "'server/org_commands.lua'",
@@ -204,14 +208,21 @@ def test_reverse_migration_checker_detects_missing_unique():
     )
 
 
-def test_s1_never_inserts_into_identity_office():
-    sources = sorted(RESOURCE.rglob("*.lua")) + [MIGRATION]
-    hits = [
-        path.relative_to(REPO).as_posix()
+def test_identity_office_writer_is_confined_to_office_lua():
+    """S1 的 D8 在 S6 解禁：office 行只有 office.lua 的任命服务能写。
+
+    其他文件（含命令层）必须调用 IdentityOffice.Appoint/SetStatus，不能自己
+    INSERT identity_office —— 否则「唯一写者」和审计会被绕开。
+    """
+    sources = sorted(RESOURCE.rglob("*.lua"))
+    hits = {
+        path.name
         for path in sources
         if path.is_file() and office_insert_statements(path.read_text(encoding="utf-8"))
-    ]
-    assert not hits, f"S1 不得写 identity_office（D8）：{hits}"
+    }
+    assert hits == {"office.lua"}, (
+        f"identity_office 的写者必须是 server/office.lua，实测：{sorted(hits)}"
+    )
 
 
 def test_reverse_office_insert_detector_is_not_vacuous():

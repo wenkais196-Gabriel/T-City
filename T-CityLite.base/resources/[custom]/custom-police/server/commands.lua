@@ -24,12 +24,28 @@ local function feedback(target, text, kind)
     end)
 end
 
+---S6：控制台里的 rank 判断改读 office 投影（identity_office 的 rank level），
+---不再用 job.grade.level。identity 不可用时返回 nil，调用方 fail-closed。
+---@param data table|nil PlayerData
+---@return number|nil
+local function actorOfficeRank(data)
+    if type(data) ~= 'table' or type(data.citizenid) ~= 'string' then return nil end
+    local ok, office = pcall(function()
+        return exports['core-identity']:service_identity_GetOffice(data.citizenid)
+    end)
+    if not ok or type(office) ~= 'table' then return nil end
+    -- 停职/免职/过期的 office 不参与命令授权。
+    if office.status ~= 'active' then return nil end
+    return tonumber(office.rank)
+end
+
 QBCore.Commands.Add('grantlicense', Lang:t('commands.license_grant'), { { name = 'id', help = Lang:t('info.player_id') }, { name = 'license', help = Lang:t('info.license_type') } }, true, function(source, args)
     local src = source
     local validTypes = { driver = true, weapon = true, pilot = true, boat = true, heavy = true }
     local Player = QBCore.Functions.GetPlayer(src)
     if not Player then return end -- 控制台 (source=0) 或本帧刚掉线时 GetPlayer 为 nil
-    if Player.PlayerData.job.type == 'leo' and Player.PlayerData.job.grade.level >= Config.LicenseRank then
+    local rank = actorOfficeRank(Player.PlayerData)
+    if Player.PlayerData.job.type == 'leo' and rank and rank >= Config.LicenseRank then
         if validTypes[args[2]] then
             local targetId = tonumber(args[1])
             local SearchedPlayer = QBCore.Functions.GetPlayer(targetId)
@@ -106,7 +122,9 @@ QBCore.Commands.Add('setdept', '分配警员部门 (SWAT/CID/TRAFFIC/PATROL)', {
     if not Player then return end -- 控制台 (source=0) 或本帧刚掉线时 GetPlayer 为 nil
     local targetId = tonumber(args[1])
     local dept = args[2] and args[2]:upper()
-    if Player.PlayerData.job.type ~= 'leo' or Player.PlayerData.job.grade.level < 3 then
+    -- S6：rank 判断读 office（Lieutenant=3），不再读 job.grade.level。
+    local rank = actorOfficeRank(Player.PlayerData)
+    if Player.PlayerData.job.type ~= 'leo' or not rank or rank < 3 then
         feedback(src, '仅副警监 (Lieutenant) 及以上可分配部门', 'error')
         return
     end
@@ -132,7 +150,9 @@ QBCore.Commands.Add('setdistrict', '分配警员辖区 (MissionRow/Paleto/Sandy)
     if not Player then return end -- 控制台 (source=0) 或本帧刚掉线时 GetPlayer 为 nil
     local targetId = tonumber(args[1])
     local district = args[2]
-    if Player.PlayerData.job.type ~= 'leo' or Player.PlayerData.job.grade.level < 3 then
+    -- S6：rank 判断读 office（Lieutenant=3），不再读 job.grade.level。
+    local rank = actorOfficeRank(Player.PlayerData)
+    if Player.PlayerData.job.type ~= 'leo' or not rank or rank < 3 then
         feedback(src, '仅副警监 (Lieutenant) 及以上可分配辖区', 'error')
         return
     end
@@ -421,7 +441,8 @@ QBCore.Commands.Add('depot', Lang:t('commands.depot'), { { name = 'price', help 
     local src = source
     local Player = QBCore.Functions.GetPlayer(src)
     if not Player then return end -- 控制台 (source=0) 或本帧刚掉线时 GetPlayer 为 nil
-    if Player.PlayerData.job.type == 'leo' and Player.PlayerData.job.onduty then
+    -- S6：扣车是执法 verb（police.impound），授权由 core-identity 决定。
+    if PolicePolicy.Can(Player.PlayerData, 'impound.vehicle') then
         TriggerClientEvent('police:client:ImpoundVehicle', src, false, tonumber(args[1]))
     else
         feedback(src, Lang:t('error.on_duty_police_only'), 'error')
@@ -432,7 +453,8 @@ QBCore.Commands.Add('impound', Lang:t('commands.impound'), {}, false, function(s
     local src = source
     local Player = QBCore.Functions.GetPlayer(src)
     if not Player then return end -- 控制台 (source=0) 或本帧刚掉线时 GetPlayer 为 nil
-    if Player.PlayerData.job.type == 'leo' and Player.PlayerData.job.onduty then
+    -- S6：扣车是执法 verb（police.impound），授权由 core-identity 决定。
+    if PolicePolicy.Can(Player.PlayerData, 'impound.vehicle') then
         TriggerClientEvent('police:client:ImpoundVehicle', src, true)
     else
         feedback(src, Lang:t('error.on_duty_police_only'), 'error')

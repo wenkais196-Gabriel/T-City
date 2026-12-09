@@ -19,9 +19,10 @@ S3 | done | #623 | 2026-12-08
 S4a | done | #622 | 2026-12-08
 S4b | done | #626 | 2026-12-09
 S5 | done | #635 | 2026-12-09
-S6 | todo | - | -
-S7 | todo | - | -
-S8 | wip | #634 | 2026-12-09
+S6 | done | #648 | 2026-12-09
+S7 | done | #651 | 2026-12-09
+S8 | done | #655 | 2026-12-09
+S9 | done | #657 | 2026-12-09
 ```
 
 > 上游设计：[`docs/server-design/14-identity-authority.md`](../../server-design/14-identity-authority.md)。
@@ -253,9 +254,10 @@ S1 ──► S2 ───────────────┐
 | S4a | #542 | done（PR #622，授予路径） |
 | S4b | #542 | done（PR #626，资质统一） |
 | S5 | #543 | done（PR #635） |
-| S6 | #544 | ready（S2/S3 已合并） |
-| S7 | #545 | blocked by S4b/S6 |
-| S8 | #546 | wip（S8a 手机市政厅 #634 已合并；S8b 待做） |
+| S6 | #544 | done（PR #648） |
+| S7 | #545 | wip（施工分支 `feat/identity-s7`；落地记录见 02-build-plan） |
+| S8 | #546 | done（S8a #634、S8b #655） |
+| S9 | #653 | done（S9a #654、S9b #657；S9c 旧 quest 退役可选） |
 
 > 已回填；本文与各 issue、epic 路线图双向可查。
 
@@ -263,7 +265,7 @@ S1 ──► S2 ───────────────┐
 
 ## 12. 下一步
 
-1. S1/S2/S3/S4a/S4b/S5 已合并；S8a（手机市政厅）已合并。下一片是 S6（公职 office）或 S7（法务/财政），依赖已满足。
-2. S6 等 S2/S3（已满足）；S7 等 S4b/S6；S8b 等 S6（客户端 office/JobBoard 投影）。
+1. S1–S9 已合并（S8a #634 / S8b #655 / S9a #654 / S9b #657）；考试 UI 已上线，`pilot_exam_required` 仍默认 0。
+2. 真机飞通后再把 `pilot_exam_required` 切 1；S9c 可退役旧 `pilot_license_exam` quest 并补手机文案。
 3. 每片一个 PR；合并前跑 §5 的闸门，实机项见桌面清单。
 4. 若要改 D1（先公职），回 `D1=A` 即可；其余决策已按推荐代拍。

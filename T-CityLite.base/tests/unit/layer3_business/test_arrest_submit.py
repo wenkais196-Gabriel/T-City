@@ -163,7 +163,8 @@ def test_arrest_submit_is_gated_and_audited():
     block = arrest_block()
     src = read(POLICE / "server/p2_system.lua")
     assert "exports('ArrestSubmit', ArrestSubmit)" in src
-    assert "PolicePolicy.Can(actor, 'arrest.create')" in block
+    # S6：辖区按目标玩家坐标解析，第三个参数是目标 PlayerData（离线时回退 actor）。
+    assert "PolicePolicy.Can(actor, 'arrest.create', targetData)" in block
     assert "QBCore.Functions.GetPlayerByCitizenId(target)" in block
     assert "citizen_offline" in block
     assert "auditPlayer(actor.citizenid, 'arrest.register', target, auditDetail)" in block
@@ -789,7 +790,10 @@ def test_resolve_case_is_the_shared_sentencing_entry_point():
 def test_trial_command_requires_a_judge_and_keeps_the_existing_notifications():
     block = trial_command_block()
     assert "QBCore.Commands.Add('trial'" in block
-    assert "Judge.PlayerData.job.name ~= 'judge'" in block
+    # S7（#545）：授权从 job.name 迁到 core-identity 的 Can('justice.sentence')。
+    assert "JusticeIdentity.Can(" in block
+    assert "'justice.sentence'" in block
+    assert "Judge.PlayerData.job.name ~= 'judge'" not in block
     assert "mode = 'trial'" in block
     assert "announceTrialVerdict(caseId, verdict, src)" in block
 

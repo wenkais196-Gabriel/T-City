@@ -15,6 +15,15 @@ local VALID_STATUS = I.VALID_STATUS
 -- 跨模块调用：定义在 p0_lifecycle.lua（本文件之后加载），按调用时解析
 local function pushIncidentRoute(src, incident) return I.pushIncidentRoute(src, incident) end
 
+---S6（Q4=A）：police_units 是 duty 的权威；每次写完后把状态推进
+---core-identity 的同步缓存（Can() 不在游戏线程 await DB）。资源未启动时静默。
+local function pushIdentityDuty(citizenid, onDuty)
+    if type(citizenid) ~= 'string' or citizenid == '' then return end
+    pcall(function()
+        exports['core-identity']:service_identity_SetDuty(citizenid, onDuty == true)
+    end)
+end
+
 -- Every duty/unit write goes through one of the helpers below. `assigned`,
 -- `enroute` and `on_scene` keep their incident link; every manual state clears
 -- it so `incident_id ~= NULL` is only true for task-derived states.
@@ -24,11 +33,13 @@ local function upsertUnit(citizenid, callsign, status)
         ON DUPLICATE KEY UPDATE callsign = VALUES(callsign), status = VALUES(status),
             incident_id = IF(VALUES(status) IN ('off_duty','available','busy','unavailable'), NULL, incident_id)
     ]], { citizenid, callsign and tostring(callsign):sub(1, 16) or nil, status })
+    pushIdentityDuty(citizenid, status ~= 'off_duty')
 end
 
 local function takeUnitOffDuty(citizenid)
     MySQL.update.await(
         "UPDATE police_units SET status = 'off_duty', incident_id = NULL WHERE citizenid = ?", { citizenid })
+    pushIdentityDuty(citizenid, false)
 end
 
 --- 指派即出发：单位进 enroute 并绑定单号（与 assignUnitRow 同一处维护，
@@ -498,5 +509,9 @@ exports('SetDutyForSource', P.SetDutyForSource)
 exports('GetUnits', P.GetUnits)
 exports('AssignUnit', P.AssignUnit)
 exports('AssignUnitSystemForAgent', P.AssignUnitSystem)
+
+-- S6：启动/重启时的 duty 缓存回填由 core-identity 的
+-- `IdentityOffice.LoadDutyCache()` 直接读 police_units 完成（同一个 MySQL.ready
+-- 周期，幂等）；本文件只在**每次写单位状态之后**推送增量，不再重复查一次全表。
 
 print('[custom-police] p0 units ready')

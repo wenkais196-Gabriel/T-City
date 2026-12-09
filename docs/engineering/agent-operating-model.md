@@ -290,3 +290,17 @@ fitness function 的定义是"对必须保持的架构特性给出客观、持�
 [7] https://github.com/bmad-code-org/BMAD-METHOD — BMAD-METHOD
 [8] https://www.continuous-architecture.org/practices/fitness-functions — Continuous Architecture — Fitness Functions
    （历史文件按运行追加：本地跑 `--record` 入库；CI 里跑一次作为工件上传，不自动提交，避免仓库被数据膨胀。）
+
+---
+
+## 7. 下一层：多 agent 拓扑（2026-12 定稿）
+
+本文回答「人 + agent 怎么在仓库里持续产出」，**没**回答「多个 agent 之间怎么分工才不互相踩」。
+那一层现在单独成文：`docs/engineering/multi-agent-topology.md`（B 方案：1 编排 + 2 写 + 2 读 + 值守），
+配套范围冻结在 `docs/plan/2026-12-christmas-sprint.md`。
+
+三条从多 agent 侧回灌到本文的约束：
+
+1. **写操作单线程**——L3「开发独占给 CC」要升级成「同一时刻只有一个 Writer 在写」；
+2. **审查必须换上下文**——V 阶段的自评不算审查，要一个只读 diff 的冷启动会话；
+3. **证据即完成**——沿用「独立复跑」的要求，但扩展到审计类产出：每条结论带 `path:line`。

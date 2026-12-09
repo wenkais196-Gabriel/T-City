@@ -1,6 +1,18 @@
 <script lang="ts">
-  import { jobBoardTasks, playerData } from '../stores/phone';
+  import { activeApp, jobBoardTasks, playerData } from '../stores/phone';
   import { fetchNui } from '../utils/nui';
+
+  // S8b：core-identity 投影的 office 快照（只读；缺省 = 老角色，走 legacy）。
+  type OfficeProjection = {
+    office_id?: number | string;
+    branch?: string;
+    agency?: string;
+    rank?: number;
+    rank_name?: string;
+    jurisdiction?: string;
+    status?: string;
+  };
+  type QualProjection = { status?: string; kind?: string };
 
   type ProfessionalProfile = {
     job?: string;
@@ -71,6 +83,39 @@
     careerNextThreshold !== null ? Math.max(0, Math.ceil(careerNextThreshold - careerRepRaw)) : 0,
   );
   const isProfessional = $derived(profile?.professional === true);
+  // S8b：显示层只读 metadata.identity 投影。office 有值就优先于 legacy job；
+  // class 缺省 civilian，有 office 时按 public_office 展示。
+  const identityOffice = $derived(
+    ($playerData?.career?.office as OfficeProjection | undefined) ?? null,
+  );
+  const identityClass = $derived(
+    $playerData?.career?.class === 'public_office' || identityOffice
+      ? 'public_office'
+      : 'civilian',
+  );
+  const officeLabel = $derived(
+    identityOffice
+      ? [identityOffice.agency, identityOffice.rank_name].filter(Boolean).join(' · ')
+      : '',
+  );
+  const identityJobLabel = $derived(officeLabel || careerJob);
+  const identityQuals = $derived(
+    ($playerData?.career?.quals as Record<string, QualProjection> | undefined) ?? {},
+  );
+  const qualTotal = $derived(Object.keys(identityQuals).length);
+  const activeQualCount = $derived(
+    Object.values(identityQuals).filter((entry) => entry?.status === 'active').length,
+  );
+  // 与服务端 jobboard.lua 同形：有 office 就只认 active administration/city；
+  // 完全没 office 投影时才回退 legacy mayor。NUI 隐藏不是授权，服务端仍会判。
+  const canPublishCityProject = $derived.by(() => {
+    if (identityOffice) {
+      return identityOffice.status === 'active'
+        && identityOffice.branch === 'administration'
+        && identityOffice.agency === 'city';
+    }
+    return $playerData?.career?.primary_role === 'mayor';
+  });
   // S6d：可接合同 = 档位已解锁的分档合同名（冷链/危险品/黑市）+ 下一档差额 rep。
   const trucker = $derived($playerData?.career?.trucker_tier as TruckerTier | undefined);
   const unlockedContractNames = $derived(
@@ -151,8 +196,24 @@
         </span>
       </div>
       <div class="profile-meta">
-        <span class="profile-job">{careerJob}</span>
+        <span
+          class="profile-job"
+          data-identity-class={identityClass}
+          data-office-agency={identityOffice?.agency ?? ''}
+          data-office-rank={identityOffice?.rank_name ?? ''}
+        >{identityJobLabel}</span>
         <span class="profile-rep">声望 {careerRep}</span>
+      </div>
+      <div class="profile-identity">
+        <span class="profile-class" data-class={identityClass}>
+          {identityClass === 'public_office' ? '公职' : '市民'}
+        </span>
+        {#if identityOffice && identityOffice.status && identityOffice.status !== 'active'}
+          <span class="office-status" data-office-status={identityOffice.status}>{identityOffice.status}</span>
+        {/if}
+        {#if qualTotal > 0}
+          <span class="profile-quals">资质 {activeQualCount}/{qualTotal} 生效</span>
+        {/if}
       </div>
       <div class="profile-next">
         {#if careerNextThreshold !== null}
@@ -180,6 +241,21 @@
         </div>
       {/if}
     </section>
+
+    {#if canPublishCityProject}
+      <!-- S8b：发布入口只做展示；真正授权在服务端 jobboard.lua。 -->
+      <section class="publish-entry glass-card" aria-label="城市工程发布入口">
+        <div class="publish-copy">
+          <span class="publish-title">城市工程发布</span>
+          <span class="publish-hint">
+            以市长身份发布公共工程{#if officeLabel} · {officeLabel}{/if}
+          </span>
+        </div>
+        <button class="phone-btn publish-btn" onclick={() => activeApp.set('leader_mayor')}>
+          前往发布
+        </button>
+      </section>
+    {/if}
 
     {#if truckerContracts.length > 0}
       <!-- S6d：分档货运合同。未达档位的灰显 + 写明差额 rep —— 不隐藏。 -->
@@ -342,9 +418,75 @@
     font-variant-numeric: tabular-nums;
   }
 
+  .profile-identity {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 10.5px;
+  }
+
+  .profile-class {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.16);
+    color: #cbd5e1;
+    font-weight: 600;
+  }
+
+  .profile-class[data-class='public_office'] {
+    background: rgba(59, 130, 246, 0.18);
+    color: #93c5fd;
+  }
+
+  .office-status {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(239, 68, 68, 0.16);
+    color: #fca5a5;
+    font-weight: 600;
+  }
+
+  .profile-quals {
+    color: #a1a1aa;
+  }
+
   .profile-next {
     font-size: 11px;
     color: #a1a1aa;
+  }
+
+  .publish-entry {
+    padding: 10px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-left: 3.5px solid hsl(var(--phone-accent));
+    background: rgba(59, 130, 246, 0.06);
+  }
+
+  .publish-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .publish-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #f4f4f5;
+  }
+
+  .publish-hint {
+    font-size: 10.5px;
+    color: #a1a1aa;
+  }
+
+  .publish-btn {
+    padding: 7px 12px;
+    font-size: 11.5px;
+    white-space: nowrap;
   }
 
   .profile-contracts {

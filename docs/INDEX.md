@@ -2,19 +2,20 @@
 
 > 由 `python tools/docs_lifecycle.py --index` 生成。规范：[`standards/doc-lifecycle.md`](standards/doc-lifecycle.md)。
 
-**文档总数**：369 ｜ **已登记**：369 ｜ **未登记**：0
+**文档总数**：374 ｜ **已登记**：374 ｜ **未登记**：0
 
-**状态分布**：✅ active 206 ・ 🟡 draft 31 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 210 ・ 🟡 draft 32 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
-### identity（6）
+### identity（7）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
 | [角色与出生 · UX 设计](client/ux/modules/identity.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/identity.md` |
 | [计划：身份 / 公职 / 资质 —— 施工路线（S1–S8）](plan/identity-authority/01-plan.md) | plan | 🟡 draft | 2026-12-09 | 2027-06-30 |  | `docs/plan/identity-authority/01-plan.md` |
 | [施工 brief：身份 / 公职 / 资质（S1–S8）](plan/identity-authority/02-build-plan.md) | plan | 🟡 draft | 2026-12-09 | 2027-06-30 |  | `docs/plan/identity-authority/02-build-plan.md` |
+| [设计稿：飞行员执照首次发照考试（S9）](plan/identity-authority/03-pilot-license-exam.md) | plan | 🟡 draft | 2026-12-09 | 2027-06-30 |  | `docs/plan/identity-authority/03-pilot-license-exam.md` |
 | [选型：身份 / 公职 / 资质 —— 重构 vs 投影](research/2026-12-identity-refactor-vs-projection.md) | research | 🟡 draft | 2026-12-06 | 2027-06-30 |  | `docs/research/2026-12-identity-refactor-vs-projection.md` |
 | [身份 / 公职 / 资质 — 运维手册](ops/identity-authority-operations.md) | runbook | ✅ active | 2026-12-09 | 2027-06-30 |  | `docs/ops/identity-authority-operations.md` |
 | [14 — 身份、公职与资质（Identity / Office / Qualification）](server-design/14-identity-authority.md) | spec | 🟡 draft | 2026-12-09 | 2027-06-30 | ★ | `docs/server-design/14-identity-authority.md` |
@@ -192,7 +193,7 @@
 | [Blip 本地化维护速查卡](../T-CityLite.base/docs/systems/blip-i18n-quickref.md) | manual | ✅ active | 2026-10-25 | 2027-01-30 |  | `T-CityLite.base/docs/systems/blip-i18n-quickref.md` |
 | [GPS 任务消息模式 — 模板文档](../T-CityLite.base/docs/systems/gps-message-pattern.md) | manual | ✅ active | 2026-10-25 | 2027-01-30 |  | `T-CityLite.base/docs/systems/gps-message-pattern.md` |
 | [custom-phone — 高性能 Phone-First 手机系统](02_script_index/custom-phone.md) | manual | 📦 archived | 2026-06-21 | 2027-01-30 |  | `docs/02_script_index/custom-phone.md` |
-| [手机架构（目标态 v2）](client/PHONE_ARCHITECTURE.md) | manual | ✅ active | 2026-10-27 | 2027-01-30 |  | `docs/client/PHONE_ARCHITECTURE.md` |
+| [手机架构（目标态 v2）](client/PHONE_ARCHITECTURE.md) | manual | ✅ active | 2026-12-09 | 2027-01-30 |  | `docs/client/PHONE_ARCHITECTURE.md` |
 | [qb-phone 调研报告](../T-CityLite.base/docs/agent/phone/qb-phone-research.md) | research | 📌 final | 2026-10-25 | 2027-01-30 |  | `T-CityLite.base/docs/agent/phone/qb-phone-research.md` |
 | [custom-phone 性能与职业 App 接口设计（旧副本，现行版在 docs/agent/phone/DESIGN.md）](../T-CityLite.base/docs/agent/phone/DESIGN.md) | spec | ♻️ superseded | 2026-10-25 | 2027-04-30 |  | `T-CityLite.base/docs/agent/phone/DESIGN.md` |
 | [custom-phone 性能与职业 App 接口设计](agent/phone/DESIGN.md) | spec | ✅ active | 2026-10-31 | 2027-04-30 | ★ | `docs/agent/phone/DESIGN.md` |
@@ -235,13 +236,14 @@
 | [管理与审计 · UX 设计](client/ux/modules/admin.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/admin.md` |
 | [Reasonix 通知声音配置](reasonix-hooks-config.md) | runbook | ✅ active | 2026-06-21 | 2027-01-30 |  | `docs/reasonix-hooks-config.md` |
 
-### ux（32）
+### ux（33）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
 | [T-City 客户端（FiveM / QBCore / NUI）审计](client/CLIENT_AUDIT.md) | audit | 📌 final | 2026-10-25 | — |  | `docs/client/CLIENT_AUDIT.md` |
 | [UX 工作流：调研 → 设计 → 计划 → 验收](client/ux/00-workflow.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/00-workflow.md` |
 | [管理员命令清单](client/ux/admin-commands.md) | manual | ✅ active | 2026-11-26 | 2027-02-28 |  | `docs/client/ux/admin-commands.md` |
+| [市政厅 App（CityHall）· UX 设计](client/ux/modules/cityhall.md) | manual | ✅ active | 2026-12-09 | 2027-02-28 |  | `docs/client/ux/modules/cityhall.md` |
 | [经济与交易 · UX 设计](client/ux/modules/economy.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/economy.md` |
 | [HUD 与状态 · UX 设计](client/ux/modules/hud.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/hud.md` |
 | [医疗与急救 · UX 设计](client/ux/modules/medical.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/medical.md` |
@@ -363,7 +365,7 @@
 | [运维手册（RUNBOOK）— T-City Lite](ops/RUNBOOK.md) | runbook | ✅ active | 2026-10-26 | 2027-01-30 |  | `docs/ops/RUNBOOK.md` |
 | [🚀 T-City 生产部署架构设计书](../T-CityLite.base/docs/design/tcity-deployment-design-spec.md) | spec | ✅ active | 2026-10-25 | 2027-04-30 |  | `T-CityLite.base/docs/design/tcity-deployment-design-spec.md` |
 
-### meta（71）
+### meta（74）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
@@ -415,7 +417,9 @@
 | [工作树与分支流程](engineering/WORKTREE.md) | meta | ✅ active | 2026-11-16 | 2027-04-30 |  | `docs/engineering/WORKTREE.md` |
 | [Agent 时代的工程运行模型（T-City 落地提案 v1）](engineering/agent-operating-model.md) | meta | ✅ active | 2026-11-15 | 2027-04-30 |  | `docs/engineering/agent-operating-model.md` |
 | [LLM 通用工艺准则（原 CLAUDE.md，2026-10-25 归档）](engineering/llm-craft.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/llm-craft.md` |
+| [多 agent 拓扑（B 方案：1 编排 + 2 写 + 2 读 + 值守）](engineering/multi-agent-topology.md) | meta | ✅ active | 2026-12-09 | 2027-04-30 |  | `docs/engineering/multi-agent-topology.md` |
 | [交付：<主题>](engineering/templates/delivery.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/templates/delivery.md` |
+| [任务书 · <切片名>](engineering/templates/multi-agent-task.md) | meta | ✅ active | 2026-12-09 | 2027-04-30 |  | `docs/engineering/templates/multi-agent-task.md` |
 | [计划：<主题>](engineering/templates/plan.md) | meta | ✅ active | 2026-11-16 | 2027-04-30 |  | `docs/engineering/templates/plan.md` |
 | [调研：<主题>](engineering/templates/research.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/templates/research.md` |
 | [任务清单：<主题>](engineering/templates/tasks.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/templates/tasks.md` |
@@ -428,6 +432,7 @@
 | [仓库整理总方案（合并三份提案）](cleanup/PLAN.md) | plan | 📌 final | 2026-10-23 | 2027-04-30 |  | `docs/cleanup/PLAN.md` |
 | [抽象收敛施工计划（2026-11）](engineering/2026-11-abstraction-convergence-plan.md) | plan | ✅ active | 2026-11-16 | 2027-03-31 |  | `docs/engineering/2026-11-abstraction-convergence-plan.md` |
 | [2026-11 基石加固计划（P0 / P1 / P2）](engineering/2026-11-foundation-plan.md) | plan | ✅ active | 2026-11-16 | 2026-12-31 |  | `docs/engineering/2026-11-foundation-plan.md` |
+| [2026 圣诞上线冲刺（v0.8-christmas）](plan/2026-12-christmas-sprint.md) | plan | ✅ active | 2026-12-09 | 2026-12-26 |  | `docs/plan/2026-12-christmas-sprint.md` |
 | [下一轮（2026-12 → 2027-01）：可运营化与收口](plan/next-wave/00-index.md) | plan | ✅ active | 2026-11-27 | 2027-03-31 |  | `docs/plan/next-wave/00-index.md` |
 | [候选清单（2026-11-27 盘点）](plan/next-wave/01-candidates.md) | plan | ✅ active | 2026-11-27 | 2027-03-31 |  | `docs/plan/next-wave/01-candidates.md` |
 | [分片建议：issue 草稿（按依赖排序）](plan/next-wave/02-shards.md) | plan | ✅ active | 2026-11-27 | 2027-03-31 |  | `docs/plan/next-wave/02-shards.md` |

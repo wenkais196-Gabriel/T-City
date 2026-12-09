@@ -8,6 +8,32 @@ local function core()
     return nil
 end
 
+---S8b：officer 的 office 快照（只读展示）。core-identity 未启动、没有
+---office 或导出异常时返回 nil —— 显示层回退旧的 grade。
+---@param citizenid string|nil
+---@return table|nil
+local function officerOffice(citizenid)
+    if type(citizenid) ~= 'string' or citizenid == '' then return nil end
+    local ok, office = pcall(function()
+        return exports['core-identity']:service_identity_GetOffice(citizenid)
+    end)
+    if not ok or type(office) ~= 'table' then return nil end
+
+    local snapshot = {
+        office_id = office.office_id,
+        branch = office.branch,
+        agency = office.agency,
+        rank_name = office.rank_name,
+    }
+    if snapshot.office_id == nil
+        and snapshot.branch == nil
+        and snapshot.agency == nil
+        and snapshot.rank_name == nil then
+        return nil
+    end
+    return snapshot
+end
+
 local function onDutyPolice()
     local qb = core()
     local result = {}
@@ -22,6 +48,7 @@ local function onDutyPolice()
                 citizenid = data.citizenid,
                 name = ('%s %s'):format(tostring(info.firstname or '?'), tostring(info.lastname or '?')),
                 grade = type(data.job.grade) == 'table' and tonumber(data.job.grade.level) or 0,
+                office = officerOffice(data.citizenid),
             }
         end
     end
@@ -210,6 +237,7 @@ PhoneApps.Register({
                     name = officer.name,
                     grade = officer.grade,
                     citizenid = officer.citizenid,
+                    office = officer.office,
                 }
             end
             return { rows = rows, count = #rows, updated_at = os.time() }
