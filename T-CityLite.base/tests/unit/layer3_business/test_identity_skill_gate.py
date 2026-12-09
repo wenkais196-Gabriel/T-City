@@ -299,8 +299,8 @@ def test_reverse_injection_mining_skill_gate_removed_is_red(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_reverse_injection_quota_in_memory_is_red(tmp_path):
-    old = "    local affected, err = Db.Update(SQL_UPSERT_USAGE, {"
-    new = "    local affected, err = (function() return 1, nil end)(SQL_UPSERT_USAGE, {"
+    old = "    local changed, err = Db.Update(SQL_UPDATE_USAGE, {"
+    new = "    local changed, err = (function() return 1, nil end)(SQL_UPDATE_USAGE, {"
     root = prepare_mutant(
         tmp_path,
         [
@@ -328,11 +328,8 @@ def test_reverse_injection_quota_in_memory_is_red(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_reverse_injection_over_limit_still_increments_is_red(tmp_path):
-    old = (
-        "    `units` = IF(`units` + VALUES(`units`) <= ?, "
-        "`units` + VALUES(`units`), `units`)"
-    )
-    new = "    `units` = `units` + VALUES(`units`)"
+    old = "  AND `units` + ? <= ?"
+    new = ""
     root = prepare_mutant(
         tmp_path,
         [

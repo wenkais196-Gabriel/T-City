@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(identity): S5 日配额在到达上限后仍返回成功（真机/真库探针发现）
+  - `identity_skill_usage` 的 `ON DUPLICATE KEY UPDATE` 在 no-op 时驱动可能返回
+    affectedRows=1（CLIENT_FOUND_ROWS），`Consume` 把超限误判成成功。
+  - 改为「条件 UPDATE → INSERT IGNORE → 再试一次 UPDATE」，只有真正改了 units 才成功；
+    超限返回 `daily_limit` 且 units 不增加。
+  - 探针与反向注入同步到新 SQL 形状。
 - feat(identity): S5 平民技能门禁 + 每日产出配额（#543，core）
   - 新增 `T-CityLite.base/resources/[system]/core-identity/server/skill_gate.lua`：
     `Check` 按 `IdentityQualification.Get` 判断 active（missing/suspended/revoked 拒绝）；
