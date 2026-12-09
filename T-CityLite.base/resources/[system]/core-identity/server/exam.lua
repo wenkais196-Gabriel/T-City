@@ -350,7 +350,7 @@ local function examTail(examId)
 end
 
 ---写一条考试事件审计。返回 false 只代表审计没写成，调用方决定是否阻断。
-local function writeAudit(verb, decision, reason, session)
+local function writeExamAudit(verb, decision, reason, session)
     if type(IdentityCore.AuditRef) ~= 'function'
         or type(json) ~= 'table'
         or type(json.encode) ~= 'function' then
@@ -427,7 +427,7 @@ local function normalizeCitizenId(value)
     return value
 end
 
-local function resolvePlayer(source)
+local function resolveExamPlayer(source)
     if QBCore and type(QBCore.Functions) == 'table'
         and type(QBCore.Functions.GetPlayer) == 'function' then
         return QBCore.Functions.GetPlayer(source)
@@ -518,7 +518,7 @@ function IdentityExam.Start(source, citizenid)
     end
 
     -- 绑定：玩家在线且 citizenid 必须与传入一致（source 不可被伪造）。
-    local player = resolvePlayer(source)
+    local player = resolveExamPlayer(source)
     if player then
         local playerCitizenId = type(player.PlayerData) == 'table'
             and player.PlayerData.citizenid or nil
@@ -586,7 +586,7 @@ function IdentityExam.Start(source, citizenid)
     }
     IdentityExam.Sessions[examId] = session
     startCooldowns[citizenid] = now
-    writeAudit('identity.exam.start', 'info', 'started', session)
+    writeExamAudit('identity.exam.start', 'info', 'started', session)
     return examId, session.session_token
 end
 
@@ -603,7 +603,7 @@ local function markFailed(session, reason)
     session.status = 'failed'
     session.fail_reason = reason
     session.finished_at = os.time()
-    writeAudit('identity.exam.fail', 'deny', reason, session)
+    writeExamAudit('identity.exam.fail', 'deny', reason, session)
 end
 
 -- 运行时 Checkpoint 同名覆盖纯函数；先保存纯函数，内部按 session 调用。
@@ -666,7 +666,7 @@ function IdentityExam.Checkpoint(sessionOrId, x, y, z, nowOrNil)
         local finished = IdentityExam.Finish(session, at)
         if finished.status == 'pass' then
             session.finished_at = os.time()
-            writeAudit('identity.exam.pass', 'allow', 'passed', session)
+            writeExamAudit('identity.exam.pass', 'allow', 'passed', session)
             return 'passed', {
                 duration_s = finished.duration_s,
                 speed = finished.speed,
@@ -709,7 +709,7 @@ function IdentityExam.Abort(sessionId, reason)
     session.status = 'aborted'
     session.fail_reason = normalized
     session.finished_at = os.time()
-    writeAudit('identity.exam.abort', 'info', normalized, session)
+    writeExamAudit('identity.exam.abort', 'info', normalized, session)
     return true, normalized
 end
 
@@ -746,7 +746,7 @@ AddEventHandler('playerDropped', function()
             session.status = 'failed'
             session.fail_reason = 'disconnect'
             session.finished_at = os.time()
-            writeAudit('identity.exam.fail', 'deny', 'disconnect', session)
+            writeExamAudit('identity.exam.fail', 'deny', 'disconnect', session)
         end
     end
 end)
@@ -761,7 +761,7 @@ AddEventHandler('onResourceStop', function(resourceName)
             session.status = 'expired'
             session.fail_reason = 'resource_stop'
             session.finished_at = now
-            writeAudit('identity.exam.expire', 'info', 'resource_stop', session)
+            writeExamAudit('identity.exam.expire', 'info', 'resource_stop', session)
         end
     end
 end)
