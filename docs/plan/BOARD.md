@@ -48,7 +48,7 @@
 | [两个遗留问题：调研 → 方案 → 验证（2026-10-31）](../police/plans/2026-10-31-quest-storyengine-and-sonar.md) | active | 单片 | 1 | 0 | - | 2026-11-17 |
 | [计划：剧情抉择 UI 重构（decision surface）](../police/plans/2026-11-01-decision-ui-refactor.md) | active | 单片 | 0 | 0 | 整体 wip | 2026-11-17 |
 | [Agent 模块化施工计划（M1–M7）](agent-module-execution.md) | draft | 单片 | 0 | 0 | 整体 未开始 | 2026-11-17 |
-| [计划：身份 / 公职 / 资质 —— 施工路线（S1–S8）](identity-authority/01-plan.md) | draft | 9 | 8 | 0 | S8 wip | 2026-12-09 |
+| [计划：身份 / 公职 / 资质 —— 施工路线（S1–S8）](identity-authority/01-plan.md) | draft | 10 | 9 | 0 | S9 wip | 2026-12-09 |
 | [计划：S1 组织金库地基（industry treasury）](industry-ops/01-plan.md) | draft | 6 | 6 | 0 | - | 2026-11-25 |
 | [计划：S2 设施 / 工位 / 库存（industry facility）](industry-ops/02-plan.md) | draft | 6 | 6 | 0 | - | 2026-11-25 |
 | [计划：S3 离线生产（惰性结算 + 库存上限）](industry-ops/03-plan.md) | draft | 6 | 6 | 0 | - | 2026-11-26 |
