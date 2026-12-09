@@ -23,7 +23,7 @@ python ../tools/dev/fivem_console.py "identity_status"
 python ../tools/dev/db_query.py "SELECT verb,COUNT(*) c FROM authority_audit GROUP BY verb"
 ```
 
-期望：`Bus identity (15 methods)`、`identity_qualification` 行数稳定、`authority_audit` 有 backfill/reconcile 记录。
+期望：`Bus identity (22 methods)`、`identity_qualification` 行数稳定、`authority_audit` 有 backfill/reconcile 记录。
 
 ## 2. 数据模型
 
@@ -66,6 +66,12 @@ python ../tools/dev/db_query.py "SELECT verb,COUNT(*) c FROM authority_audit GRO
 | `identity_org_list <cid>` | 组织成员 |
 | `identity_org_add/remove <cid> <org> ...` | 成员维护（S3） |
 | `identity_skill_backfill` | S5：给现有 `miner` job 补 `mining` 资质（幂等） |
+| `identity_office_list <cid>` | S6：列出公职（agency/rank/status/jurisdiction/ref） |
+| `identity_office_appoint <cid> <agency> <rank> [jurisdiction] [expires] [ref]` | S6：任命；agency=lspd/lssd/fib，rank 必须在该机关 ladder |
+| `identity_office_suspend <office_id> <reason>` | S6：停职 |
+| `identity_office_reinstate <office_id> <ref> <reason>` | S6：恢复，必须新 ref |
+| `identity_office_remove <office_id> <reason>` | S6：免职（不可逆；再任必须新 ref） |
+| `setoffice <cid\|playerId> <agency> <rank>` | S6：任命的简写（rank 支持大小写/下划线归一） |
 
 示例：
 
@@ -73,6 +79,8 @@ python ../tools/dev/db_query.py "SELECT verb,COUNT(*) c FROM authority_audit GRO
 python tools/dev/fivem_console.py "identity_qual_list DXI50064"
 python tools/dev/fivem_console.py "identity_qual_grant DXI50064 mining hermes-test"
 python tools/dev/fivem_console.py "identity_qual_revoke DXI50064 drive.light hermes-test"
+python tools/dev/fivem_console.py "setoffice DXI50064 lspd Sergeant"
+python tools/dev/fivem_console.py "identity_office_list DXI50064"
 ```
 
 > 控制台 `identity_qual_revoke` **不会**移除背包里的实体驾照卡（它直连 identity 服务）；
@@ -125,7 +133,7 @@ python tools/dev/fivem_console.py "identity_status"
 起服日志应有：
 
 ```text
-[bus] 📦 Service registered: identity (12 methods)
+[bus] 📦 Service registered: identity (22 methods)
 [core-identity] 组织种子：写入 25，失败 0
 [core-identity] 成员回填：角色 N，写入 M，失败 0
 [core-identity] 回填完成：角色 N，资质 M，新写入 0，失败 0
@@ -175,6 +183,23 @@ python tools/dev/fivem_console.py "identity_status"
 - 若 App 有记录但 career 没有，检查 `ListQualifications` 的 status 是否 active；
   career 只展示 active。
 
+### 8.8 警察动作被拒（office/jurisdiction/duty）
+
+按 reason 查：
+
+| reason | 含义 | 检查 |
+|---|---|---|
+| `no_office` | 没有 active office，或投影缺失/removed/expired | `identity_office_list <cid>`；重启后登录一次补投影 |
+| `office_suspended` | 停职 | `identity_office_reinstate <office_id> <new_ref> <reason>` |
+| `out_of_jurisdiction` | 目标地点不在 office 辖区 | LSPD=city、LSSD=county；FIB 需 federal |
+| `unknown_region` | 服务端拿不到目标/角色坐标 | 目标离线或坐标异常；检查 `PolicePolicy.RegionFor` |
+| `off_duty` | `police_units` 是 `off_duty` 且 job.onduty=false | 先打卡；LSSD/FIB 也走 `police_units` |
+| `rank_too_low` / `unknown_rank` | rank 低于 verb 下限 / rank_name 不在 ladder | 用 `identity_office_appoint` 重新任命正确 rank |
+| `no_legal_basis` | FIB 没有 `ctx.legal_basis='federal'` | S6 预期；S7 接联邦罪名后才开放 |
+
+> S6 起五个 police verb（arrest/cite/search/impound/evidence）由 `Can()` enforce，
+> 不再受 `identity_authority_mode=shadow` 控制；`not_policy` 也是拒绝。
+
 ## 9. 测试
 
 ```bash
@@ -190,4 +215,4 @@ uv run --with pytest python -m pytest tests/architecture -q
 - 手机「市政厅」App（#629，已合并）：身份卡、执照、签发记录；只读。
 - S5 平民技能门禁（#543，已合并）：`mining` 技能 + 日配额；现有 miner 已在启动时一次性回填。
 - `players.certs` 列保留到 P3；手机/quest 不再以它为权威。
-- `identity_office` 仍 0 行（S6 才写）。
+- `identity_office` 由 S6 任命服务写入；回填只给 `job=police` 建 LSPD office。
