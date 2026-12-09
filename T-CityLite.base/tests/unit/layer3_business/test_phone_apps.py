@@ -1184,3 +1184,169 @@ def test_cityhall_manifest_loads_after_industry_before_main():
     assert "server/apps/cityhall.lua" in manifest
     assert manifest.index("server/apps/industry.lua") < manifest.index("server/apps/cityhall.lua")
     assert manifest.index("server/apps/cityhall.lua") < manifest.index("server/main.lua")
+
+
+# ---------------------------------------------------------------------------
+# S8b #546: PhoneIdentity 投影 class/office/orgs/quals + JobBoard office 授权
+# ---------------------------------------------------------------------------
+
+IDENTITY_LUA = PHONE / "server" / "core" / "identity.lua"
+JOBBOARD_LUA = PHONE / "server" / "jobboard.lua"
+
+
+def test_phone_identity_projects_metadata_and_never_mutates_career_cache():
+    result = run_lua(f"""
+local career = {{ job_name = 'unemployed', rank_tier = 'entry' }}
+local projection = {{
+    class = 'public_office',
+    office = {{
+        office_id = 7, branch = 'administration', agency = 'city',
+        rank = 2, rank_name = 'Supervisor', jurisdiction = 'city',
+        status = 'active',
+    }},
+    orgs = {{ {{ org_id = 'cityhall', post = 'mayor', rank = 'Supervisor', is_primary = true }} }},
+    quals = {{ ['drive.light'] = {{ status = 'active', kind = 'license' }} }},
+}}
+exports = {{
+    ['custom-career'] = {{ GetPlayerIdentity = function() return career end }},
+    ['qb-core'] = {{ GetCoreObject = function()
+        return {{
+            Functions = {{
+                GetPlayer = function()
+                    return {{ PlayerData = {{ metadata = {{ identity = projection }} }} }}
+                end,
+            }},
+        }}
+    end }},
+}}
+assert(loadfile([[{IDENTITY_LUA}]]))()
+
+local identity = PhoneIdentity.Resolve(1)
+assert(identity.primary_role == 'mayor', tostring(identity.primary_role))
+assert(identity.class == 'public_office', tostring(identity.class))
+assert(identity.office.agency == 'city' and identity.office.rank_name == 'Supervisor')
+assert(identity.office.status == 'active')
+assert(identity.orgs[1].org_id == 'cityhall' and identity.orgs[1].is_primary == true)
+assert(identity.quals['drive.light'].status == 'active')
+-- custom-career 返回的是它自己的缓存引用：Resolve 不能往上挂字段。
+assert(career.primary_role == nil, 'career cache was polluted with primary_role')
+assert(career.office == nil, 'career cache was polluted with office')
+assert(career.class == nil, 'career cache was polluted with class')
+
+-- active office branch 优先于 legacy job map。
+local security = PhoneIdentity.From({{
+    job_name = 'unemployed',
+    office = {{ branch = 'security', agency = 'lspd', status = 'active' }},
+}})
+assert(security.primary_role == 'police', tostring(security.primary_role))
+local legal = PhoneIdentity.From({{
+    job_name = 'unemployed',
+    office = {{ branch = 'legal', agency = 'court', status = 'active' }},
+}})
+assert(legal.primary_role == 'justice', tostring(legal.primary_role))
+
+-- 停职/免职的 office 不参与角色映射，但没有 office 字段时仍保留展示。
+local suspended = PhoneIdentity.From({{
+    job_name = 'police',
+    office = {{ branch = 'security', agency = 'lspd', status = 'suspended' }},
+}})
+assert(suspended.primary_role == 'police', tostring(suspended.primary_role))
+assert(suspended.office.status == 'suspended')
+
+-- career 导出失败时仍返回投影字段（身份服务可用、职业服务挂掉）。
+exports['custom-career'] = {{ GetPlayerIdentity = function() error('no career') end }}
+local offline = PhoneIdentity.Resolve(1)
+assert(offline.primary_role == 'mayor', tostring(offline.primary_role))
+assert(offline.office.agency == 'city')
+print('IDENTITY_OK')
+""")
+    assert result.returncode == 0, result.stderr
+    assert "IDENTITY_OK" in result.stdout
+
+
+def test_jobboard_publish_uses_active_city_office_before_legacy():
+    result = run_lua(f"""
+local callbacks = {{}}
+local current = {{
+    career = {{ job_name = 'unemployed', rank_tier = 'entry' }},
+    projection = nil,
+}}
+local QBCore = {{
+    Functions = {{
+        GetPlayer = function(source)
+            return {{ PlayerData = {{
+                source = source,
+                citizenid = 'CID_S8B',
+                job = {{ name = current.career.job_name, grade = {{ level = 0 }} }},
+                metadata = {{ identity = current.projection }},
+            }} }}
+        end,
+        GetPlayerByCitizenId = function() return nil end,
+        GetPlayers = function() return {{}} end,
+        CreateCallback = function(name, fn) callbacks[name] = fn end,
+    }},
+}}
+exports = {{
+    ['qb-core'] = {{ GetCoreObject = function() return QBCore end }},
+    ['custom-career'] = {{ GetPlayerIdentity = function() return current.career end }},
+    ['custom-main'] = {{ LogEconomy = function() end }},
+}}
+json = {{ encode = function() return '{{}}' end, decode = function() return {{}} end }}
+MySQL = {{ Async = {{ insert = function(_, _, cb) cb({{ insertId = 1 }}) end }} }}
+PhoneDb = {{ InsertId = function(result) return tonumber(result and result.insertId) or 0 end }}
+PhoneInvalidateJobBoardCache = function() end
+PhoneMoney = function(value) return tostring(value) end
+GetPlayerName = function() return 'Mayor' end
+TriggerClientEvent = function() end
+RegisterNetEvent = function() end
+
+assert(loadfile([[{IDENTITY_LUA}]]))()
+assert(loadfile([[{JOBBOARD_LUA}]]))()
+local post = callbacks['phone:server:postJob']
+assert(type(post) == 'function', 'postJob callback not registered')
+
+local function run(label, career, projection)
+    current.career = career
+    current.projection = projection
+    local answer
+    post(1, function(res) answer = res end, 'City Project', 'Build the park', 1000)
+    assert(answer, label .. ': callback did not answer')
+    return answer
+end
+
+-- active administration/city office：即使不是 career leader 也能发布。
+local allowed = run('office mayor', {{ job_name = 'unemployed', rank_tier = 'entry' }}, {{
+    class = 'public_office',
+    office = {{ office_id = 1, branch = 'administration', agency = 'city',
+        rank = 2, rank_name = 'Supervisor', status = 'active' }},
+}})
+assert(allowed.success == true, 'office mayor should publish: ' .. tostring(allowed.message))
+
+-- 停职 office 不回退 legacy mayor（状态变化立即生效）。
+local suspended = run('suspended mayor', {{ job_name = 'mayor', rank_tier = 'leader' }}, {{
+    class = 'public_office',
+    office = {{ office_id = 1, branch = 'administration', agency = 'city',
+        rank = 2, rank_name = 'Supervisor', status = 'suspended' }},
+}})
+assert(suspended.success == false, 'suspended office must not publish')
+
+-- 安全分支 office 不是市长。
+local security = run('police office', {{ job_name = 'police', rank_tier = 'leader' }}, {{
+    class = 'public_office',
+    office = {{ office_id = 2, branch = 'security', agency = 'lspd',
+        rank = 4, rank_name = 'Chief', status = 'active' }},
+}})
+assert(security.success == false, 'security office must not publish city projects')
+
+-- 完全没 office 投影：legacy mayor + leader tier 仍可发布。
+local legacy = run('legacy mayor', {{ job_name = 'mayor', rank_tier = 'leader' }}, nil)
+assert(legacy.success == true, 'legacy mayor should publish: ' .. tostring(legacy.message))
+
+-- 完全没 office 投影：legacy mayor 但非 leader 继续被拒。
+local mid = run('legacy mid', {{ job_name = 'mayor', rank_tier = 'mid' }}, nil)
+assert(mid.success == false, 'legacy non-leader must not publish')
+
+print('JOB_AUTH_OK')
+""")
+    assert result.returncode == 0, result.stderr
+    assert "JOB_AUTH_OK" in result.stdout

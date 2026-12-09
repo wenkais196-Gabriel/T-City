@@ -294,7 +294,7 @@ export function createWorld() {
         id: 'police_mdt',
         label: 'MDT',
         icon: '🛡️',
-        queries: ['units', 'incidents', 'me'],
+        queries: ['units', 'incidents', 'me', 'officers'],
         actions: ['set_status', 'assign', 'clear', 'alert'],
       },
     ],
@@ -302,6 +302,8 @@ export function createWorld() {
       { citizenid: 'COP001', name: 'Alice Adams', callsign: UNIT_ALPHA, dept: 'LSPD', status: 'available', incident_id: null },
       { citizenid: 'COP002', name: 'Bob Brown', callsign: UNIT_BRAVO, dept: 'LSPD', status: 'busy', incident_id: 6 },
     ],
+    /** S8b：officers query 的 office 快照（按需在场景里注入）。 */
+    officers: [],
     incidents: [],
     /** 通知托盘：测试里注入坏时间戳，验证界面不会渲染 NaN。 */
     notifications: [],
@@ -341,6 +343,10 @@ function queryData(world, query) {
   switch (query) {
     case 'units':
       return { rows: world.units, count: world.units.length };
+    case 'officers': {
+      const rows = world.officers ?? [];
+      return { rows, count: rows.length };
+    }
     case 'incidents':
       return { rows: world.incidents, count: world.incidents.length };
     case 'me':
@@ -698,6 +704,29 @@ export async function openNotifications(page) {
   }
   await tile.click();
   await page.locator('.notifications-app').waitFor({ state: 'visible', timeout: 5000 });
+}
+
+/** 打开手机里的 Job Board（首页 📋 瓦片）。 */
+export async function openJobBoard(page, surface = 'phone') {
+  await openPhone(page, surface);
+  const tile = page.locator('button[aria-label="Job Board"]');
+  try {
+    await tile.waitFor({ state: 'visible', timeout: 10000 });
+  } catch {
+    throw new CheckError('手机主页没有 Job Board 图标', {
+      期望: '出现 aria-label="Job Board" 的按钮',
+      实际: '5s 内找不到该按钮',
+    });
+  }
+  await tile.click();
+  try {
+    await page.locator('.jobboard-app').waitFor({ state: 'visible', timeout: 5000 });
+  } catch {
+    throw new CheckError('点击 Job Board 图标后没有进入任务板', {
+      期望: '出现 .jobboard-app',
+      实际: '5s 内 .jobboard-app 不可见',
+    });
+  }
 }
 
 /** 打开手机里的「热线」页（报警入口在那儿）。 */

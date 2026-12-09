@@ -4,7 +4,7 @@ type: manual
 status: active
 system: comms
 owner: hermes
-updated: 2026-10-27
+updated: 2026-12-09
 review_by: 2027-01-30
 ---
 
@@ -36,7 +36,7 @@ review_by: 2027-01-30
 
 | 模块 | 职责 | 不做什么 |
 |---|---|---|
-| `resources/[custom]/custom-phone/server/core/identity.lua` | `PhoneIdentity.Resolve/From/IsLeader` | 不查业务表 |
+| `resources/[custom]/custom-phone/server/core/identity.lua` | `PhoneIdentity.Resolve/From/IsLeader`；S8b 起投影 `class/office/orgs/quals` | 不查业务表；不做授权判定 |
 | `resources/[custom]/custom-phone/server/core/notify.lua` | 通知规范化、落库、单播推送 | 不决定业务 |
 | `resources/[custom]/custom-phone/server/core/events.lua` | 统一 `phone:client:event` 通道 | 不写业务表 |
 | `resources/[custom]/custom-phone/server/core/rate_limit.lua` | 通用 token bucket（NUI app/action/短信） | 不鉴权 |

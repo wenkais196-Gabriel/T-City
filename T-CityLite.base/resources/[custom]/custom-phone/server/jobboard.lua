@@ -16,6 +16,23 @@ local function GetJobCoords(title)
     end
 end
 
+---S8b：发布城市工程只认 active 的 administration/city office。
+---没有 office 投影（老角色 / 身份服务尚未投影）时才回退 legacy mayor 判定；
+---office 存在但被停职/免职时**不回退**，状态变化要立刻生效。
+---@param identity table
+---@return boolean
+local function CanPublishCityProject(identity)
+    local office = type(identity) == 'table' and identity.office or nil
+    if type(office) == 'table' then
+        return office.status == 'active'
+            and office.branch == 'administration'
+            and office.agency == 'city'
+    end
+    -- Legacy fallback keeps the old leader gate: rank_tier is career data,
+    -- not an office rank. An office holder never needs this branch.
+    return PhoneIdentity.IsLeader(identity) and identity.primary_role == 'mayor'
+end
+
 -- target_tags is nullable and may contain malformed JSON; never let a decode
 -- error abort accept/complete.
 local function DecodeTags(raw)
@@ -101,9 +118,10 @@ QBCore.Functions.CreateCallback('phone:server:postJob', function(source, cb, tit
         return cb({ success = false, message = 'Project description must be between 1 and 500 characters' })
     end
 
-    -- Verify leader permission
+    -- Verify permission: active administration/city office first, legacy mayor
+    -- only when there is no office projection at all.
     local identity = PhoneIdentity.Resolve(source)
-    if not PhoneIdentity.IsLeader(identity) or identity.primary_role ~= 'mayor' then
+    if not CanPublishCityProject(identity) then
         return cb({ success = false, message = 'Unauthorized: Executive clearance required' })
     end
 
