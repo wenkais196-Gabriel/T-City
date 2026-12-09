@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- test(phone): 拖车费直扣出口离线用例（#643）
 - fix(identity): S5 日配额在到达上限后仍返回成功（真机/真库探针发现）
   - `identity_skill_usage` 的 `ON DUPLICATE KEY UPDATE` 在 no-op 时驱动可能返回
     affectedRows=1（CLIENT_FOUND_ROWS），`Consume` 把超限误判成成功。
