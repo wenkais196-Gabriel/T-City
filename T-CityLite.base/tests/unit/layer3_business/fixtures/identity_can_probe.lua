@@ -290,7 +290,7 @@ check('s7_rank_ladders_and_grade2_mapping',
         and IdentityCore.ResolveRank('court', 'Bailiff') == 1
         and IdentityCore.ResolveRank('da', 'ADA') == 0
         and IdentityCore.ResolveRank('da', 'District Attorney') == 3
-        and IdentityCore.ResolveRank('city', 'Mayor') == 2
+        and IdentityCore.ResolveRank('city', 'Mayor') == 4
         and IdentityCore.ResolveRank('treasury', 'Director') == 2
         and IdentityCore.ResolveRank('treasury', 'Commissioner') == 3,
     ('court_magistrate=%s city_mayor=%s treasury_director=%s'):format(
@@ -351,7 +351,7 @@ local budgetOffice = (policy['city.budget.spend'] or {}).office or {}
 check('policy_budget_is_city_mayor',
     budgetOffice.branch == 'administration'
         and hasValue(budgetOffice.agencies, 'city')
-        and tonumber(budgetOffice.min_rank) == 2
+        and tonumber(budgetOffice.min_rank) == 4
         and not budgetOffice.duty
         and hasValue(budgetOffice.jurisdictions, 'city'),
     ('branch=%s min_rank=%s'):format(
@@ -767,7 +767,7 @@ expectDecision('s7_bail_clerk_rank0_denied',
     'justice.bail', { region = 'state' }, 'deny', 'rank_too_low')
 
 -- 市长预算
-local mayor = s7Actor('administration', 'city', 'Mayor', 2, 'city')
+local mayor = s7Actor('administration', 'city', 'Mayor', 4, 'city')
 expectDecision('s7_budget_mayor_allows',
     mayor, 'city.budget.spend', { region = 'city' }, 'allow', nil)
 expectDecision('s7_budget_deputy_mayor_denied',

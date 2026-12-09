@@ -1199,7 +1199,7 @@ function IdentityOffice.BackfillCivilOffices(reason)
         mayor = {
             agency = 'city',
             jurisdiction = 'city',
-            maxGrade = 2,
+            maxGrade = 4,
             issuer = 'migration:s7',
             evidence = 's7:backfill:mayor',
         },

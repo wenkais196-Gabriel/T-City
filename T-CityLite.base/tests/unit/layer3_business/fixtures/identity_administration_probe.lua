@@ -343,7 +343,7 @@ check('caps_reject_bad_amount', allBad, '0/-1/1.5/abc/NaN')
 -- ==============================================================
 
 resetRun()
-setPlayer(1, 'CIDMAYOR0001', officeRow(1, 'administration', 'city', 'Mayor', 2, 'city'))
+setPlayer(1, 'CIDMAYOR0001', officeRow(1, 'administration', 'city', 'Mayor', 4, 'city'))
 state.spentToday = 10000
 local spendResult = nil
 IdentityAdministration.Spend(1, 30000, 'roads repair', function(ok, detail, info)
@@ -390,7 +390,7 @@ check('spend_without_office_is_denied',
         tostring(civilianResult and civilianResult.detail), #state.spends))
 
 resetRun()
-setPlayer(3, 'CIDMAYOR0003', officeRow(3, 'administration', 'city', 'Mayor', 2, 'city'))
+setPlayer(3, 'CIDMAYOR0003', officeRow(3, 'administration', 'city', 'Mayor', 4, 'city'))
 local overSpendResult = nil
 IdentityAdministration.Spend(3, 50001, 'x', function(ok, detail)
     overSpendResult = { ok = ok, detail = detail }
@@ -403,7 +403,7 @@ check('spend_over_per_spend_does_not_call_treasury',
         tostring(overSpendResult and overSpendResult.detail), #state.spends))
 
 resetRun()
-setPlayer(4, 'CIDMAYOR0004', officeRow(4, 'administration', 'city', 'Mayor', 2, 'city'))
+setPlayer(4, 'CIDMAYOR0004', officeRow(4, 'administration', 'city', 'Mayor', 4, 'city'))
 state.spentToday = 190000
 local overDayResult = nil
 IdentityAdministration.Spend(4, 20000, 'x', function(ok, detail)
@@ -417,7 +417,7 @@ check('spend_over_daily_does_not_call_treasury',
         tostring(overDayResult and overDayResult.detail), #state.spends))
 
 resetRun()
-setPlayer(5, 'CIDMAYOR0005', officeRow(5, 'administration', 'city', 'Mayor', 2, 'city'))
+setPlayer(5, 'CIDMAYOR0005', officeRow(5, 'administration', 'city', 'Mayor', 4, 'city'))
 state.spendResult = 'insufficient_or_missing'
 local failedSpend = nil
 IdentityAdministration.Spend(5, 1000, 'x', function(ok, detail)
@@ -432,7 +432,7 @@ check('spend_treasury_failure_writes_no_audit',
 
 -- 并发 cap 守卫：第一笔挂起时第二笔必须 busy；释放第一笔后可以再花。
 resetRun()
-setPlayer(14, 'CIDMAYOR0014', officeRow(14, 'administration', 'city', 'Mayor', 2, 'city'))
+setPlayer(14, 'CIDMAYOR0014', officeRow(14, 'administration', 'city', 'Mayor', 4, 'city'))
 state.spendHold = true
 local firstPending = nil
 local firstDispatched = IdentityAdministration.Spend(14, 1000, 'first', function(ok, detail)

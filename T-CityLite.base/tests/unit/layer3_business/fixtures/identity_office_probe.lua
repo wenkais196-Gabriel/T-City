@@ -1076,7 +1076,7 @@ seedMember('CID3000001', 'courthouse', 'active')
 seedMember('CID3000002', 'cityhall', 'active')
 state.players = {
     { citizenid = 'CID3000001', job = { name = 'judge', grade = { level = 2 } } },
-    { citizenid = 'CID3000002', job = { name = 'mayor', grade = { level = 2 } } },
+    { citizenid = 'CID3000002', job = { name = 'mayor', grade = { level = 4 } } },
     { citizenid = 'CID3000003', job = { name = 'police', grade = { level = 2 } } },
 }
 local civilSummary, civilError = IdentityOffice.BackfillCivilOffices('startup')

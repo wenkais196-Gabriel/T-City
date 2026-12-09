@@ -16,10 +16,14 @@ Config.Agencies.city = {
     branch = 'administration',
     org = 'cityhall', -- S3 的 job 组织（jobs={'mayor'}）
     org_type = 'job',
+    -- 必须与 qb-core jobs.lua 的 mayor 0–4 对齐（这是 backfill rank 的来源）：
+    -- 0 Intern / 1 Clerk / 2 Supervisor / 3 Deputy Mayor / 4 Mayor。
     ranks = {
-        { name = 'Clerk', level = 0 },
-        { name = 'Deputy Mayor', level = 1 },
-        { name = 'Mayor', level = 2 },
+        { name = 'Intern', level = 0 },
+        { name = 'Clerk', level = 1 },
+        { name = 'Supervisor', level = 2 },
+        { name = 'Deputy Mayor', level = 3 },
+        { name = 'Mayor', level = 4 },
     },
     default_jurisdiction = 'city',
     jurisdictions = { 'city' },

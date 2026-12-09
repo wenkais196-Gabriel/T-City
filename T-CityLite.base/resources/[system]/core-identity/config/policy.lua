@@ -109,7 +109,8 @@ Config.Policy = {
         office = {
             branch = 'administration',
             agencies = { 'city' },
-            min_rank = 2,
+            -- qb-core mayor 的正式市长是 grade 4（Mayor）；3 是 Deputy Mayor。
+            min_rank = 4,
             duty = false,
             jurisdictions = { 'city' },
         },
