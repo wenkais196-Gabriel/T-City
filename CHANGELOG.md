@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - feat(identity): S6 公职 office + 安全分支（#544，PR #648）
-  - 新增 `config/agencies.lua`（LSPD/LSSD/FIB、rank ladder、RegionJurisdiction、FIB legal_basis）
-    与 `server/office.lua`（appoint/suspend/reinstate/remove/expire、org 绑定、成员桥、duty 缓存）。
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/config/agencies.lua`（LSPD/LSSD/FIB、rank ladder、RegionJurisdiction、FIB legal_basis）
+    与 `T-CityLite.base/resources/[system]/core-identity/server/office.lua`（appoint/suspend/reinstate/remove/expire、org 绑定、成员桥、duty 缓存）。
   - `metadata.identity.office` 投影；`authority_audit` 记录 office 变更（无 PII）。
   - `custom-police` 的 arrest/cite/search/impound/evidence 五个服务端 verb 迁到 `Can()`；
     `not_policy` fail-closed，只有 identity 服务不可用才回退 legacy。
