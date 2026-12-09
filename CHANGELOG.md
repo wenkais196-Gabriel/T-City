@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(shops): 购买回包复验武器许可，关掉吊销后仍可购买的窗口
+  - `T-CityLite.base/resources/[qb]/qb-inventory/server/functions.lua` 的 `SetupShopItems`
+    把 `item.requiredLicense` 复制进 `RegisteredShops` 的商品条目，购买回包因此能拿到资质要求
+  - `T-CityLite.base/resources/[qb]/qb-inventory/server/main.lua` 的 `attemptPurchase`
+    在 slot/数量/CanAddItem 之后、扣钱之前复核：`metadata.identity.quals.weapon.status == 'active'`
+    才放行；无投影才回退 `cert_status.weapon == 'held'` 或 `licences.weapon == true`。
+    拒绝时通知 `Weapon license required`，不扣钱
+  - 探针 `tests/unit/layer3_business/test_inventory_guards.py` 新增购买回包用例
+    （unclaimed/suspended/revoked 拒绝，active/legacy held/无限制商品放行）与反向注入
 - feat(identity): S4b 资质生命周期统一（#542 剩余，core）
   - 新增 `T-CityLite.base/resources/[system]/core-identity/server/qualification.lua`：
     纯函数 `NormalizeRef` / `PlanTransition`（显式 `TRANSITIONS` 表）/
