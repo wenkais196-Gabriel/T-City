@@ -4,7 +4,7 @@ type: manual
 status: active
 system: ux
 owner: hermes
-updated: 2026-11-11
+updated: 2026-12-09
 review_by: 2027-02-28
 ---
 
@@ -12,6 +12,7 @@ review_by: 2027-02-28
 
 > 覆盖 `custom-phone`（自研 Svelte 手机）与 `custom-ui`（焦点/层栈）。
 > 状态：**active** —— 文字输入链路已修并真机验证；Garage 标注已加。
+> **2026-12-09 全量语义与风格调研（R）**：手机端一次只读全量审查（两套 App 注册表、8 组术语冲突、119 处 `<12px` 小字、3 个「玩家会卡住」场景）见 [ux-semantics 01-research](../../../plan/ux-semantics/01-research.md)；父 epic #632，客户端数据缺口登记 #633。
 
 ## 1. 调研（现状）
 
