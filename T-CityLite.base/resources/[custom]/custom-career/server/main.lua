@@ -559,6 +559,27 @@ local function RemovePlayerCert(src, certId)
 end
 exports('RemovePlayerCert', RemovePlayerCert)
 
+--- 读取单条资质状态（identity 是唯一事实源）。无行返回 nil；导出不可用/返回异常返回 nil, err。
+---@param citizenid string
+---@param qualId string
+---@return string|nil status active|suspended|revoked|expired, string|nil err
+local function ReadQualificationStatus(citizenid, qualId)
+    if type(citizenid) ~= 'string' or citizenid == '' then
+        return nil, 'bad_citizenid'
+    end
+    local called, row, err = pcall(function()
+        return exports['core-identity']:service_identity_GetQualification(citizenid, qualId)
+    end)
+    if not called then return nil, 'identity_unavailable' end
+    if type(row) ~= 'table' then return nil, err end
+    local status = row.status
+    if status ~= 'active' and status ~= 'suspended'
+        and status ~= 'revoked' and status ~= 'expired' then
+        return nil, 'invalid_status'
+    end
+    return status, nil
+end
+
 -- ==========================================
 --          测试命令 (含组织信息)
 -- ==========================================
@@ -586,21 +607,61 @@ QBCore.Commands.Add('careertest', '测试多标签+组织+许可证桥接 (Admin
         match and '✅ 组织+阶层标签比对一致' or '❌ 标签比对失败', match and 'success' or 'error')
     Wait(500)
 
-    exports['custom-career']:AddPlayerCert(source, 'pilot_license')
-    Wait(500)
-    local id2 = exports['custom-career']:GetPlayerIdentity(source)
-    local hasCert = false; for _, c in ipairs(id2.certs) do if c == 'pilot_license' then hasCert = true end end
-    TriggerClientEvent('QBCore:Notify', source,
-        hasCert and '✅ 飞行执照授予+桥接成功' or '❌ 执照授予失败', hasCert and 'success' or 'error')
-    Wait(500)
+    -- 测试不得改坏真实角色的执照状态：先读 air.fixed 原状态再决定是否允许清理。
+    --   active                    → Add 幂等验证后保留 active，跳过吊销（skipped_restore）
+    --   无行/unclaimed             → Add 产生的测试行用 identity revoke 清掉
+    --   suspended/revoked/expired  → 直接跳过，绝不用测试把状态改活
+    local pilotQual = CERT_TO_QUAL.pilot_license
+    local originalStatus, statusErr = ReadQualificationStatus(
+        qbPlayer.PlayerData.citizenid, pilotQual)
+    if statusErr then
+        TriggerClientEvent('QBCore:Notify', source,
+            ('❌ 无法读取飞行执照状态（%s），已跳过执照测试'):format(tostring(statusErr)), 'error')
+        print(('[custom-career] /careertest 跳过执照测试：读取 %s 失败（%s）'):format(
+            pilotQual, tostring(statusErr)))
+    elseif originalStatus == 'suspended' or originalStatus == 'revoked'
+        or originalStatus == 'expired' then
+        TriggerClientEvent('QBCore:Notify', source,
+            ('⏭️ 飞行执照当前状态为 %s，测试不会尝试改写；已跳过执照测试'):format(originalStatus), 'primary')
+        print(('[custom-career] /careertest 跳过执照测试：%s 原状态为 %s（不得用测试改活）'):format(
+            pilotQual, originalStatus))
+    else
+        local granted = exports['custom-career']:AddPlayerCert(source, 'pilot_license')
+        Wait(500)
+        local id2 = exports['custom-career']:GetPlayerIdentity(source)
+        local hasCert = false
+        for _, c in ipairs((id2 and id2.certs) or {}) do
+            if c == 'pilot_license' then hasCert = true end
+        end
+        TriggerClientEvent('QBCore:Notify', source,
+            (granted == true and hasCert) and '✅ 飞行执照授予+桥接成功' or '❌ 执照授予失败',
+            (granted == true and hasCert) and 'success' or 'error')
+        Wait(500)
 
-    exports['custom-career']:RemovePlayerCert(source, 'pilot_license')
-    local id3 = exports['custom-career']:GetPlayerIdentity(source)
-    hasCert = false; for _, c in ipairs(id3.certs) do if c == 'pilot_license' then hasCert = true end end
-    TriggerClientEvent('QBCore:Notify', source,
-        not hasCert and '✅ 执照吊销成功' or '❌ 吊销失败', not hasCert and 'success' or 'error')
+        if originalStatus == 'active' then
+            -- 原本 active：Add 走 identity 幂等（already_active）。不能调
+            -- RemovePlayerCert —— 那会把真实执照吊销；测试只记录 skipped_restore。
+            print(('[custom-career] /careertest skipped_restore: %s 原状态 active，保留 active 不吊销'):format(
+                pilotQual))
+            TriggerClientEvent('QBCore:Notify', source,
+                '✅ 飞行执照原为 active（Add 幂等）；已跳过吊销（skipped_restore）', 'success')
+        else
+            -- 原本无行/unclaimed：测试行由 identity 的 revoke 清掉（状态落 revoked）。
+            exports['custom-career']:RemovePlayerCert(source, 'pilot_license')
+            local id3 = exports['custom-career']:GetPlayerIdentity(source)
+            hasCert = false
+            for _, c in ipairs((id3 and id3.certs) or {}) do
+                if c == 'pilot_license' then hasCert = true end
+            end
+            TriggerClientEvent('QBCore:Notify', source,
+                not hasCert and '✅ 测试执照已清理' or '❌ 测试执照清理失败',
+                not hasCert and 'success' or 'error')
+            print(('[custom-career] /careertest restore: %s 原状态 unclaimed，测试行已 revoke'):format(
+                pilotQual))
+        end
+    end
 
-    TriggerClientEvent('QBCore:Notify', source, '🎉 career v2 测试全部通过！', 'success')
+    TriggerClientEvent('QBCore:Notify', source, '🎉 career v2 测试完成', 'success')
 end, 'admin')
 
 -- 新增: 查看自己身份
