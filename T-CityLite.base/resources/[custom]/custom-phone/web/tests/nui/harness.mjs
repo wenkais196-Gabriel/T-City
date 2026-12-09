@@ -316,6 +316,8 @@ export function createWorld() {
     industry: null,
     /** 非空时 snapshot 查询带结构化 error 返回（success 仍为 true）。 */
     industrySnapshotError: null,
+    /** 市政厅 App 的假快照（cityhall snapshot 查询的原样投影）。 */
+    cityhall: null,
     /** One-shot query failures; consumed so the next refresh succeeds. */
     failQueries: new Set(),
     failStatus: 500,
@@ -368,6 +370,18 @@ function questData(world, query) {
     default:
       return { rows: [], count: 0 };
   }
+}
+
+/** 市政厅 App 的假后端：只读 snapshot。 */
+function cityhallData(world) {
+  if (world.cityhall) return world.cityhall;
+  return {
+    profile: {},
+    quals: [],
+    records: [],
+    generated_at: 0,
+    error: 'identity_unavailable',
+  };
 }
 
 /** 产业 App 的假后端：snapshot / snapshot_estimate。 */
@@ -426,6 +440,9 @@ export function handleNui(world, callback, payload) {
       }
       if (payload?.app_id === 'industry') {
         return ok({ success: true, data: industryData(world, payload) });
+      }
+      if (payload?.app_id === 'cityhall') {
+        return ok({ success: true, data: cityhallData(world) });
       }
       if (world.failQueries.has(query)) {
         world.failQueries.delete(query);
@@ -616,6 +633,29 @@ export async function openIndustry(page, surface = 'phone') {
     throw new CheckError('点击产业图标后没有进入产业页', {
       期望: '出现 .industry-app（appRegistry 里 industry → Industry.svelte）',
       实际: '5s 内 .industry-app 不可见（DynamicApp 兜底？组件没注册？）',
+    });
+  }
+}
+
+/** 打开手机里的「市政厅」瓦片（服务端注册的 cityhall app）。 */
+export async function openCityHall(page, surface = 'phone') {
+  await openPhone(page, surface);
+  const tile = page.locator('button[aria-label="市政厅"]');
+  try {
+    await tile.waitFor({ state: 'visible', timeout: 10000 });
+  } catch {
+    throw new CheckError('手机主页没有市政厅图标', {
+      期望: 'getPhoneApps 返回 cityhall 后渲染一个 aria-label="市政厅" 的按钮',
+      实际: '5s 内没有找到 button[aria-label="市政厅"]',
+    });
+  }
+  await tile.click();
+  try {
+    await waitLoaded(page, '.cityhall-app', '市政厅 App');
+  } catch {
+    throw new CheckError('点击市政厅图标后没有进入市政厅页', {
+      期望: '出现 .cityhall-app（appRegistry 里 cityhall → CityHall.svelte）',
+      实际: '5s 内 .cityhall-app 不可见（DynamicApp 兜底？组件没注册？）',
     });
   }
 }

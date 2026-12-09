@@ -46,6 +46,7 @@ server_scripts {
     'server/apps/police_mdt.lua',
     'server/apps/quests.lua',
     'server/apps/industry.lua',
+    'server/apps/cityhall.lua',
     'server/qb_phone_compat.lua',
     'server/main.lua',
     'server/banking.lua',
