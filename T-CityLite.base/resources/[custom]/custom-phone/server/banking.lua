@@ -463,7 +463,7 @@ QBCore.Functions.CreateCallback('phone:server:requestAiTow', function(source, cb
     local newBalance = afterDebit or (balance - TOW_FEE)
     local refunded = false
 
-    local function rollback(reason)
+    local function rollbackTowDebit(reason)
         if refunded then return end
         refunded = true
         local okRefund, via = refundTowFee(source, citizenid, reason)
@@ -487,14 +487,14 @@ QBCore.Functions.CreateCallback('phone:server:requestAiTow', function(source, cb
         -- 成功不立刻清记录：实体复验（custom-vehicles 的异步回调）可能稍后才判失败。
         if ok == true then return end
         towPending[citizenid] = nil
-        rollback(tostring(reason or 'dispatch_failed'))
+        rollbackTowDebit(tostring(reason or 'dispatch_failed'))
     end
     towPending[citizenid] = pending
 
     local accepted, dispatchReason = dispatchAiTow(source, citizenid, pending.settle)
     if not accepted then
         towPending[citizenid] = nil
-        rollback(tostring(dispatchReason or 'dispatch_failed'))
+        rollbackTowDebit(tostring(dispatchReason or 'dispatch_failed'))
         return cb({ success = false, code = 'system_unavailable',
             message = ('系统未响应：拖车派发失败，拖车费 $%s 已原路退回。请稍后重试。'):format(
                 PhoneMoney(TOW_FEE)) })
