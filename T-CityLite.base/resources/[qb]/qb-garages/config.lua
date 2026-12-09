@@ -392,18 +392,19 @@ Config.Garages = {
         requiredLicense = 'pilot'
     },
     airdepot = {
-        label = 'Air Depot',
+        label = 'Air Depot · 扣押场',
         takeVehicle = vector3(-1270.01, -3377.53, 14.33),
         spawnPoint = {
             vector4(-1270.01, -3377.53, 14.33, 329.25)
         },
         showBlip = true,
-        blipName = 'Air Depot',
-        blipNumber = 359,
+        -- 和 Depot Lot 对齐：这是扣押/领取场，不是可存取的机库；
+        -- 用 depot 图标（68）和明确的名字，避免被误认成 Airport Hangar。
+        blipName = 'Air Depot · Impound',
+        blipNumber = 68,
         blipColor = 3,
         type = 'depot',
-        category = Config.VehicleClass['air'],
-        requiredLicense = 'pilot'
+        category = Config.VehicleClass['air']
     },
     lsymc = {
         label = 'LSYMC Boathouse',
