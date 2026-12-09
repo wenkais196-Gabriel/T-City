@@ -48,6 +48,22 @@ def tail(text: str, n: int = 30) -> str:
     return "\n".join(lines[-n:])
 
 
+def render_report(results: list[dict], head: str, dirty: list[str],
+                  now: dt.datetime | None = None) -> str:
+    """生成 md 报告。纯函数：同样的输入永远同样的输出（除时间戳），便于单测。"""
+    red = [r for r in results if r["rc"] != 0]
+    md = [f"# 夜间审计 {(now or dt.datetime.now()):%Y-%m-%d %H:%M}", "",
+          f"- HEAD: `{head}`",
+          f"- 工作区改动: {len(dirty)} 个文件",
+          f"- 结论: {'**红 ' + str(len(red)) + ' 项**' if red else '**全绿**'}", "",
+          "| 步骤 | 结果 | 耗时 |", "|---|---|---|"]
+    for r in results:
+        md.append(f"| {r['name']} | {'✅' if r['rc'] == 0 else '❌ rc=' + str(r['rc'])} | {r['secs']}s |")
+    for r in red:
+        md += ["", f"## ❌ {r['name']}", "```", f"$ {r['cmd']}", tail(r["out"] or r["err"]), "```"]
+    return "\n".join(md) + "\n"
+
+
 def resolve_python() -> str:
     """找一个装了 pytest 的解释器：本机 Hermes 自带的 3.14 没有 pytest，
     而仓库测试需要它。按 TCITY_PYTHON → PATH → 常见安装位顺序探测。"""
@@ -97,7 +113,8 @@ def main() -> int:
     py = resolve_python()
     if not py:
         return 2
-    print(f"nightly_audit: python = {py}")
+    if not a.quiet:
+        print(f"nightly_audit: python = {py}")
     steps = [
         ("架构闸门", [py, "-m", "pytest", "tests/architecture", "-q"], base),
         ("交付检查", [py, "tools/dev/release_check.py"], repo),
@@ -117,16 +134,7 @@ def main() -> int:
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M")
     path = outdir / f"nightly-{stamp}.md"
 
-    md = [f"# 夜间审计 {dt.datetime.now():%Y-%m-%d %H:%M}", "",
-          f"- HEAD: `{head}`",
-          f"- 工作区改动: {len(dirty)} 个文件",
-          f"- 结论: {'**红 ' + str(len(red)) + ' 项**' if red else '**全绿**'}", "",
-          "| 步骤 | 结果 | 耗时 |", "|---|---|---|"]
-    for r in results:
-        md.append(f"| {r['name']} | {'✅' if r['rc'] == 0 else '❌ rc=' + str(r['rc'])} | {r['secs']}s |")
-    for r in red:
-        md += ["", f"## ❌ {r['name']}", "```", f"$ {r['cmd']}", tail(r["out"] or r["err"]), "```"]
-    path.write_text("\n".join(md) + "\n", encoding="utf-8")
+    path.write_text(render_report(results, head, dirty), encoding="utf-8")
 
     if a.quiet and not red:
         return 0
