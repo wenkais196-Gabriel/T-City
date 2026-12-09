@@ -280,6 +280,21 @@
       "status": "implemented",
       "owner": "core-identity",
       "methods": {
+        "AppointOffice": {
+          "args": [
+            "citizenid",
+            "agency",
+            "rankName",
+            "issuer",
+            "ref",
+            "jurisdiction",
+            "expiresAt",
+            "evidenceRef"
+          ],
+          "returns": "true, 'active', officeId",
+          "failure": "false, 'bad_citizenid'|'unknown_agency'|'unknown_rank'|'bad_jurisdiction'|'missing_issuer'|'duplicate'|'ref_conflict'|'already_active'|'use_reinstate'|'orphan_office'|'conflict'|<db_error>",
+          "reviewed": true
+        },
         "Can": {
           "args": [
             "source",
@@ -297,6 +312,14 @@
           ],
           "returns": "table|nil（metadata.identity 投影；未投影时用 legacy 资质现算，不写库）",
           "failure": "nil（玩家离线 / 无 PlayerData）",
+          "reviewed": true
+        },
+        "GetOffice": {
+          "args": [
+            "target"
+          ],
+          "returns": "table|nil（在线优先 metadata.identity.office；离线回退 DB 有效行）",
+          "failure": "nil（无玩家/无 citizenid/没有可用 office）",
           "reviewed": true
         },
         "GetOrgMembership": {
@@ -338,6 +361,14 @@
           "failure": "unverified",
           "reviewed": false
         },
+        "ListOffices": {
+          "args": [
+            "citizenid"
+          ],
+          "returns": "table[]（含历史行；status 已按 DB NOW() 判定过期）",
+          "failure": "{}, <db_error>（非法入参返回空表）",
+          "reviewed": true
+        },
         "ListQualifications": {
           "args": [
             "target"
@@ -350,6 +381,19 @@
           "args": [],
           "returns": "'off'|'shadow'（S1/S2；enforce 未实现）",
           "failure": "-",
+          "reviewed": true
+        },
+        "ReinstateOffice": {
+          "args": [
+            "officeId",
+            "issuer",
+            "reason",
+            "ref",
+            "expiresAt",
+            "evidenceRef"
+          ],
+          "returns": "true, 'active'",
+          "failure": "false, 'missing_issuer'|'missing_reason'|'missing_ref'|'stale_ref'|'removed'|'expired'|'already_active'|'orphan_office'|'conflict'|'bad_expires'|<db_error>",
           "reviewed": true
         },
         "ReinstateQualification": {
@@ -365,6 +409,16 @@
           "failure": "false, 'missing_issuer'|'missing_evidence'|'missing_ref'|'stale_ref'|'already_active'|'no_row'|'duplicate'|'ref_conflict'|'conflict'|'bad_expires'|<db_error>",
           "reviewed": true
         },
+        "RemoveOffice": {
+          "args": [
+            "officeId",
+            "issuer",
+            "reason"
+          ],
+          "returns": "true, 'removed'",
+          "failure": "false, 'missing_issuer'|'missing_reason'|'no_row'|'removed'|'expired'|'conflict'|<db_error>",
+          "reviewed": true
+        },
         "RevokeQualification": {
           "args": [
             "citizenid",
@@ -374,6 +428,15 @@
           ],
           "returns": "true, 'revoked'",
           "failure": "false, 'no_row'|'expired'|'already_revoked'|<db_error>",
+          "reviewed": true
+        },
+        "SetDuty": {
+          "args": [
+            "citizenid",
+            "onDuty"
+          ],
+          "returns": "true, nil（只更新同步缓存，不写 police_units）",
+          "failure": "false, 'bad_citizenid'|'bad_duty'",
           "reviewed": true
         },
         "Shadow": {
@@ -407,6 +470,16 @@
           ],
           "returns": "number（当天已用单位；无行 = 0）, nil",
           "failure": "nil, 'bad_citizenid'|'bad_skill'|<db_error>",
+          "reviewed": true
+        },
+        "SuspendOffice": {
+          "args": [
+            "officeId",
+            "issuer",
+            "reason"
+          ],
+          "returns": "true, 'suspended'",
+          "failure": "false, 'missing_issuer'|'missing_reason'|'no_row'|'removed'|'expired'|'already_suspended'|'conflict'|<db_error>",
           "reviewed": true
         },
         "SuspendQualification": {
@@ -1749,7 +1822,7 @@
     "reason": "全仓 0 个 Bus.Plugin.Register 调用"
   },
   "review": {
-    "external_call_sites": 57,
+    "external_call_sites": 61,
     "allowlisted_call_sites": 11,
     "services": [
       "atmosphere",
