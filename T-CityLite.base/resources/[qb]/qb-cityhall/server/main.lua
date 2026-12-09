@@ -174,6 +174,16 @@ RegisterNetEvent('qb-cityhall:server:requestId', function(item, hall)
                 ('%s is %s — contact police / reinstatement'):format(itemInfo.label, licenseStatus))
             return
         end
+
+        -- S9b：pilot 首次发照必须先通过 LSIA 航校考试。只在开关打开时拦；
+        -- 默认 pilot_exam_required=0 完全保持现状。held 补卡与 suspended/revoked
+        -- 恢复各有自己的路径，不能在这里被误拦。
+        if certType == 'pilot' and licenseStatus == 'unclaimed'
+            and GetConvarInt('pilot_exam_required', 0) == 1 then
+            fail('exam_required',
+                'Pilot license requires the flight exam at LSIA flight school')
+            return
+        end
     end
 
     -- ② 扣费：cost 为 0 是合法的（免费项目）。P1-5 之后 RemoveMoney(0) 返回 false

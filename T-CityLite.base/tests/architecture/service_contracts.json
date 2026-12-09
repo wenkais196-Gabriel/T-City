@@ -306,6 +306,43 @@
           "failure": "'deny', 'no_player'（玩家离线/无 PlayerData）；未登记 verb 返回 'not_policy'",
           "reviewed": true
         },
+        "ExamAbort": {
+          "args": [
+            "sessionId",
+            "reason"
+          ],
+          "returns": "true, normalizedReason（白名单外的 reason 落 'aborted'）",
+          "failure": "false, 'not_found'|'passed'|'failed'|'aborted'|'expired'",
+          "reviewed": true
+        },
+        "ExamCheckpoint": {
+          "args": [
+            "sessionId",
+            "x",
+            "y",
+            "z"
+          ],
+          "returns": "'active', { checkpoint = n }|nil；'passed', { duration_s, speed }；'failed', reason",
+          "failure": "nil, 'not_found'|'rate_limited'|'exam_unavailable'|'failed'|'aborted'|'expired'|'passed'（终态）；非字符串 sessionId 走纯函数分支，不影响真实会话",
+          "reviewed": true
+        },
+        "ExamGet": {
+          "args": [
+            "sessionId"
+          ],
+          "returns": "table|nil（会话内存表；含 session_token，只给受信服务端调用）",
+          "failure": "nil（未知/非法 sessionId）",
+          "reviewed": true
+        },
+        "ExamStart": {
+          "args": [
+            "source",
+            "citizenid"
+          ],
+          "returns": "examId, session_token（成功；航校不需要 token）",
+          "failure": "false, 'bad_source'|'bad_citizenid'|'exam_unavailable'|'citizenid_mismatch'|'player_not_found'|'already_qualified'|'qual_needs_reinstate'|'rate_limited'|'exam_active'|'exam_capacity'|'db_error'",
+          "reviewed": true
+        },
         "Get": {
           "args": [
             "source"
@@ -1834,7 +1871,7 @@
     "reason": "全仓 0 个 Bus.Plugin.Register 调用"
   },
   "review": {
-    "external_call_sites": 67,
+    "external_call_sites": 70,
     "allowlisted_call_sites": 11,
     "services": [
       "atmosphere",

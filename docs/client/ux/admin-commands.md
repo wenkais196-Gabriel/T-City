@@ -14,7 +14,7 @@ review_by: 2027-02-28
 
 # 管理员命令清单
 
-共 **383** 条命令。`权限` 列是扫描器从调用里读到的判定；`—` 表示没读到（**新命令默认不该是 `—`**）。
+共 **384** 条命令。`权限` 列是扫描器从调用里读到的判定；`—` 表示没读到（**新命令默认不该是 `—`**）。
 
 > 本表**只记身份**（命令名 + 所属资源 + API + 权限），不记 `文件:行号`：行号是派生数据，改一行注释就会漂移，而它一漂移闸门就红 —— 一天里为此多跑三次 CI。需要定位时用 `rg` 现场查。
 
@@ -27,7 +27,7 @@ review_by: 2027-02-28
 | 权限来源 | 命令数 |
 |---|---|
 | — | 167 |
-| QBCore | 116 |
+| QBCore | 117 |
 | restricted=true | 55 |
 | job/gang 判定 | 33 |
 | handler 内判定 | 12 |
@@ -171,6 +171,12 @@ review_by: 2027-02-28
 | 命令 | API | 权限 |
 |---|---|---|
 | `agentapprove` | RegisterCommand | handler 内判定: IsPlayerAceAllowed |
+
+### custom-flight-school
+
+| 命令 | API | 权限 |
+|---|---|---|
+| `flighttest` | QBCore.Commands.Add | QBCore: user |
 
 ### custom-industry
 
