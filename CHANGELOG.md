@@ -19,6 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- docs(agent): 多 agent 拓扑定稿（B 方案）+ 圣诞冲刺范围冻结
+  - 新增 `docs/engineering/multi-agent-topology.md`：1 编排 + 2 写 + 2 读 + 值守；五条硬规则
+    （契约先行 / 写者互斥 / 审查换上下文 / 证据即完成 / 真机单窗口）、每日节拍、四条业务线跑法。
+  - 新增 `docs/plan/2026-12-christmas-sprint.md`：目标 2026-12-25 开服；Must 12 条（逐条带现状证据）、
+    Nice/After、六阶段出口闸门、调研交叉核对与拍板记录。
+  - 新增 `.claude/agents/{reviewer,security-auditor,ops-auditor}.md`：冷启动审查者（只读 diff）、
+    七项安全审计、开服/备份/日志只读复核。
+  - 新增 `tools/dev/agent_run.sh`：起 Writer（从注册表修 `ANTHROPIC_*`、剥掉模型标签、worktree 隔离、
+    stream-json 落盘到 `.hermes/runs/`）。
+  - 新增 `tools/dev/nightly_audit.py`：夜间只读审计（架构闸门 + 交付检查 + 开服就绪），产出 md 报告到
+    `.hermes/reports/`；本机实测整轮 5 分 37 秒（309.2s / 10.8s / 16.8s，全绿）。
+  - 新增 `docs/engineering/templates/multi-agent-task.md`：Writer 任务书模板（范围/文件集/契约/验收/禁止）。
 - fix(identity): S5 日配额在到达上限后仍返回成功（真机/真库探针发现）
   - `identity_skill_usage` 的 `ON DUPLICATE KEY UPDATE` 在 no-op 时驱动可能返回
     affectedRows=1（CLIENT_FOUND_ROWS），`Consume` 把超限误判成成功。
