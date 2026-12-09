@@ -51,7 +51,7 @@ def test_report_all_green():
     assert "❌" not in md
 
 
-def test_report_red_keeps_failure_output():
+def test_render_report_detects_red_and_keeps_output():
     """反向校验：rc!=0 必须在报告里变成 ❌ 并带上尾部输出。"""
     m = _mod()
     md = m.render_report([_result("架构闸门", 0), _result("交付检查", 1, out="E   assert 1 == 2\nE   boom")],
