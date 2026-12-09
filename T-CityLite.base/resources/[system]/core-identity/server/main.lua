@@ -138,8 +138,11 @@ function IdentityMain.EnsurePlayer(player)
     local orgSummary, orgError = IdentityOrg.SyncFromPlayer(player)
     local memberships = IdentityOrg.ListMemberships(citizenid) or {}
 
-    IdentityProjection.Apply(player, dbRows)
-    IdentityMain.ApplyOrgProjection(player, memberships)
+    local applied, applyError = IdentityProjection.Apply(player, dbRows, memberships)
+    if not applied then
+        print(('[core-identity] 投影写入失败（cid 尾号 %s）：%s'):format(
+            citizenid:sub(-4), tostring(applyError)))
+    end
     local diffs, audited = IdentityReconcile.Compare(citizenid, legacyRows, dbRows)
 
     return {
@@ -153,7 +156,8 @@ function IdentityMain.EnsurePlayer(player)
     }
 end
 
----只更新 metadata.identity.orgs；class / quals / office 保持 S1 的投影。
+---job/gang 事件后刷新组织投影：跨资源的 PlayerData 是快照，不能只改 orgs，
+---必须从 DB 重读资质并整表重写（否则会把 quals/version 覆盖掉）。
 ---@param player table QBCore player object
 ---@param memberships table[]|nil
 ---@return boolean
@@ -161,29 +165,16 @@ function IdentityMain.ApplyOrgProjection(player, memberships)
     if type(player) ~= 'table' or type(player.PlayerData) ~= 'table' then
         return false
     end
-
-    local functions = player.Functions
-    if type(functions) ~= 'table' or type(functions.SetMetaData) ~= 'function' then
+    local citizenid = player.PlayerData.citizenid
+    if type(citizenid) ~= 'string' or citizenid == '' then
         return false
     end
-
-    local metadata = player.PlayerData.metadata
-    if type(metadata) ~= 'table' then
-        metadata = {}
-        player.PlayerData.metadata = metadata
+    local qualifications = {}
+    if type(IdentityQualification) == 'table'
+        and type(IdentityQualification.List) == 'function' then
+        qualifications = IdentityQualification.List(citizenid) or {}
     end
-
-    local projection = metadata.identity
-    if type(projection) ~= 'table' then
-        projection = IdentityCore.BuildProjection(
-            player.PlayerData.job,
-            IdentityCore.MapLegacyCertificates(metadata))
-    end
-
-    projection.orgs = IdentityCore.BuildProjectionOrgs(memberships)
-    projection.updated_at = os.time()
-    functions.SetMetaData('identity', projection)
-    return true
+    return IdentityProjection.Apply(player, qualifications, memberships)
 end
 
 ---刷新在线玩家的完整投影（资质 + 组织）。资质写入后的唯一刷新入口。
@@ -203,12 +194,8 @@ function IdentityMain.RefreshProjection(player)
         and type(IdentityQualification.List) == 'function' then
         qualifications = IdentityQualification.List(citizenid)
     end
-    if qualifications then
-        IdentityProjection.Apply(player, qualifications)
-    end
-
     local memberships = IdentityOrg.ListMemberships(citizenid) or {}
-    return IdentityMain.ApplyOrgProjection(player, memberships)
+    return IdentityProjection.Apply(player, qualifications or {}, memberships)
 end
 
 local backfillRunning = false
@@ -316,6 +303,28 @@ end
 
 AddEventHandler('QBCore:Server:PlayerLoaded', function(player)
     IdentityMain.EnsurePlayer(player)
+end)
+
+---资源重启/晚启动时的补偿：客户端自动重连可能早于本资源注册 PlayerLoaded，
+---导致在线玩家的 metadata.identity 一直是空的（S4b 真机取证发现）。
+---`onResourceStart` 在脚本注册 handler 之前就可能已经触发，所以这里用启动线程
+---等 3 秒后对已在线玩家补跑一次 EnsurePlayer；幂等，不会重复写行。
+CreateThread(function()
+    Wait(3000)
+    local players = QBCore.Functions.GetQBPlayers()
+    if type(players) ~= 'table' then return end
+    local count = 0
+    for _, player in pairs(players) do
+        if type(player) == 'table' and type(player.PlayerData) == 'table' then
+            count = count + 1
+            local summary, err = IdentityMain.EnsurePlayer(player)
+            if not summary then
+                print(('[core-identity] 启动补偿失败（cid 尾号 %s）：%s'):format(
+                    tostring(player.PlayerData.citizenid):sub(-4), tostring(err)))
+            end
+        end
+    end
+    print(('[core-identity] 启动补偿：在线 %d 人'):format(count))
 end)
 
 local mirrorErrorAt = 0

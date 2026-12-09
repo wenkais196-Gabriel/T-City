@@ -11,17 +11,29 @@
 
 IdentityProjection = IdentityProjection or {}
 
+---qb-core 的 Player.Functions 是代理表，SetMetaData 可能是带 __call 的表而不是 function；
+---只判 type == 'function' 会把所有真机投影静默拒掉（S4b 真机取证发现）。
+local function isCallable(value)
+    if type(value) == 'function' then return true end
+    if type(value) == 'table' then
+        local mt = getmetatable(value)
+        return type(mt) == 'table' and type(mt.__call) == 'function'
+    end
+    return false
+end
+
 ---把身份投影写回在线玩家。
 ---@param player table QBCore player object
 ---@param qualifications table[]|nil DB 中的 qualification 行
+---@param memberships table[]|nil 组织成员行（S3；nil = 不写 orgs）
 ---@return boolean ok, string|nil reason
-function IdentityProjection.Apply(player, qualifications)
+function IdentityProjection.Apply(player, qualifications, memberships)
     if type(player) ~= 'table' then
         return false, 'no_player'
     end
 
     local functions = player.Functions
-    if type(functions) ~= 'table' or type(functions.SetMetaData) ~= 'function' then
+    if type(functions) ~= 'table' or not isCallable(functions.SetMetaData) then
         return false, 'no_setmetadata'
     end
 
@@ -31,6 +43,10 @@ function IdentityProjection.Apply(player, qualifications)
     end
 
     local projection = IdentityCore.BuildProjection(job, qualifications)
+    if type(memberships) == 'table' and type(IdentityCore.BuildProjectionOrgs) == 'function' then
+        projection.orgs = IdentityCore.BuildProjectionOrgs(memberships)
+    end
+    -- 只写一次 identity：跨资源拿到的 PlayerData 是快照，分两次写会用旧快照覆盖新投影。
     functions.SetMetaData('identity', projection)
     functions.SetMetaData('licences', projection.licences)
     functions.SetMetaData('cert_status', projection.cert_status)

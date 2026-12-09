@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(identity): 在线玩家 metadata.identity 在启动/自动重连时为空（S4b 真机取证）
+  - `IdentityProjection.Apply` 不再只认 `type(SetMetaData) == 'function'`：qb-core 跨资源的
+    `Player.Functions.SetMetaData` 是带 `__call` 的代理表，旧守卫直接 `no_setmetadata`，
+    真机投影从未写入。改为接受 callable table。
+  - `ApplyOrgProjection` 不再读本地 `PlayerData` 快照二次写 `identity`：跨资源快照是旧的，
+    会把刚写入的 `version/quals/licences` 覆盖成只剩 `orgs`。现在资质 + 组织合并成一次写。
+  - core-identity 启动 3 秒后对在线玩家补跑 `EnsurePlayer`（客户端自动重连可能早于
+    `QBCore:Server:PlayerLoaded`；`onResourceStart` 对自身资源不可靠）。
+  - 探针新增 callable-table + 本地快照不更新的回归用例（4 条），静态闸门禁止
+    `AddEventHandler('onResourceStart')` 补偿路径。
 - fix(shops): 购买回包复验武器许可，关掉吊销后仍可购买的窗口
   - `T-CityLite.base/resources/[qb]/qb-inventory/server/functions.lua` 的 `SetupShopItems`
     把 `item.requiredLicense` 复制进 `RegisteredShops` 的商品条目，购买回包因此能拿到资质要求
