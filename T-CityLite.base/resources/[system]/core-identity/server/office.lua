@@ -621,6 +621,35 @@ local function leaveAgencyMember(office)
     end
 end
 
+---Q5=A：法官任命时自动 suspend `bar`（法官 × 律师冲突矩阵）。
+---没有 bar 行 / 已 suspended / revoked / expired 都视为「没有 active bar」，
+---不阻塞任命；active 但 suspend 失败（DB 错误/并发冲突）→ fail-closed。
+---不写 office 自己的审计：资质 suspend 已由 qualification.lua 写一条
+---`identity.qualification.suspend`（issuer='office:conflict'）。
+---@param citizenid string
+---@param agency string
+---@return boolean ok, string|nil err
+local function suspendBarForCourt(citizenid, agency)
+    if agency ~= 'court' then
+        return true, nil
+    end
+    if type(IdentityQualification) ~= 'table'
+        or type(IdentityQualification.Suspend) ~= 'function' then
+        -- 拿不到资质写路径时不放行：任命法官却无法确认 bar 冲突，等于留孤儿权力。
+        return false, 'conflict'
+    end
+    local ok, detail = IdentityQualification.Suspend(
+        citizenid, 'bar', 'office:conflict', 'judge/bar conflict')
+    if ok then
+        return true, nil
+    end
+    if detail == 'no_row' or detail == 'already_suspended'
+        or detail == 'revoked' or detail == 'expired' then
+        return true, nil
+    end
+    return false, 'conflict'
+end
+
 ---任命：none → active。ref 幂等（同目标重复返回 duplicate）；
 ---必须绑定 agency org（LSPD 由 job 镜像，LSSD/FIB 由本文件写成员行）。
 ---@return boolean ok, string detail, number|nil officeId
@@ -695,6 +724,13 @@ function IdentityOffice.Appoint(citizenid, agency, rankName, issuer, ref,
     local bound, bindErr = checkBinding(citizenid, agency)
     if not bound then
         return false, bindErr or 'orphan_office'
+    end
+
+    -- Q5=A：所有前置检查都过了才 suspend bar；失败则拒绝任命（不 Insert）。
+    -- suspend 成功但 Insert 失败时不自动 reinstate（Q5：免职/失败后由发证机关手工恢复）。
+    local conflictOk, conflictErr = suspendBarForCourt(citizenid, agency)
+    if not conflictOk then
+        return false, conflictErr or 'conflict'
     end
 
     local officeId, insertError = Db.Insert(SQL_INSERT, {
@@ -1111,6 +1147,107 @@ function IdentityOffice.BackfillOffices(reason)
                     local ok, detail = IdentityOffice.Appoint(
                         citizenid, 'lspd', rankName, 'migration:s6', ref,
                         'city', nil, 's6:backfill')
+                    seen[ref] = true
+                    if ok then
+                        summary.appointed = summary.appointed + 1
+                    elseif detail == 'duplicate' or detail == 'already_active'
+                        or detail == 'use_reinstate' or detail == 'ref_conflict' then
+                        summary.skipped = summary.skipped + 1
+                    else
+                        summary.failed = summary.failed + 1
+                        firstError = firstError or detail
+                    end
+                end
+            end
+        end
+
+        offset = offset + #rows
+        if #rows < pageSize then break end
+    end
+
+    return summary, firstError
+end
+
+---S7（Q1=A）启动幂等回填：`job=judge` → court office、`job=mayor` → city office。
+---按 ref `s7:backfill:<cid>` 是否存在跳过（不按「没有 active office」判断，
+---否则被 remove 的 office 会在重启后复活）。rank 按 job grade 映射：
+---  * court ladder 0–4（grade 2 = Magistrate）；
+---  * city ladder 0–2（grade 2 = Mayor）。
+---@param reason string 'startup'|'command'
+---@return table summary, string|nil err
+function IdentityOffice.BackfillCivilOffices(reason)
+    local pageSize = tonumber(Config and Config.BackfillPageSize) or PAGE_SIZE_FALLBACK
+    local summary = {
+        scanned = 0,
+        candidates = 0,
+        appointed = 0,
+        skipped = 0,
+        failed = 0,
+        reason = reason or 'startup',
+    }
+    local firstError = nil
+
+    -- job 名 → 法律/行政分支的起点。只有这两类 job 会被回填。
+    local targets = {
+        judge = {
+            agency = 'court',
+            jurisdiction = 'state',
+            maxGrade = 4,
+            issuer = 'migration:s7',
+            evidence = 's7:backfill:judge',
+        },
+        mayor = {
+            agency = 'city',
+            jurisdiction = 'city',
+            maxGrade = 2,
+            issuer = 'migration:s7',
+            evidence = 's7:backfill:mayor',
+        },
+    }
+
+    local seen = {}
+    local existing, refError = Db.Query(
+        'SELECT `ref` FROM `identity_office` WHERE `ref` LIKE ? LIMIT 10000',
+        { 's7:backfill:%' })
+    if existing then
+        for _, row in ipairs(existing) do
+            if type(row) == 'table' and type(row.ref) == 'string' then
+                seen[row.ref] = true
+            end
+        end
+    elseif refError then
+        return nil, refError
+    end
+
+    local offset = 0
+    while true do
+        local rows, queryError = Db.Query(SQL_SELECT_PLAYERS, { pageSize, offset })
+        if not rows then
+            summary.failed = summary.failed + 1
+            firstError = firstError or queryError or 'query_failed'
+            break
+        end
+        if #rows == 0 then break end
+
+        for _, row in ipairs(rows) do
+            summary.scanned = summary.scanned + 1
+            local job = decodeJson(row.job)
+            local citizenid = row.citizenid
+            local target = type(job) == 'table' and targets[job.name] or nil
+            if target and validCitizenId(citizenid) then
+                summary.candidates = summary.candidates + 1
+                local grade = tonumber(type(job.grade) == 'table' and job.grade.level or job.grade) or 0
+                if grade < 0 then grade = 0 end
+                if grade > target.maxGrade then grade = target.maxGrade end
+                local rankName = IdentityCore.RankName(target.agency, grade)
+                    or IdentityCore.RankName(target.agency, 0)
+                local ref = 's7:backfill:' .. citizenid
+                if seen[ref] then
+                    summary.skipped = summary.skipped + 1
+                else
+                    local ok, detail = IdentityOffice.Appoint(
+                        citizenid, target.agency, rankName, target.issuer, ref,
+                        target.jurisdiction, nil, target.evidence)
                     seen[ref] = true
                     if ok then
                         summary.appointed = summary.appointed + 1

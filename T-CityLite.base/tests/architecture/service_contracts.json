@@ -235,7 +235,7 @@
         "AddMoney": {
           "args": [
             "citizenid",
-            "accountType",
+            "moneytype",
             "amount",
             "reason"
           ],
@@ -381,6 +381,18 @@
           "args": [],
           "returns": "'off'|'shadow'（S1/S2；enforce 未实现）",
           "failure": "-",
+          "reviewed": true
+        },
+        "RecordLegalAction": {
+          "args": [
+            "source",
+            "verb",
+            "decision",
+            "reason",
+            "opts"
+          ],
+          "returns": "true, nil",
+          "failure": "false, 'bad_verb'|'bad_decision'|'no_player'|<db_error>",
           "reviewed": true
         },
         "ReinstateOffice": {
@@ -1296,7 +1308,7 @@
         "ValidateGangEvent": {
           "args": [
             "source",
-            "gangName",
+            "gang",
             "grade"
           ],
           "returns": "unverified",
@@ -1316,7 +1328,7 @@
         "ValidateJobEvent": {
           "args": [
             "source",
-            "jobName",
+            "job",
             "grade"
           ],
           "returns": "unverified",
@@ -1327,7 +1339,7 @@
           "args": [
             "source",
             "amount",
-            "accountType",
+            "moneytype",
             "reason"
           ],
           "returns": "unverified",
@@ -1658,9 +1670,9 @@
             "region_id",
             "state_key"
           ],
-          "returns": "unverified",
-          "failure": "unverified",
-          "reviewed": false
+          "returns": "any|nil（缓存命中值；未命中返回 nil 并后台预热）",
+          "failure": "nil（类型不对/未命中；不抛错）",
+          "reviewed": true
         },
         "GetRegionStateAsync": {
           "args": [
@@ -1680,9 +1692,9 @@
             "changed_by",
             "cb"
           ],
-          "returns": "unverified",
-          "failure": "unverified",
-          "reviewed": false
+          "returns": "true, nil（已写入缓存，落盘异步）；false, <code>",
+          "failure": "false, 'invalid_region'|'invalid_state_key'|'invalid_value'|'encode_failed'|'save_failed'",
+          "reviewed": true
         }
       }
     },
@@ -1822,7 +1834,8 @@
     "reason": "全仓 0 个 Bus.Plugin.Register 调用"
   },
   "review": {
-    "external_call_sites": 62,
+<<<<<<< HEAD
+    "external_call_sites": 65,
     "allowlisted_call_sites": 11,
     "services": [
       "atmosphere",
@@ -1834,6 +1847,7 @@
       "notify",
       "security",
       "storage",
+      "world_state",
       "world_trace"
     ]
   }

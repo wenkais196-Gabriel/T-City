@@ -504,3 +504,10 @@ end)
 exports('CityTreasuryDeposit', function(amount, reason, ref, cb)
     return City.Deposit(amount, reason, ref, cb)
 end)
+
+-- S7（#545）：市长预算（core-identity administration.lua）复用同一套 Spend。
+-- 只暴露“走 City.Spend”的入口，**不新增余额写路径**；单笔/每日 cap 是调用方策略，
+-- 本服务仍只负责 ValidateAmount + ref 幂等 + city_treasury_audit。
+exports('CityTreasurySpend', function(amount, reason, ref, actor, cb)
+    return City.Spend(amount, reason, ref, actor, cb)
+end)
