@@ -5,6 +5,7 @@
 // only looked up when the user opens `dyn:<id>`, and the server still decides
 // which tiles a player receives.
 import type { Component } from 'svelte';
+import CityHall from '../apps/CityHall.svelte';
 import Industry from '../apps/Industry.svelte';
 import PoliceMDT from '../apps/PoliceMDT.svelte';
 import Quests from '../apps/Quests.svelte';
@@ -72,6 +73,19 @@ registerApp({
   label: '产业',
   icon: '⛏️',
   component: Industry,
+  audience: {},
+  schemaVersion: 1,
+});
+
+// 市政厅 App：服务端（server/apps/cityhall.lua）对所有玩家可见；
+// 这里只提供只读的身份卡 / 执照 / 签发记录页面。
+export const CITYHALL_APP_ID = 'cityhall';
+
+registerApp({
+  id: CITYHALL_APP_ID,
+  label: '市政厅',
+  icon: '🏛️',
+  component: CityHall,
   audience: {},
   schemaVersion: 1,
 });

@@ -1152,3 +1152,35 @@ def test_built_bundle_ships_the_industry_actions():
     )
     for token in ("snapshot_estimate", "nextWorkstationCost", "hireBlocked", "确认卖出", "雇工位"):
         assert token in bundle, token
+
+
+# ---------------------------------------------------------------------------
+# S8a #629: 市政厅 App（只读身份卡 / 执照 / 签发记录）
+# ---------------------------------------------------------------------------
+
+
+def test_cityhall_app_is_registered_as_read_only():
+    app = read(PHONE / "server/apps/cityhall.lua")
+    assert "id = 'cityhall'" in app
+    assert "label = '市政厅'" in app
+    assert "audience = {}" in app
+    assert "queries = {" in app
+    assert "snapshot = function(source)" in app
+    assert "actions = {}" in app
+    # 事实源：职业投影 + identity 投影/明细；客户端入参不参与查询。
+    assert "exports['custom-career']:GetPlayerIdentity(source)" in app
+    assert "exports['core-identity']:service_identity_Get(source)" in app
+    assert "service_identity_ListQualifications(citizenid)" in app
+    # 客户端传来的 identity 字段不参与查询。
+    assert "params.citizenid" not in app and "params.name" not in app
+    # 只读：没有事件、命令或写库路径。
+    assert "RegisterNetEvent" not in app
+    assert "RegisterCommand" not in app
+    assert "Db." not in app and "MySQL" not in app
+
+
+def test_cityhall_manifest_loads_after_industry_before_main():
+    manifest = read(PHONE / "fxmanifest.lua")
+    assert "server/apps/cityhall.lua" in manifest
+    assert manifest.index("server/apps/industry.lua") < manifest.index("server/apps/cityhall.lua")
+    assert manifest.index("server/apps/cityhall.lua") < manifest.index("server/main.lua")
