@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(identity): S6 公职 office + 安全分支（#544，PR #648）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/config/agencies.lua`（LSPD/LSSD/FIB、rank ladder、RegionJurisdiction、FIB legal_basis）
+    与 `T-CityLite.base/resources/[system]/core-identity/server/office.lua`（appoint/suspend/reinstate/remove/expire、org 绑定、成员桥、duty 缓存）。
+  - `metadata.identity.office` 投影；`authority_audit` 记录 office 变更（无 PII）。
+  - `custom-police` 的 arrest/cite/search/impound/evidence 五个服务端 verb 迁到 `Can()`；
+    `not_policy` fail-closed，只有 identity 服务不可用才回退 legacy。
+  - `/setoffice` 与 `identity_office_*` 控制台命令；现有 `job=police` 启动回填 LSPD office（幂等）。
+  - 真机取证：22 methods、agency 种子 2、office 回填 2、状态机 suspend/reinstate/remove/reappoint、
+    duty 缓存、0 SCRIPT ERROR；测试 2252 passed / 19 skipped。
 - docs(agent): 多 agent 拓扑定稿（B 方案）+ 圣诞冲刺范围冻结
   - 新增 `docs/engineering/multi-agent-topology.md`：1 编排 + 2 写 + 2 读 + 值守；五条硬规则
     （契约先行 / 写者互斥 / 审查换上下文 / 证据即完成 / 真机单窗口）、每日节拍、四条业务线跑法。

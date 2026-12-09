@@ -694,6 +694,11 @@ P2 起逐 verb `enforce`。任何时候都能一键回到旧行为。
 | D18 | S4b 执行点 | **只硬拦航空（air.fixed/air.rotary）与武器购买**；地面（driver/heavy/boat/bike）走投影 + 软执法，不给新角色上锁；武器要求 `weapon=active`，unclaimed 拒绝 | 新角色默认没证，全硬拦会把取车/买车锁死；航空与武器是当前玩法里最需要资格的入口 | 把地面也改硬拦（需同时调整新角色默认值） |
 | D19 | 过期判定 | **读时用 DB 时间 `NOW()`**；每日 reconcile 把 `active/suspended` 且 `expires_at <= NOW()` 的行落 `expired`；`suspended + 过期` 一律按 `expired` 处理；reinstate 必须新 ref，不能把过期证“救活”成同一张 | 客户端/服务端时钟不可信；过期是状态迁移而不是纯展示 | 把读时判定改回 Lua 时钟（会被客户端时区/时钟漂移影响） |
 | D20 | `business` 幽灵键 | **删除**：`qb-core` 默认 `licences` / `cert_status` 不再有 `business`；`custom-documents` 的查验与标签一并删除；`Config.QualMap` 不回填 | 该键没有证书类型、没有物品、没有消费方；保留只会让投影和查验多一条永远 unclaimed 的假数据 | 重新登记 `business` 资质目录并接玩法后再加 |
+| D21 | LSSD/FIB 的 agency org | **建 `type='agency'` 的独立 `identity_org`（无 job）**；office 任命时写 `identity_org_member`（`is_primary=0`），remove/expire 走 `left`；LSPD 仍由 job 镜像。agency 种子放 `T-CityLite.base/resources/[system]/core-identity/config/agencies.lua`，不塞 `Config.Orgs` | 复用 `lspd` org 会让“office 绑定 org”退化成同 org，LSSD/FIB 的资产/仓库无法分账；塞进 `Config.Orgs` 会撞 S3 的 25 条契约 | 把 LSSD/FIB 改成 job 组织（需同时补 job 与 org 种子） |
+| D22 | FIB 的联邦法律依据 | **`Can()` 要求 FIB field verb 的 `ctx.legal_basis='federal'`**；S6 没有联邦罪名目录，市区普通逮捕 fail-closed；S7 接联邦罪名后再开放 | 客户端/手机传 `legal_basis` 等于让调用方自证；没有目录时先拒绝比放行安全 | S7 建联邦罪名表，由服务端按 charge 设置 basis |
+| D23 | 现有 `police` job → office | **启动幂等回填** `job=police` → active LSPD office，`ref=s6:backfill:<cid>`，rank 按 0–4 映射；按 ref 是否存在跳过，不按“无 active office”判断 | 不迁移会让现有警察在 S6 enforce 后集体失去逮捕权；按 ref 判可防 remove 后重启复活 | 只保留 `/setoffice` 手工任命（上线会断权，不推荐） |
+| D24 | duty 真相 | **优先 `police_units.status ~= 'off_duty'`，查不到回退 `job.onduty`**；`can.lua` 保持纯函数，由服务端缓存注入；安全分支统一保留 `job='police'`，LSSD/FIB 也走 `police_units` | 新建 `identity_duty` 会多一份真相；只读 `job.onduty` 会与单位状态漂移 | 把 duty 并入 identity 表（需同时改 p0_units 写者） |
+
 
 ---
 
