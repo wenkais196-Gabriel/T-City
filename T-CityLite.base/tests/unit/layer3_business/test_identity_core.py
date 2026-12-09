@@ -8,7 +8,8 @@
   identity.lua 按契约只放纯函数，所以不需要 FiveM / MySQL 桩。
 * 静态契约：迁移幂等（只 CREATE TABLE IF NOT EXISTS）、三张表的唯一键与
   active_branch 生成列、S1 不写 identity_office、资源里没有 net event、
-  投影不碰 licences/cert_status/job、boot.json 顺序与 table_owners 登记。
+  投影不碰 job/gang（S4b 起只允许 projection.lua 派生 licences/cert_status）、
+  boot.json 顺序与 table_owners 登记。
 
 S1 的纯函数不变量保持不变。S2 起 `identity.cfg` 默认 `shadow`：影子只并行计算，
 旧判定仍决定结果；Can()/策略/影子的用例在 test_identity_can.py。
@@ -60,9 +61,11 @@ SERVER_SCRIPTS = (
     "'server/identity.lua'",
     "'server/can.lua'",
     "'server/org.lua'",
+    "'server/qualification.lua'",
     "'server/projection.lua'",
     "'server/reconcile.lua'",
     "'server/shadow.lua'",
+    "'server/qualification_commands.lua'",
     "'server/main.lua'",
     "'server/commands.lua'",
     "'server/org_commands.lua'",
@@ -89,9 +92,12 @@ def test_probe_cases_are_all_green(probe_data):
         "map_revoked_is_preserved",
         "map_hazmat_is_mapped",
         "map_business_and_unknown_keys_are_ignored",
+        "map_player_certs_list_is_ignored",
         "projection_police_is_public_office",
         "projection_lawyer_is_civilian",
         "projection_nil_job_is_safe",
+        "projection_derives_legacy_licences",
+        "projection_derives_legacy_cert_status",
         "diff_equal_is_empty",
         "diff_missing_row_is_reported",
         "diff_status_mismatch_is_reported",
@@ -235,17 +241,30 @@ def test_resource_registers_no_net_events():
     assert not hits, f"S1 不新增 net event：{hits}"
 
 
-def test_projection_never_writes_legacy_identity_fields():
+def test_only_projection_writes_legacy_identity_fields():
+    """S4b 边界变更：projection.lua 是唯一允许派生 legacy 兼容字段的文件。
+
+    job/gang 仍由 qb-core 写；qualifications 不在本资源写。其他 core-identity
+    文件如果直接写 licences/cert_status，就会绕过唯一写者。
+    """
+    allowed = (RESOURCE / "server" / "projection.lua")
     hits = [
         path.relative_to(REPO).as_posix()
         for path in _resource_lua()
-        if FORBIDDEN_METADATA_WRITES.search(path.read_text(encoding="utf-8"))
+        if path != allowed
+        and FORBIDDEN_METADATA_WRITES.search(path.read_text(encoding="utf-8"))
     ]
-    assert not hits, f"投影只能写 metadata.identity，不得写 legacy 字段：{hits}"
+    assert not hits, f"只有 projection.lua 可以派生 legacy 字段：{hits}"
 
-    projection = (RESOURCE / "server" / "projection.lua").read_text(encoding="utf-8")
+    projection = allowed.read_text(encoding="utf-8")
     assert re.search(r"SetMetaData\s*\(\s*'identity'", projection), (
         "projection.lua 没有写 metadata.identity"
+    )
+    assert "SetMetaData('licences', projection.licences)" in projection, (
+        "projection.lua 没有派生 metadata.licences"
+    )
+    assert "SetMetaData('cert_status', projection.cert_status)" in projection, (
+        "projection.lua 没有派生 metadata.cert_status"
     )
 
 

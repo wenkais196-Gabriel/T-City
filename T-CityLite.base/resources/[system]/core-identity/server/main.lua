@@ -186,7 +186,7 @@ function IdentityMain.ApplyOrgProjection(player, memberships)
     return true
 end
 
----job/gang 变化后刷新在线玩家的 orgs 投影（不重算 qualification）。
+---刷新在线玩家的完整投影（资质 + 组织）。资质写入后的唯一刷新入口。
 ---@param player table
 ---@return boolean
 function IdentityMain.RefreshProjection(player)
@@ -197,6 +197,16 @@ function IdentityMain.RefreshProjection(player)
     if type(citizenid) ~= 'string' or citizenid == '' then
         return false
     end
+
+    local qualifications = nil
+    if type(IdentityQualification) == 'table'
+        and type(IdentityQualification.List) == 'function' then
+        qualifications = IdentityQualification.List(citizenid)
+    end
+    if qualifications then
+        IdentityProjection.Apply(player, qualifications)
+    end
+
     local memberships = IdentityOrg.ListMemberships(citizenid) or {}
     return IdentityMain.ApplyOrgProjection(player, memberships)
 end
@@ -294,6 +304,13 @@ if Bus and Bus.RegisterService then
         GetOrgMembership = IdentityOrg.GetMembership,
         ListMemberships = IdentityOrg.ListMemberships,
         SyncMember = IdentityOrg.SyncMember,
+        -- S4b：资质的唯一写入路径。target 可以是 source（number）或 citizenid。
+        GetQualification = IdentityQualification.Get,
+        ListQualifications = IdentityQualification.List,
+        GrantQualification = IdentityQualification.Grant,
+        SuspendQualification = IdentityQualification.Suspend,
+        RevokeQualification = IdentityQualification.Revoke,
+        ReinstateQualification = IdentityQualification.Reinstate,
     })
 end
 
@@ -331,6 +348,21 @@ AddEventHandler('QBCore:Server:OnGangUpdate', function(source)
     mirrorMembership(source)
 end)
 
+---过期对账：只落库 + 刷在线投影；失败只打一行，不阻塞启动。
+---@param reason string
+local function runExpireSweep(reason)
+    local expired, expireError = IdentityReconcile.ExpireQualifications()
+    if expired == nil then
+        print(('[core-identity] 过期对账未执行（%s）：%s'):format(
+            tostring(reason), tostring(expireError)))
+        return
+    end
+    if expired > 0 then
+        print(('[core-identity] 过期对账（%s）：%d 条资质落 expired'):format(
+            tostring(reason), expired))
+    end
+end
+
 MySQL.ready(function()
     -- S3：先把组织种子写进 identity_org，再把每个角色的 job/gang 镜像成成员行。
     local orgSummary, orgError = IdentityOrg.BackfillOrgs()
@@ -359,4 +391,14 @@ MySQL.ready(function()
     for _, player in pairs(QBCore.Players or {}) do
         IdentityMain.EnsurePlayer(player)
     end
+
+    -- S4b：启动先扫一次过期行，之后每日一次（不跑常驻高频计时器）。
+    runExpireSweep('startup')
+    CreateThread(function()
+        while true do
+            -- 常量表达式（86400000ms）让预算闸门能判定节奏，不算 unknown interval。
+            Wait(24 * 60 * 60 * 1000)
+            runExpireSweep('daily')
+        end
+    end)
 end)

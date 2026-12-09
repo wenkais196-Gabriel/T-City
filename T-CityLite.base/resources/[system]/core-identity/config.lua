@@ -45,4 +45,7 @@ Config.QuaidCatalog = {
     ['boat'] = { kind = 'permit' },
     ['weapon'] = { kind = 'permit' },
     ['hazmat'] = { kind = 'permit' },
+    -- S4b：技能目录先落两项（S5 才接玩法/配额），避免授予路径写不进未知 qual。
+    ['mining'] = { kind = 'skill' },
+    ['fish'] = { kind = 'skill' },
 }

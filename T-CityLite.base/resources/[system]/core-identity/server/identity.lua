@@ -83,6 +83,8 @@ function IdentityCore.MapLegacyCertificates(metadata)
 end
 
 ---构造 PlayerData.metadata.identity 投影。
+---S4b 起同时派生 legacy 兼容字段 licences / cert_status（只读投影，不是第二份真相）；
+---真正的映射在 Server/qualification.lua 的 IdentityCore.ProjectLegacyMetadata。
 ---@param job table|nil PlayerData.job
 ---@param qualifications table[]|nil qualification 行（legacy 或 DB 均可）
 ---@return table
@@ -107,12 +109,19 @@ function IdentityCore.BuildProjection(job, qualifications)
         end
     end
 
+    local legacy = { licences = {}, cert_status = {} }
+    if type(IdentityCore.ProjectLegacyMetadata) == 'function' then
+        legacy = IdentityCore.ProjectLegacyMetadata(qualifications)
+    end
+
     return {
         version = 1,
         class = className,
         office = nil, -- S1 没有 org/agency/jurisdiction，office 投影留给 S6
         orgs = {},    -- 组织实体在 S3
         quals = quals,
+        licences = legacy.licences,
+        cert_status = legacy.cert_status,
         updated_at = os.time(),
     }
 end

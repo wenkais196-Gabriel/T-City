@@ -22,6 +22,9 @@ end
 
 loadSource('config.lua')
 loadSource('server/identity.lua')
+-- S4b：ProjectLegacyMetadata 在 qualification.lua 的纯函数区；没有 MySQL/Db 时
+-- 该文件在 DB 服务前 return，所以这里可以直接加载。
+loadSource('server/qualification.lua')
 
 assert(type(IdentityCore) == 'table', 'identity.lua 没有导出 IdentityCore')
 
@@ -143,6 +146,14 @@ check('map_broken_metadata_shapes_are_safe',
     okWeird and type(weirdRows) == 'table' and #weirdRows == 0,
     'ok=' .. tostring(okWeird) .. ' rows=' .. tostring(okWeird and #weirdRows or -1))
 
+-- S4b：players.certs 是死存储，不能反向影师资质的派生。
+local certsRows = IdentityCore.MapLegacyCertificates({
+    certs = { 'pilot_license', 'heavy_vehicle' },
+})
+check('map_player_certs_list_is_ignored',
+    #certsRows == 0,
+    ('rows=%d'):format(#certsRows))
+
 -- ==============================================================
 -- 2. metadata.identity projection
 -- ==============================================================
@@ -187,6 +198,28 @@ check('projection_quals_summary_has_required_fields',
     ('driver=%s weapon=%s'):format(
         police.quals['drive.light'] and police.quals['drive.light'].status or 'nil',
         police.quals['weapon'] and police.quals['weapon'].status or 'nil'))
+
+-- S4b：投影必须同时派生 legacy 兼容字段，且状态等价。
+check('projection_derives_legacy_licences',
+    police.licences ~= nil
+        and police.licences.driver == true
+        and police.licences.weapon == false
+        and police.licences.heavy == false,
+    ('driver=%s weapon=%s heavy=%s'):format(
+        tostring(police.licences and police.licences.driver),
+        tostring(police.licences and police.licences.weapon),
+        tostring(police.licences and police.licences.heavy)))
+check('projection_derives_legacy_cert_status',
+    police.cert_status ~= nil
+        and police.cert_status.driver == 'held'
+        and police.cert_status.weapon == 'suspended'
+        and police.cert_status.heavy == 'unclaimed'
+        and police.cert_status.business == nil,
+    ('driver=%s weapon=%s heavy=%s business=%s'):format(
+        tostring(police.cert_status and police.cert_status.driver),
+        tostring(police.cert_status and police.cert_status.weapon),
+        tostring(police.cert_status and police.cert_status.heavy),
+        tostring(police.cert_status and police.cert_status.business)))
 
 local okNilJob, nilProjection = pcall(IdentityCore.BuildProjection, nil, quals)
 check('projection_nil_job_is_safe',
