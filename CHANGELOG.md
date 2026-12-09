@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(industry): 起跑金只发给本季度有销售额或结算前有设施的 org，津贴按 `industry_quarter_stipend_cap` 封顶（#424）
 - feat(identity): S9b 航校考试闭环 + HUD（#653，PR #657）
   - 新资源 `T-CityLite.base/resources/[custom]/custom-flight-school`：`/flighttest` 报名/收费/教练机/独立 bucket/服务端 1s 采样/通过发照/失败清理。
   - core-identity Bus 增加 ExamStart/ExamCheckpoint/ExamAbort/ExamGet；客户端只画检查点/降落圈/HUD，不判定。
