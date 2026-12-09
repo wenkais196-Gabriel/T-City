@@ -612,10 +612,19 @@ check('sample_emits_hud',
         tostring(hud ~= nil), tostring(hud and hud.payload.next_index),
         tostring(hud and hud.payload.total), tostring(hud and hud.payload.phase)))
 
--- 不在绑定教练机 -> 失败、中止、删车、还原桶、删会话。
+-- 不在绑定教练机：前 30 秒是 boarding grace，不失败；过期后才 vehicle_lost。
 resetScenario()
 FlightSchool.Start(1)
 state.vehicleByPed[1] = 999
+local graceStatus, graceDetail = FlightSchool.Sample(state.lastExamId)
+check('sample_boarding_grace_keeps_session',
+    graceStatus == 'active' and graceDetail == 'boarding'
+        and next(FlightSchool.Sessions) ~= nil,
+    ('status=%s detail=%s sessions=%s'):format(
+        tostring(graceStatus), tostring(graceDetail),
+        tostring(next(FlightSchool.Sessions) ~= nil)))
+local graceSession = FlightSchool.Sessions[state.lastExamId]
+graceSession.started_at = os.time() - 60
 local lostStatus, lostDetail = FlightSchool.Sample(state.lastExamId)
 local finished = lastEvent('flight_school:client:finished')
 local bucketReset

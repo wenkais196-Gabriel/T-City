@@ -342,6 +342,8 @@ function FlightSchool.Start(source)
         bucket = bucket,
         started_at = os.time(),
         next_index = 0,
+        entered_at = nil,
+        boarding_notified = false,
     }
     FlightSchool.Sessions[examId] = session
     FlightSchool.SessionsBySource[source] = examId
@@ -391,12 +393,30 @@ function FlightSchool.Sample(sessionId)
 
     local vehicle = type(GetVehiclePedIsIn) == 'function'
         and GetVehiclePedIsIn(ped, false) or 0
+    -- 有些 server build 没有 GetVehiclePedIsIn（它是客户端 native）；用
+    -- GetPedInVehicleSeat 反查绑定载具的驾驶位，不能因此把考生判成离机。
+    if vehicle == 0 and type(GetPedInVehicleSeat) == 'function' then
+        local seatPed = GetPedInVehicleSeat(session.vehicle, -1)
+        if seatPed and seatPed ~= 0 and seatPed == ped then
+            vehicle = session.vehicle
+        end
+    end
     if vehicle ~= session.vehicle then
+        local school = schoolConfig()
+        local grace = tonumber(school and school.boarding_grace_seconds) or 30
+        if not session.entered_at and (os.time() - session.started_at) <= grace then
+            if not session.boarding_notified then
+                session.boarding_notified = true
+                notify(session.source, 'Enter the training aircraft to begin', 'primary')
+            end
+            return 'active', 'boarding'
+        end
         examAbort(session.exam_id, 'vehicle_lost')
         notify(session.source, reasonMessage('vehicle_lost'), 'error')
         finishSession(session, 'failed', 'vehicle_lost')
         return 'failed', 'vehicle_lost'
     end
+    session.entered_at = session.entered_at or os.time()
 
     local coords = GetEntityCoords(ped)
     local status, detail = examCheckpoint(session.exam_id, coords.x, coords.y, coords.z)

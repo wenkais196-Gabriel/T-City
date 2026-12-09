@@ -16,6 +16,10 @@ Config.FlightSchool = {
     model = 'mammatus',
     bucket_base = 10000,
 
+    -- 服务端 SetPedIntoVehicle 在某些 build 上不可用/延迟：给玩家 30 秒自己上机，
+    -- 这期间不算 vehicle_lost；一旦上机，离开驾驶位才失败。
+    boarding_grace_seconds = 30,
+
     -- 报名费（cash）。ExamStart 失败、载具生成失败都会原路退回。
     fee = 1000,
 
