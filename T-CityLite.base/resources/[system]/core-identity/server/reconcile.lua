@@ -60,3 +60,14 @@ function IdentityReconcile.Compare(citizenid, legacyRows, dbRows)
     local diffs = IdentityCore.DiffQualifications(legacyRows, dbRows)
     return diffs, IdentityReconcile.Write(citizenid, diffs)
 end
+
+---每日过期对账：把 `active/suspended` 且 `expires_at <= NOW()` 的行落成 expired。
+---审计只写一条计数汇总（context 里没有 citizenid / 姓名）。
+---@return number|nil expired, string|nil err
+function IdentityReconcile.ExpireQualifications()
+    if type(IdentityQualification) ~= 'table'
+        or type(IdentityQualification.ExpireDue) ~= 'function' then
+        return nil, 'qualification_unavailable'
+    end
+    return IdentityQualification.ExpireDue()
+end

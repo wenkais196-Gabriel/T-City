@@ -10,6 +10,40 @@
 local QBCore = exports['qb-core']:GetCoreObject()
 local CareerCache = {}
 
+-- S4b：career cert id ↔ identity 资质目录键。certs 不再是独立存储：
+-- 写入走 core-identity，读取时用 ListQualifications 映射回来。
+local CERT_TO_QUAL = {
+    pilot_license = 'air.fixed',
+    heavy_vehicle = 'drive.heavy',
+    firearms_cert = 'weapon',
+    boat_license = 'boat',
+    hazmat_license = 'hazmat',
+}
+local QUAL_TO_CERT = {}
+for certId, qualId in pairs(CERT_TO_QUAL) do QUAL_TO_CERT[qualId] = certId end
+
+---从 identity 读 active 资质并映射回 career 的 cert id 列表。
+local function ReadCertIds(qbPlayer)
+    if not qbPlayer or type(qbPlayer.PlayerData) ~= 'table' then return {} end
+    local citizenid = qbPlayer.PlayerData.citizenid
+    if type(citizenid) ~= 'string' or citizenid == '' then return {} end
+
+    local ok, rows = pcall(function()
+        return exports['core-identity']:service_identity_ListQualifications(citizenid)
+    end)
+    if not ok or type(rows) ~= 'table' then return {} end
+
+    local certs = {}
+    for _, row in ipairs(rows) do
+        if type(row) == 'table' and row.status == 'active' then
+            local certId = QUAL_TO_CERT[row.qual_id]
+            if certId then certs[#certs + 1] = certId end
+        end
+    end
+    table.sort(certs)
+    return certs
+end
+
 local function DebugPrint(msg)
     print(('[custom-career] %s'):format(msg))
 end
@@ -72,7 +106,8 @@ local function BuildCareerData(qbPlayer, dbResult)
         rank_tier  = targetTier,
         department = (dbResult and dbResult.department) or nil,
         district   = (dbResult and dbResult.district) or nil,
-        certs      = (dbResult and dbResult.certs) and json.decode(dbResult.certs) or {},
+        -- players.certs 是死存储（P3 才删列）；S4b 起只从 identity 读。
+        certs      = {},
     }
 end
 
@@ -81,7 +116,7 @@ local function LoadPlayerCareer(src)
     if not qbPlayer then return end
     local cid = qbPlayer.PlayerData.citizenid
 
-    MySQL.single('SELECT rank_tier, department, district, certs FROM players WHERE citizenid = ?',
+    MySQL.single('SELECT rank_tier, department, district FROM players WHERE citizenid = ?',
         { cid }, function(dbResult)
             local data = BuildCareerData(qbPlayer, dbResult)
             CareerCache[src] = data
@@ -242,6 +277,8 @@ local function GetPlayerIdentity(src)
             CareerCache[src].org_label = org.label
             CareerCache[src].org_type = org.type
             CareerCache[src].professional_profile = GetProfessionalProfile(src)
+            -- S4b：certs 每次从 identity 的 active 资质映射回来，手机结构不变。
+            CareerCache[src].certs = ReadCertIds(qbPlayer)
         end
         return CareerCache[src]
     end
@@ -258,7 +295,8 @@ local function GetPlayerIdentity(src)
             gang_name = (gang and gang.name ~= 'none') and gang.name or nil,
             gang_label = (gang and gang.name ~= 'none') and gang.label or nil,
             gang_grade_name = (gang and gang.name ~= 'none') and gang.grade and gang.grade.name or nil,
-            rank_tier = 'entry', department = nil, district = nil, certs = {},
+            rank_tier = 'entry', department = nil, district = nil,
+            certs = ReadCertIds(qbPlayer),
             professional_profile = GetProfessionalProfile(src),
         }
     end
@@ -471,38 +509,52 @@ local function SetPlayerDistrict(src, district)
 end
 exports('SetPlayerDistrict', SetPlayerDistrict)
 
+--- 授予 career 证书：只调 identity（唯一写者），不再写 players.certs / licences。
 local function AddPlayerCert(src, certId)
     local qbPlayer = QBCore.Functions.GetPlayer(src)
     if not qbPlayer then return false end
-    if not CareerCache[src] then CareerCache[src] = GetPlayerIdentity(src) end
-    for _, c in ipairs(CareerCache[src].certs) do if c == certId then return true end end
-    table.insert(CareerCache[src].certs, certId)
-    Player(src).state:set('career_identity', CareerCache[src], true)
-    local licences = qbPlayer.PlayerData.metadata['licences'] or {}
-    -- S6c：hazmat_license ↔ licences.hazmat（欧卡危险品货单的准入查询走 custom-certificates:HasLicense）。
-    local map = { pilot_license = 'pilot', heavy_vehicle = 'heavy', firearms_cert = 'weapon', boat_license = 'boat', hazmat_license = 'hazmat' }
-    if map[certId] then
-        licences[map[certId]] = true
-        if certId == 'pilot_license' then licences['driver'] = true end
-        qbPlayer.Functions.SetMetaData('licences', licences)
+    local qualId = CERT_TO_QUAL[certId]
+    if not qualId then return false, 'unknown_cert' end
+
+    local called, granted, reason = pcall(function()
+        return exports['core-identity']:service_identity_GrantQualification(
+            qbPlayer.PlayerData.citizenid, qualId, 'career', nil, nil, 'career:AddPlayerCert')
+    end)
+    if not called then return false, 'identity_unavailable' end
+    if granted ~= true and reason ~= 'already_active' and reason ~= 'duplicate' then
+        return false, reason or 'grant_failed'
     end
-    MySQL.Async.execute('UPDATE players SET certs = ? WHERE citizenid = ?', { json.encode(CareerCache[src].certs), qbPlayer.PlayerData.citizenid })
+
+    if not CareerCache[src] then CareerCache[src] = GetPlayerIdentity(src) end
+    if CareerCache[src] then
+        CareerCache[src].certs = ReadCertIds(qbPlayer)
+        Player(src).state:set('career_identity', CareerCache[src], true)
+    end
     return true
 end
 exports('AddPlayerCert', AddPlayerCert)
 
+--- 吊销 career 证书：只调 identity；certs 列表由 identity 结果重建。
 local function RemovePlayerCert(src, certId)
     local qbPlayer = QBCore.Functions.GetPlayer(src)
     if not qbPlayer then return false end
-    if not CareerCache[src] then CareerCache[src] = GetPlayerIdentity(src) end
-    for i, c in ipairs(CareerCache[src].certs) do
-        if c == certId then table.remove(CareerCache[src].certs, i); break end
+    local qualId = CERT_TO_QUAL[certId]
+    if not qualId then return false, 'unknown_cert' end
+
+    local called, revoked, reason = pcall(function()
+        return exports['core-identity']:service_identity_RevokeQualification(
+            qbPlayer.PlayerData.citizenid, qualId, 'career', 'career:RemovePlayerCert')
+    end)
+    if not called then return false, 'identity_unavailable' end
+    if revoked ~= true and reason ~= 'already_revoked' then
+        return false, reason or 'revoke_failed'
     end
-    Player(src).state:set('career_identity', CareerCache[src], true)
-    local licences = qbPlayer.PlayerData.metadata['licences'] or {}
-    local map = { pilot_license = 'pilot', heavy_vehicle = 'heavy', firearms_cert = 'weapon', boat_license = 'boat', hazmat_license = 'hazmat' }
-    if map[certId] then licences[map[certId]] = false; qbPlayer.Functions.SetMetaData('licences', licences) end
-    MySQL.Async.execute('UPDATE players SET certs = ? WHERE citizenid = ?', { json.encode(CareerCache[src].certs), qbPlayer.PlayerData.citizenid })
+
+    if not CareerCache[src] then CareerCache[src] = GetPlayerIdentity(src) end
+    if CareerCache[src] then
+        CareerCache[src].certs = ReadCertIds(qbPlayer)
+        Player(src).state:set('career_identity', CareerCache[src], true)
+    end
     return true
 end
 exports('RemovePlayerCert', RemovePlayerCert)

@@ -294,5 +294,59 @@ state.coords = { x = 0.0, y = 0.0, z = 0.0 }
 fire(1, 'qb-shops:server:openShop', { shop = shopName })
 emit('OPENSHOP_FAR_BLOCKED', tostring(#state.broadcasts == 0))
 
+-- ── 7. S4b 武器资质：weapon 必须 active（unclaimed 拒绝）──
+emit('SCENARIO', 'weapon-license')
+local ammu = Config.Locations['ammunation']
+assert(ammu and ammu.products, '缺少 ammunation 配置')
+
+local function openAmmunation(metadata)
+  state.players[1].PlayerData.metadata = metadata or {}
+  state.broadcasts = {}
+  state.coords = { x = ammu.coords.x + 1.0, y = ammu.coords.y, z = ammu.coords.z }
+  fire(1, 'qb-shops:server:openShop', { shop = 'ammunation' })
+  for _, entry in ipairs(state.broadcasts) do
+    if entry.name == 'CreateShop' then
+      local result = { hasWeapon = false, hasKnife = false }
+      for _, item in ipairs(entry.arg1.items or {}) do
+        if item.name == 'weapon_pistol' then result.hasWeapon = true end
+        if item.name == 'weapon_knife' then result.hasKnife = true end
+      end
+      return result
+    end
+  end
+  return { hasWeapon = false, hasKnife = false }
+end
+
+local unclaimed = openAmmunation({
+  identity = { quals = { weapon = { status = 'unclaimed' } } },
+})
+emit('WEAPON_UNCLAIMED_BLOCKED', tostring(unclaimed.hasWeapon == false))
+emit('WEAPON_KNIFE_STILL_VISIBLE', tostring(unclaimed.hasKnife == true))
+
+local active = openAmmunation({
+  identity = { quals = { weapon = { status = 'active' } } },
+})
+emit('WEAPON_ACTIVE_ALLOWED', tostring(active.hasWeapon == true))
+
+local suspended = openAmmunation({
+  identity = { quals = { weapon = { status = 'suspended' } } },
+})
+emit('WEAPON_SUSPENDED_BLOCKED', tostring(suspended.hasWeapon == false))
+
+local revoked = openAmmunation({
+  identity = { quals = { weapon = { status = 'revoked' } } },
+})
+emit('WEAPON_REVOKED_BLOCKED', tostring(revoked.hasWeapon == false))
+
+-- 无 identity 投影时回退 legacy：held 放行，unclaimed 拒绝
+local legacyHeld = openAmmunation({
+  licences = { weapon = true }, cert_status = { weapon = 'held' },
+})
+emit('WEAPON_LEGACY_HELD_ALLOWED', tostring(legacyHeld.hasWeapon == true))
+local legacyUnclaimed = openAmmunation({
+  licences = { weapon = false }, cert_status = { weapon = 'unclaimed' },
+})
+emit('WEAPON_LEGACY_UNCLAIMED_BLOCKED', tostring(legacyUnclaimed.hasWeapon == false))
+
 emit('SCENARIO', 'done')
 io.write(table.concat(OUT, '\n'), '\n')

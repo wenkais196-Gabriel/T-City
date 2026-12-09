@@ -84,9 +84,10 @@ def manager_has_hazmat_gate(source: str) -> bool:
 
 
 def career_maps_hazmat(source: str) -> bool:
-    """AddPlayerCert / RemovePlayerCert 两张映射表都要有 hazmat_license → hazmat。"""
-    mappings = re.findall(r"hazmat_license\s*=\s*'hazmat'", source)
-    return len(mappings) >= 2
+    """S4b 起 Add/Remove 共用一张 CERT_TO_QUAL 映射；两处都必须真的查它。"""
+    return bool(re.search(r"hazmat_license\s*=\s*'hazmat'", source)) and (
+        source.count("CERT_TO_QUAL[certId]") >= 2
+    )
 
 
 def _euro_blocks() -> dict[str, str]:

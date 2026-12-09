@@ -38,7 +38,12 @@ _G.QBCore = {
             if src == 0 then return nil end
             if _playerCache[src] then return _playerCache[src] end
             local licences = { driver = true, pilot = false, boat = false, heavy = false }
-            if src == 99 then licences = { driver = false } end
+            local certStatus = {}
+            if src == 99 then
+                -- S4b：地面 unclaimed 是软执法（放行），只有 suspended/revoked/expired 才硬拦。
+                licences = { driver = false }
+                certStatus = { driver = 'suspended' }
+            end
             if src == 100 then licences = { pilot = true, driver = true } end
             local p = {
                 PlayerData = {
@@ -47,7 +52,7 @@ _G.QBCore = {
                     license = "license:mock" .. src,
                     money = { bank = 50000, cash = 200000 },
                     job = { name = "unemployed", grade = { level = 0, name = "Freelancer" } },
-                    metadata = { licences = licences },
+                    metadata = { licences = licences, cert_status = certStatus },
                 },
                 Functions = {
                     AddMoney = function(acct, amt, reason)
@@ -375,20 +380,30 @@ assert(_G._vehicleshop.CheckVehicleLicense(player, 'comet2') == true, "driver sh
 """)
         assert r['ok'], f"Lua error: {r['stderr']}"
     
-    def test_no_license_blocked(self):
-        """无驾照玩家被拦截"""
+    def test_suspended_license_blocked(self):
+        """suspended 驾照硬拦（S4b：地面只有 suspended/revoked/expired 才拒绝）"""
         r = run_vehicleshop_test([BUS_LUA], """
 local player = QBCore.Functions.GetPlayer(99)
-assert(_G._vehicleshop.CheckVehicleLicense(player, 'comet2') == false, "no license should fail")
+assert(_G._vehicleshop.CheckVehicleLicense(player, 'comet2') == false, "suspended license should fail")
 """)
         assert r['ok'], f"Lua error: {r['stderr']}"
-    
-    def test_boat_license(self):
-        """船只需要 boat license"""
+
+    def test_unclaimed_ground_license_allowed(self):
+        """S4b 软执法：unclaimed 地面载具放行（不给新角色上锁）"""
         r = run_vehicleshop_test([BUS_LUA], """
 local player = QBCore.Functions.GetPlayer(1)
--- player has driver but NOT boat
-assert(_G._vehicleshop.CheckVehicleLicense(player, 'seashark') == false, "boat should require boat license")
+-- player has driver=true but no cert_status for boat/heavy: unclaimed -> allow
+assert(_G._vehicleshop.CheckVehicleLicense(player, 'seashark') == true, "unclaimed boat should be allowed")
+assert(_G._vehicleshop.CheckVehicleLicense(player, 'hauler') == true, "unclaimed heavy should be allowed")
+""")
+        assert r['ok'], f"Lua error: {r['stderr']}"
+
+    def test_boat_license(self):
+        """boat 被吊销/暂停时硬拦"""
+        r = run_vehicleshop_test([BUS_LUA], """
+local player = QBCore.Functions.GetPlayer(1)
+player.PlayerData.metadata.cert_status = { boat = 'revoked' }
+assert(_G._vehicleshop.CheckVehicleLicense(player, 'seashark') == false, "revoked boat must fail")
 """)
         assert r['ok'], f"Lua error: {r['stderr']}"
     
@@ -401,11 +416,11 @@ assert(_G._vehicleshop.CheckVehicleLicense(player, 'volatus') == true, "pilot sh
         assert r['ok'], f"Lua error: {r['stderr']}"
     
     def test_heavy_license_for_truck(self):
-        """卡车需要 heavy license"""
+        """heavy 被暂停时卡车硬拦"""
         r = run_vehicleshop_test([BUS_LUA], """
 local player = QBCore.Functions.GetPlayer(1)
--- player has driver but NOT heavy
-assert(_G._vehicleshop.CheckVehicleLicense(player, 'hauler') == false, "truck should require heavy license")
+player.PlayerData.metadata.cert_status = { heavy = 'suspended' }
+assert(_G._vehicleshop.CheckVehicleLicense(player, 'hauler') == false, "suspended heavy must fail")
 """)
         assert r['ok'], f"Lua error: {r['stderr']}"
     
@@ -427,8 +442,9 @@ GetVehicleClassFromName = nil
 local player = QBCore.Functions.GetPlayer(1)
 local r1 = _G._vehicleshop.CheckVehicleLicense(player, 'comet2')
 assert(r1 == true, "driver should pass on server, got: " .. tostring(r1))
+player.PlayerData.metadata.cert_status = { boat = 'suspended' }
 local r2 = _G._vehicleshop.CheckVehicleLicense(player, 'seashark')
-assert(r2 == false, "boat should fail on server, got: " .. tostring(r2))
+assert(r2 == false, "suspended boat should fail on server, got: " .. tostring(r2))
 """)
         assert r['ok'], f"Lua error: {r['stderr']}"
 

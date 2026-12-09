@@ -4,7 +4,7 @@ type: plan
 status: draft
 system: identity
 owner: hermes
-updated: 2026-12-06
+updated: 2026-12-09
 review_by: 2027-06-30
 stage: P
 plan_status: 1
@@ -17,7 +17,7 @@ S1 | done | #621 | 2026-12-08
 S2 | done | #624 | 2026-12-08
 S3 | done | #623 | 2026-12-08
 S4a | done | #622 | 2026-12-08
-S4b | todo | - | -
+S4b | wip | - | -
 S5 | todo | - | -
 S6 | todo | - | -
 S7 | todo | - | -
@@ -251,7 +251,7 @@ S1 ──► S2 ───────────────┐
 | S2 | #540 | done（PR #624） |
 | S3 | #541 | done（PR #623） |
 | S4a | #542 | done（PR #622，授予路径） |
-| S4b | #542 | todo（资质统一，剩余） |
+| S4b | #542 | wip（资质统一，本 PR；合并后回填 done + PR 号） |
 | S5 | #543 | blocked by S3/S4b |
 | S6 | #544 | blocked by S2/S3 |
 | S7 | #545 | blocked by S4b/S6 |

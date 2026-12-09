@@ -13,10 +13,10 @@
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
 | [角色与出生 · UX 设计](client/ux/modules/identity.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/identity.md` |
-| [计划：身份 / 公职 / 资质 —— 施工路线（S1–S8）](plan/identity-authority/01-plan.md) | plan | 🟡 draft | 2026-12-06 | 2027-06-30 |  | `docs/plan/identity-authority/01-plan.md` |
-| [施工 brief：身份 / 公职 / 资质（S1–S8）](plan/identity-authority/02-build-plan.md) | plan | 🟡 draft | 2026-12-08 | 2027-06-30 |  | `docs/plan/identity-authority/02-build-plan.md` |
+| [计划：身份 / 公职 / 资质 —— 施工路线（S1–S8）](plan/identity-authority/01-plan.md) | plan | 🟡 draft | 2026-12-09 | 2027-06-30 |  | `docs/plan/identity-authority/01-plan.md` |
+| [施工 brief：身份 / 公职 / 资质（S1–S8）](plan/identity-authority/02-build-plan.md) | plan | 🟡 draft | 2026-12-09 | 2027-06-30 |  | `docs/plan/identity-authority/02-build-plan.md` |
 | [选型：身份 / 公职 / 资质 —— 重构 vs 投影](research/2026-12-identity-refactor-vs-projection.md) | research | 🟡 draft | 2026-12-06 | 2027-06-30 |  | `docs/research/2026-12-identity-refactor-vs-projection.md` |
-| [14 — 身份、公职与资质（Identity / Office / Qualification）](server-design/14-identity-authority.md) | spec | 🟡 draft | 2026-12-08 | 2027-06-30 | ★ | `docs/server-design/14-identity-authority.md` |
+| [14 — 身份、公职与资质（Identity / Office / Qualification）](server-design/14-identity-authority.md) | spec | 🟡 draft | 2026-12-09 | 2027-06-30 | ★ | `docs/server-design/14-identity-authority.md` |
 
 ### economy（27）
 
@@ -383,7 +383,7 @@
 | [基石现状（AS-IS）— 组件、三条主链路、已知缺口](engineering/FOUNDATION-AS-IS.md) | manual | ✅ active | 2026-11-01 | 2027-01-30 |  | `docs/engineering/FOUNDATION-AS-IS.md` |
 | [Issue 标准（标签 / 标题 / 正文）](engineering/ISSUE_STANDARD.md) | manual | ✅ active | 2026-11-27 | 2027-03-31 |  | `docs/engineering/ISSUE_STANDARD.md` |
 | [AGENTS.md — T-City 入口索引](../AGENTS.md) | meta | ✅ active | 2026-11-15 | 2027-04-30 |  | `AGENTS.md` |
-| [Changelog](../CHANGELOG.md) | meta | ✅ active | 2026-12-08 | 2027-04-30 |  | `CHANGELOG.md` |
+| [Changelog](../CHANGELOG.md) | meta | ✅ active | 2026-12-09 | 2027-04-30 |  | `CHANGELOG.md` |
 | [CLAUDE.md — 指针](../CLAUDE.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `CLAUDE.md` |
 | [Contributing to T-City Lite](../CONTRIBUTING.md) | meta | ✅ active | 2026-11-15 | 2027-04-30 |  | `CONTRIBUTING.md` |
 | [T-City Lite](../README.md) | meta | ✅ active | 2026-10-26 | 2027-04-30 |  | `README.md` |

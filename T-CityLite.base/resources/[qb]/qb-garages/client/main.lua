@@ -19,20 +19,71 @@ local PlayerJob = {}
 local garageZones = {}
 local garageBlips = {}  -- 跟踪所有创建的 blip，按 garage index 索引
 local listenForKey = false
-local playerLicences = {}  -- 缓存玩家证件状态
+local playerLicences = {}    -- legacy licences 兜底
+local playerCertStatus = {}  -- legacy cert_status 兜底
+local playerQuals = {}       -- S4b：metadata.identity.quals（权威投影）
+local playerHasProjection = false
 
--- 检查玩家是否拥有进入指定车库所需的证件
+-- S4b：资质投影 → legacy 执照键；与 server/main.lua 同口径。
+local QUAL_BY_LICENSE = {
+    driver = 'drive.light',
+    heavy = 'drive.heavy',
+    pilot = 'air.fixed',
+    boat = 'boat',
+    weapon = 'weapon',
+}
+
+local function legacyLicenseStatus(license)
+    local status = playerCertStatus[license]
+    if status == 'held' then return 'active' end
+    if status == 'suspended' or status == 'revoked' or status == 'expired' then
+        return status
+    end
+    if playerLicences[license] == true then return 'active' end
+    return 'unclaimed'
+end
+
+local function projectedStatus(qualId)
+    if not playerHasProjection then return nil end
+    local row = qualId and playerQuals[qualId] or nil
+    if type(row) ~= 'table' or type(row.status) ~= 'string' then
+        return 'unclaimed'
+    end
+    return row.status
+end
+
+local function qualificationAllows(license)
+    if license == 'pilot' then
+        local fixedStatus = projectedStatus('air.fixed')
+        if fixedStatus == nil then
+            fixedStatus = legacyLicenseStatus('pilot')
+        end
+        if fixedStatus == 'active' then return true end
+        return projectedStatus('air.rotary') == 'active'
+    end
+
+    local status = projectedStatus(QUAL_BY_LICENSE[license])
+    if status == nil then
+        status = legacyLicenseStatus(license)
+    end
+    return status ~= 'suspended' and status ~= 'revoked' and status ~= 'expired'
+end
+
+-- 检查玩家是否拥有进入指定车库所需的证件（地面软执法 / 航空硬拦）
 local function HasRequiredLicense(garage)
     if not garage.requiredLicense then return true end
-    return playerLicences[garage.requiredLicense] == true
+    return qualificationAllows(garage.requiredLicense)
 end
 
 -- 刷新玩家证件缓存（O(1) 内存查询）
 local function RefreshLicenseCache()
     local metadata = PlayerData.metadata
-    if metadata and metadata['licences'] then
-        playerLicences = metadata['licences']
-    end
+    if type(metadata) ~= 'table' then return end
+    playerLicences = type(metadata['licences']) == 'table' and metadata['licences'] or {}
+    playerCertStatus = type(metadata['cert_status']) == 'table' and metadata['cert_status'] or {}
+    local identity = type(metadata.identity) == 'table' and metadata.identity or nil
+    playerHasProjection = type(identity) == 'table' and type(identity.quals) == 'table'
+    playerQuals = playerHasProjection and identity.quals or {}
 end
 
 -- Functions

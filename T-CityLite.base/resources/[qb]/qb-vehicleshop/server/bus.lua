@@ -54,6 +54,64 @@ local function GetVehicleClassSafe(vehicleModel)
     return 0
 end
 
+-- S4b：资质投影 → legacy 执照键。航空硬拦，地面软执法（unclaimed 放行）。
+local QUAL_BY_LICENSE = {
+    driver = 'drive.light',
+    heavy = 'drive.heavy',
+    pilot = 'air.fixed',
+    boat = 'boat',
+    weapon = 'weapon',
+}
+
+local function projectedQualStatus(player, qualId)
+    local metadata = type(player) == 'table' and type(player.PlayerData) == 'table'
+        and player.PlayerData.metadata or nil
+    local identity = type(metadata) == 'table' and metadata.identity or nil
+    local quals = type(identity) == 'table' and identity.quals or nil
+    if type(quals) ~= 'table' or type(qualId) ~= 'string' then
+        return nil
+    end
+    local row = quals[qualId]
+    if type(row) ~= 'table' or type(row.status) ~= 'string' then
+        return 'unclaimed'
+    end
+    return row.status
+end
+
+local function legacyLicenseStatus(player, license)
+    local metadata = type(player) == 'table' and type(player.PlayerData) == 'table'
+        and player.PlayerData.metadata or nil
+    if type(metadata) ~= 'table' then
+        return 'unclaimed'
+    end
+    local certStatus = type(metadata.cert_status) == 'table' and metadata.cert_status or {}
+    local status = certStatus[license]
+    if status == 'held' then return 'active' end
+    if status == 'suspended' or status == 'revoked' or status == 'expired' then
+        return status
+    end
+    local licences = type(metadata.licences) == 'table' and metadata.licences or {}
+    if licences[license] == true then return 'active' end
+    return 'unclaimed'
+end
+
+local function licenseAllows(player, license)
+    if license == 'pilot' then
+        local fixed = projectedQualStatus(player, 'air.fixed')
+        if fixed == nil then
+            fixed = legacyLicenseStatus(player, 'pilot')
+        end
+        if fixed == 'active' then return true end
+        return projectedQualStatus(player, 'air.rotary') == 'active'
+    end
+
+    local status = projectedQualStatus(player, QUAL_BY_LICENSE[license])
+    if status == nil then
+        status = legacyLicenseStatus(player, license)
+    end
+    return status ~= 'suspended' and status ~= 'revoked' and status ~= 'expired'
+end
+
 --- 检查玩家是否持有对应车辆类型的驾照
 ---@param player table QBCore Player object
 ---@param vehicleModel string
@@ -62,9 +120,7 @@ function CheckVehicleLicense(player, vehicleModel)
     local vehClass = GetVehicleClassSafe(vehicleModel)
     local requiredLicense = VehicleClassLicenseMap[vehClass]
     if not requiredLicense then return true end
-    local licences = player.PlayerData.metadata['licences']
-    if not licences then return false end
-    return licences[requiredLicense] == true
+    return licenseAllows(player, requiredLicense)
 end
 
 --- 获取所需驾照的可读名称

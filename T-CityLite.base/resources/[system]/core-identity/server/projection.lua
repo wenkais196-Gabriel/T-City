@@ -1,8 +1,13 @@
--- server/projection.lua — 只写 metadata.identity
+-- server/projection.lua — 写 metadata.identity + legacy 兼容投影
 --
--- 边界（S1 行为不变）：投影绝不写 licences / cert_status / job / gang / qualifications。
--- 那些 legacy 字段仍由 qb-core / custom-certificates 维护；S1 只新增一个只读投影，
--- 让后续切片（S2/S8）有权威身份可读，而不改变任何一个旧判定。
+-- S4b 起投影派生三个键：
+--   * metadata.identity     —— 新读者用（class/office/orgs/quals）；
+--   * metadata.licences     —— legacy 兼容布尔（qb-garages / qb-shops 等）；
+--   * metadata.cert_status  —— legacy 兼容状态（documents / cityhall 等）。
+--
+-- 边界：legacy 两个键只是**单向派生**，唯一写者仍是 core-identity；
+-- custom-certificates / custom-career / cityhall / quest 不再直接写它们。
+-- job / gang / qualifications 不在本文件范围内（qb-core 与 S1 各自维护）。
 
 IdentityProjection = IdentityProjection or {}
 
@@ -27,5 +32,7 @@ function IdentityProjection.Apply(player, qualifications)
 
     local projection = IdentityCore.BuildProjection(job, qualifications)
     functions.SetMetaData('identity', projection)
+    functions.SetMetaData('licences', projection.licences)
+    functions.SetMetaData('cert_status', projection.cert_status)
     return true
 end

@@ -1242,42 +1242,30 @@ end, true) -- restricted
 
 RegisterCommand('grantheavy', function(source)
     local src = source
-    if exports['custom-certificates'] and exports['custom-certificates'].GrantLicense then
-        local ok, msg = exports['custom-certificates']:GrantLicense(src, 'heavy')
-        if ok then
-            feedback(src, '✅ 已授予重型载具执照 (heavy)', 'success')
-        else
-            feedback(src, '❌ 执照授予失败: ' .. (msg or 'unknown'), 'error')
-        end
+    -- S4b：资质唯一写者是 core-identity；custom-certificates 只是适配器。
+    -- 不再保留“直接写 metadata.licences”的 fallback（那会绕过 state machine 与审计）。
+    local called, ok, msg = pcall(function()
+        return exports['custom-certificates']:GrantLicense(src, 'heavy', 'quest')
+    end)
+    if called and ok then
+        feedback(src, '✅ 已授予重型载具执照 (heavy)', 'success')
     else
-        -- fallback: 直接设 metadata
-        local Player = QBCore.Functions.GetPlayer(src)
-        if Player then
-            local licences = Player.PlayerData.metadata.licences or {}
-            licences['heavy'] = true
-            Player.Functions.SetMetaData('licences', licences)
-            feedback(src, '✅ 已强制写入 heavy 执照 (metadata fallback)', 'success')
-        end
+        local reason = called and (msg or 'unknown') or 'certificates unavailable'
+        feedback(src, '❌ 执照授予失败: ' .. tostring(reason), 'error')
     end
 end, true) -- restricted
 
 RegisterCommand('revokeheavy', function(source)
     local src = source
-    if exports['custom-certificates'] and exports['custom-certificates'].RevokeLicense then
-        local ok, msg = exports['custom-certificates']:RevokeLicense(src, 'heavy')
-        if ok then
-            feedback(src, '🗑️ 已吊销重型载具执照 (heavy)', 'success')
-        else
-            feedback(src, '❌ 吊销失败: ' .. (msg or 'unknown'), 'error')
-        end
+    local called, ok, msg = pcall(function()
+        return exports['custom-certificates']:RevokeLicense(
+            src, 'heavy', 'quest', 'quest:revokeheavy')
+    end)
+    if called and ok then
+        feedback(src, '🗑️ 已吊销重型载具执照 (heavy)', 'success')
     else
-        local Player = QBCore.Functions.GetPlayer(src)
-        if Player then
-            local licences = Player.PlayerData.metadata.licences or {}
-            licences['heavy'] = nil
-            Player.Functions.SetMetaData('licences', licences)
-            feedback(src, '🗑️ 已强制清除 heavy 执照 (metadata fallback)', 'success')
-        end
+        local reason = called and (msg or 'unknown') or 'certificates unavailable'
+        feedback(src, '❌ 吊销失败: ' .. tostring(reason), 'error')
     end
 end, true) -- restricted
 

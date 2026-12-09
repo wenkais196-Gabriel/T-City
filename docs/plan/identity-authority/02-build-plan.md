@@ -4,7 +4,7 @@ type: plan
 status: draft
 system: identity
 owner: hermes
-updated: 2026-12-08
+updated: 2026-12-09
 review_by: 2027-06-30
 stage: D
 ---
@@ -338,6 +338,36 @@ uv run --with pytest python -m pytest tests/architecture/test_cross_resource_wri
 - 不做考试系统；v1 复用驾校/任务。
 - 不做全部技能；只做 §5.2 的首批。
 - 不删 `players.certs` 列（P3 单独 PR）。
+
+### S4b 落地记录（2026-12-09）
+
+S4b 只收资质写路径与执行点，不改公职/司法逻辑：
+
+- 新增 `T-CityLite.base/resources/[system]/core-identity/server/qualification.lua`：
+  上半部分纯函数（`NormalizeRef` / `PlanTransition` / `EffectiveStatus` /
+  `ProjectLegacyMetadata`），下半部分 DB 服务（`Get` / `List` / `Grant` /
+  `Suspend` / `Revoke` / `Reinstate` / `ExpireDue`）。状态机是显式
+  `TRANSITIONS` 表；`revoked → active` 只能走 reinstate（新 ref + issuer +
+  evidence）；grant 的 `ON DUPLICATE KEY UPDATE` 不修改 ref。
+- 过期读时判定：SELECT 用 `IF(expires_at <= NOW(), 'expired', status)`；
+  每日 reconcile 调 `ExpireDue()` 把 `active/suspended` 到期行落库，并写一条
+  只含计数的 `authority_audit` 汇总。`suspended + 过期` 按 `expired` 处理。
+- `Bus.Identity` 增加 `GetQualification` / `ListQualifications` /
+  `GrantQualification` / `SuspendQualification` / `RevokeQualification` /
+  `ReinstateQualification`；控制台 `identity_qual_list/grant/suspend/revoke/
+  reinstate`。
+- `metadata.identity` 投影派生 `licences` / `cert_status`；`projection.lua` 是
+  唯一写这两个 legacy 键的文件。`custom-certificates` / `custom-career` /
+  `custom-quest` / `qb-cityhall` 改为适配器；`players.certs` 停止写入。
+- 默认值：新角色 `driver=false` / `cert_status.driver='unclaimed'`；
+  StarterItems 删 `driver_license`；`business` 幽灵键从 qb-core 默认值与
+  custom-documents 删除。
+- 执行点：qb-garages / qb-vehicleshop 地面软执法（unclaimed 放行，
+  suspended/revoked/expired 拒绝），航空要求 `air.fixed` / `air.rotary`
+  active；qb-shops 武器购买要求 `weapon=active`（unclaimed 拒绝）。
+- 闸门：`T-CityLite.base/tests/unit/layer3_business/test_identity_qualification.py`
+  + `T-CityLite.base/tests/unit/layer3_business/fixtures/identity_qualification_probe.lua`；
+  迁移 `v4.12_identity_qualification.sql` 只加 `(status, expires_at)` 索引。
 
 ---
 

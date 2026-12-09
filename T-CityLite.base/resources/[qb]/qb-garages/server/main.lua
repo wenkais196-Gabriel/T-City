@@ -188,6 +188,75 @@ local VehicleClassLicenseMap = {
     [14] = 'boat',
     [15] = 'pilot', [16] = 'pilot',
 }
+
+-- S4b：资质投影 → legacy 执照键。读者优先 metadata.identity.quals，
+-- 未投影时回退 metadata.cert_status / licences（迁移期双读）。
+local QUAL_BY_LICENSE = {
+    driver = 'drive.light',
+    heavy = 'drive.heavy',
+    pilot = 'air.fixed',
+    boat = 'boat',
+    weapon = 'weapon',
+}
+
+local function metadataOf(player)
+    if type(player) ~= 'table' or type(player.PlayerData) ~= 'table' then
+        return nil
+    end
+    return player.PlayerData.metadata
+end
+
+local function projectedQualStatus(metadata, qualId)
+    local identity = type(metadata) == 'table' and metadata.identity or nil
+    local quals = type(identity) == 'table' and identity.quals or nil
+    if type(quals) ~= 'table' or type(qualId) ~= 'string' then
+        return nil
+    end
+    -- 投影存在（即使 quals 是空表）就是权威：无行 = unclaimed，不能再回退 legacy。
+    local row = quals[qualId]
+    if type(row) ~= 'table' or type(row.status) ~= 'string' then
+        return 'unclaimed'
+    end
+    return row.status
+end
+
+local function legacyLicenseStatus(metadata, license)
+    if type(metadata) ~= 'table' then
+        return 'unclaimed'
+    end
+    local certStatus = type(metadata.cert_status) == 'table' and metadata.cert_status or {}
+    local status = certStatus[license]
+    if status == 'held' then return 'active' end
+    if status == 'suspended' or status == 'revoked' or status == 'expired' then
+        return status
+    end
+    local licences = type(metadata.licences) == 'table' and metadata.licences or {}
+    if licences[license] == true then return 'active' end
+    return 'unclaimed'
+end
+
+---地面软执法：无行/unclaimed 放行，suspended/revoked/expired 拒绝（Q1-A）。
+---航空硬拦：air.fixed 或 air.rotary 必须 active。
+local function qualificationAllows(player, license)
+    local metadata = metadataOf(player)
+    if license == 'pilot' then
+        local fixed = projectedQualStatus(metadata, 'air.fixed')
+        if fixed == nil then
+            fixed = legacyLicenseStatus(metadata, 'pilot')
+        end
+        if fixed == 'active' then
+            return true
+        end
+        return projectedQualStatus(metadata, 'air.rotary') == 'active'
+    end
+
+    local qualId = QUAL_BY_LICENSE[license]
+    local status = projectedQualStatus(metadata, qualId)
+    if status == nil then
+        status = legacyLicenseStatus(metadata, license)
+    end
+    return status ~= 'suspended' and status ~= 'revoked' and status ~= 'expired'
+end
 -- Backwards Compat
 
 -- Spawns a vehicle and returns its network ID and properties.
@@ -251,14 +320,11 @@ QBCore.Functions.CreateCallback('qb-garages:server:spawnvehicle', function(sourc
         local vehCategory = vehData and vehData.category
         local vehClassNum = vehCategory and vehicleClasses[vehCategory]
         local requiredLicense = vehClassNum and VehicleClassLicenseMap[vehClassNum]
-        if requiredLicense then
-            local licences = Player.PlayerData.metadata['licences']
-            if not licences or not licences[requiredLicense] then
-                print(('[qb-garages] spawnvehicle rejected: missing license=%s'):format(tostring(requiredLicense)))
-                TriggerClientEvent('QBCore:Notify', source, 'You need a valid license to spawn this vehicle type!', 'error', 5000)
-                cb(nil)
-                return
-            end
+        if requiredLicense and not qualificationAllows(Player, requiredLicense) then
+            print(('[qb-garages] spawnvehicle rejected: missing license=%s'):format(tostring(requiredLicense)))
+            TriggerClientEvent('QBCore:Notify', source, 'You need a valid license to spawn this vehicle type!', 'error', 5000)
+            cb(nil)
+            return
         end
     end
     local vehType = QBCore.Shared.Vehicles[vehicle] and QBCore.Shared.Vehicles[vehicle].type or GetVehicleTypeByModel(vehicle)

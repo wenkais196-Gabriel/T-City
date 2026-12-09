@@ -4,7 +4,7 @@ type: meta
 status: active
 system: meta
 owner: hermes
-updated: 2026-12-08
+updated: 2026-12-09
 review_by: 2027-04-30
 ---
 
@@ -18,6 +18,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ---
 
 ## [Unreleased]
+
+- fix(shops): 购买回包复验武器许可，关掉吊销后仍可购买的窗口
+  - `T-CityLite.base/resources/[qb]/qb-inventory/server/functions.lua` 的 `SetupShopItems`
+    把 `item.requiredLicense` 复制进 `RegisteredShops` 的商品条目，购买回包因此能拿到资质要求
+  - `T-CityLite.base/resources/[qb]/qb-inventory/server/main.lua` 的 `attemptPurchase`
+    在 slot/数量/CanAddItem 之后、扣钱之前复核：`metadata.identity.quals.weapon.status == 'active'`
+    才放行；无投影才回退 `cert_status.weapon == 'held'` 或 `licences.weapon == true`。
+    拒绝时通知 `Weapon license required`，不扣钱
+  - 探针 `tests/unit/layer3_business/test_inventory_guards.py` 新增购买回包用例
+    （unclaimed/suspended/revoked 拒绝，active/legacy held/无限制商品放行）与反向注入
+- feat(identity): S4b 资质生命周期统一（#542 剩余，core）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/server/qualification.lua`：
+    纯函数 `NormalizeRef` / `PlanTransition`（显式 `TRANSITIONS` 表）/
+    `EffectiveStatus` / `ProjectLegacyMetadata` + DB 服务 `Get` / `List` /
+    `Grant` / `Suspend` / `Revoke` / `Reinstate` / `ExpireDue`。`revoked → active`
+    只能 reinstate（新 ref + issuer + evidence）；grant 的 `ON DUPLICATE KEY
+    UPDATE` 不修改 ref；同一 ref 重复提交返回 `duplicate`，不同目标返回
+    `ref_conflict`
+  - 过期读时判定用 DB `NOW()`；每日 reconcile 把 `active/suspended` 到期行落
+    `expired`（`suspended + 过期` 按 `expired` 处理），审计只写一条计数汇总。
+    `metadata.identity` 投影同时派生 `licences` / `cert_status`
+  - `Bus.Identity` 增加 `GetQualification` / `ListQualifications` /
+    `GrantQualification` / `SuspendQualification` / `RevokeQualification` /
+    `ReinstateQualification`；控制台命令 `identity_qual_list/grant/suspend/
+    revoke/reinstate`；迁移 `v4.12_identity_qualification.sql` 只加
+    `(status, expires_at)` 索引（`CREATE INDEX IF NOT EXISTS`，可连跑两次）
+  - 闸门：`T-CityLite.base/tests/unit/layer3_business/test_identity_qualification.py`
+    + `T-CityLite.base/tests/unit/layer3_business/fixtures/identity_qualification_probe.lua`
+    （状态机全矩阵、ref 幂等/冲突、过期读时、投影等价、审计不含 citizenid）
+- refactor(identity): S4b 适配器 / 默认值 / 执行点（#542 剩余，adapters）
+  - `custom-certificates` 改成 identity 适配器：`SetLicenseStatus` 映射到
+    Grant/Suspend/Revoke；`ReinstateLicense` 生成新 ref 并带 issuer/evidence；
+    读路径先读 `metadata.identity.quals`，未投影才回退 legacy；不再写
+    `metadata.licences` / `cert_status`。`CanDriveVehicleClass` 航空改读
+    `air.fixed` / `air.rotary`
+  - `custom-career` 的 `AddPlayerCert` / `RemovePlayerCert` 改调 identity；
+    `GetPlayerIdentity` 用 `ListQualifications` 映射回 cert id；停止写
+    `players.certs` 与 `licences`；删除 pilot 隐式送 driver
+  - `custom-quest` 的 `/grantheavy`、`/revokeheavy` 删除 metadata fallback；
+    `custom-documents` 删除 `business` 查验/标签并改读 identity 投影
+  - 默认值：`QBShared.StarterItems` 删 `driver_license`；qb-core 默认
+    `driver=false` / `cert_status.driver='unclaimed'`，删除 `business` 两个键
+  - 执行点：qb-garages / qb-vehicleshop 地面软执法（unclaimed 放行，
+    suspended/revoked/expired 拒绝；航空要求 air.* active）；
+    qb-shops 武器购买要求 `weapon=active`
+  - 反向注入：revoked→active / 删 ref 重复检查 / 投影读 players.certs /
+    unclaimed 当拒绝 / 武器不检查 weapon，五条均实际跑红后还原
 
 - feat(org): S3 组织实体与多归属（#541）
   - 新增 `identity_org` / `identity_org_member`（`v4.11_identity_org.sql`，只

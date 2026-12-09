@@ -12,14 +12,25 @@ local function emit(...)
     OUT[#OUT + 1] = table.concat(parts, '|')
 end
 
-local state = { players = {}, removed = {} }
+local state = { players = {}, removed = {}, quals = {} }
+
+local CERT_TO_QUAL = {
+    driver = 'drive.light',
+    heavy = 'drive.heavy',
+    pilot = 'air.fixed',
+    boat = 'boat',
+    weapon = 'weapon',
+    hazmat = 'hazmat',
+}
+local QUAL_TO_CERT = {}
+for certType, qualId in pairs(CERT_TO_QUAL) do QUAL_TO_CERT[qualId] = certType end
 
 local function makePlayer(source)
     local player = {}
     player.PlayerData = {
         source = source,
         citizenid = 'CID' .. source,
-        metadata = { licences = {}, cert_status = {} },
+        metadata = { licences = {}, cert_status = {}, identity = { quals = {} } },
         items = {},
     }
     player.Functions = {
@@ -41,10 +52,92 @@ local QBCoreMock = {
     },
 }
 
+local function playerOf(citizenid)
+    for _, player in pairs(state.players) do
+        if player.PlayerData.citizenid == citizenid then return player end
+    end
+    return nil
+end
+
+local function qualOf(citizenid, qualId)
+    local byQual = state.quals[citizenid]
+    return byQual and byQual[qualId] or nil
+end
+
+--- 模拟 core-identity 的投影刷新：把 quals 写回 legacy metadata。
+local function syncProjection(citizenid)
+    local player = playerOf(citizenid)
+    if not player then return end
+    local playerQuals = state.quals[citizenid] or {}
+    local certStatus, licences = {}, {}
+    for qualId, row in pairs(playerQuals) do
+        local certType = QUAL_TO_CERT[qualId]
+        if certType then
+            if row.status == 'active' then
+                certStatus[certType] = 'held'
+                licences[certType] = true
+            else
+                certStatus[certType] = row.status
+                licences[certType] = false
+            end
+        end
+    end
+    player.PlayerData.metadata.identity = { quals = playerQuals }
+    player.PlayerData.metadata.cert_status = certStatus
+    player.PlayerData.metadata.licences = licences
+end
+
+--- 假 core-identity：只实现本适配器会调用的 5 个方法。
+local identityStub = {
+    service_identity_GrantQualification = function(_, citizenid, qualId)
+        local current = qualOf(citizenid, qualId)
+        if current then
+            if current.status == 'active' then return false, 'already_active' end
+            if current.status == 'suspended' or current.status == 'revoked'
+                or current.status == 'expired' then
+                return false, 'use_reinstate'
+            end
+        end
+        state.quals[citizenid] = state.quals[citizenid] or {}
+        state.quals[citizenid][qualId] = { status = 'active' }
+        syncProjection(citizenid)
+        return true, 'active'
+    end,
+    service_identity_SuspendQualification = function(_, citizenid, qualId)
+        local current = qualOf(citizenid, qualId)
+        if not current then return false, 'no_row' end
+        if current.status == 'suspended' then return false, 'already_suspended' end
+        if current.status == 'revoked' then return false, 'revoked' end
+        if current.status == 'expired' then return false, 'expired' end
+        current.status = 'suspended'
+        syncProjection(citizenid)
+        return true, 'suspended'
+    end,
+    service_identity_RevokeQualification = function(_, citizenid, qualId)
+        local current = qualOf(citizenid, qualId)
+        if not current then return false, 'no_row' end
+        if current.status == 'revoked' then return false, 'already_revoked' end
+        if current.status == 'expired' then return false, 'expired' end
+        current.status = 'revoked'
+        syncProjection(citizenid)
+        return true, 'revoked'
+    end,
+    service_identity_ReinstateQualification = function(_, citizenid, qualId)
+        local current = qualOf(citizenid, qualId)
+        if not current then return false, 'no_row' end
+        if current.status == 'active' then return false, 'already_active' end
+        current.status = 'active'
+        syncProjection(citizenid)
+        return true, 'active'
+    end,
+    service_identity_Shadow = function() return 'not_policy' end,
+}
+
 exports = setmetatable({}, {
     __call = function(_, name, fn) rawset(exports, name, fn) end,
     __index = function(_, name)
         if name == 'qb-core' then return { GetCoreObject = function() return QBCoreMock end } end
+        if name == 'core-identity' then return identityStub end
         if name == 'qb-inventory' then
             return {
                 RemoveItem = function(_, src, item, amount)
@@ -88,13 +181,20 @@ local function licence(kind)
 end
 
 local function reset(statuses)
-    player.PlayerData.metadata.cert_status = statuses or {}
+    statuses = statuses or {}
+    player.PlayerData.metadata.cert_status = statuses
     player.PlayerData.metadata.licences = {}
-    for kind, value in pairs(statuses or {}) do
+    local quals = {}
+    for kind, value in pairs(statuses) do
         if value == 'held' then
             player.PlayerData.metadata.licences[kind] = true
+            quals[CERT_TO_QUAL[kind]] = { status = 'active' }
+        elseif value == 'suspended' or value == 'revoked' or value == 'expired' then
+            quals[CERT_TO_QUAL[kind]] = { status = value }
         end
     end
+    state.quals[player.PlayerData.citizenid] = quals
+    player.PlayerData.metadata.identity = { quals = quals }
 end
 
 local GrantLicense = exports['GrantLicense']
