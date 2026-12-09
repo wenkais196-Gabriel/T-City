@@ -698,6 +698,11 @@ P2 起逐 verb `enforce`。任何时候都能一键回到旧行为。
 | D22 | FIB 的联邦法律依据 | **`Can()` 要求 FIB field verb 的 `ctx.legal_basis='federal'`**；S6 没有联邦罪名目录，市区普通逮捕 fail-closed；S7 接联邦罪名后再开放 | 客户端/手机传 `legal_basis` 等于让调用方自证；没有目录时先拒绝比放行安全 | S7 建联邦罪名表，由服务端按 charge 设置 basis |
 | D23 | 现有 `police` job → office | **启动幂等回填** `job=police` → active LSPD office，`ref=s6:backfill:<cid>`，rank 按 0–4 映射；按 ref 是否存在跳过，不按“无 active office”判断 | 不迁移会让现有警察在 S6 enforce 后集体失去逮捕权；按 ref 判可防 remove 后重启复活 | 只保留 `/setoffice` 手工任命（上线会断权，不推荐） |
 | D24 | duty 真相 | **优先 `police_units.status ~= 'off_duty'`，查不到回退 `job.onduty`**；`can.lua` 保持纯函数，由服务端缓存注入；安全分支统一保留 `job='police'`，LSSD/FIB 也走 `police_units` | 新建 `identity_duty` 会多一份真相；只读 `job.onduty` 会与单位状态漂移 | 把 duty 并入 identity 表（需同时改 p0_units 写者） |
+| D25 | S7 法院/检察院的 org 形态 | **court 复用 S3 的 `courthouse` job 组织**（job=judge，`org_type='job'`）；**DA 新建 `type='agency'` 的 `da` org**；magistrate/bailiff 仍挂在 judge job 下，用 court rank ladder 区分（grade 2=Magistrate）；`justice.sentence` 保留 min_rank=2 | 把 court 改成 agency 再 Upsert courthouse 会翻掉 S3 的 job 种子；DA 没有 job，只能走 agency 成员桥 | 给 DA 补 job 并改成 job 组织（需同时补工资/UI 投影） |
+| D26 | S7 律师门禁 | **`legal.defend` = `bar` 资质 active + `lawfirm` 组织 active 成员**；`bar` 进 `Config.QuaidCatalog`（kind=permit）；S7 不做发证 UI，先走控制台 `identity_qual_grant` | 律师不是公职，不能用 office；只看 job='lawyer' 会让律所归属与吊销失去意义 | 接市政厅/律师协会的发证玩法，再替换控制台授予 |
+| D27 | S7 市长预算 | **`city.budget.spend` = city office（rank>=Mayor）+ 单笔 $50k / 每日 $200k cap + authority_audit**；余额仍只由 qb-core `City.Spend` 写，新增 `CityTreasurySpend` 转发；admin `/cityfund` 保持旁路，不占市长日额度 | 公职直接改余额会绕开账本；cap 按 authority_audit 当日 allow 求和派生，跨重启不清零 | 调大 `Config.Budget` 或接议会审批（需先有议会模型） |
+| D28 | S7 treasury | **`treasury.audit` 只读**（余额走 `CityTreasuryBalance`，流水只 SELECT `city_treasury_audit`）；**`treasury.rate.set` 只写 `world_state`（`region_id='state'`、`state_key='treasury_rate'`）+ authority_audit**，永不写 `bank_accounts`；费率不自动改利息 | 监管权必须能查账但不能印钱；自动利率需要存款/贷款模型，S7 没有 | 接利息消费方时再扩 rate 语义（仍需审计） |
+| D29 | S7 法官 × 律师冲突 | **任命 court office 时自动 suspend `bar`**；无 bar 行视为成功；active 但 suspend 失败（DB 错误/并发冲突）则 fail-closed 拒绝任命；免职后由发证机关手工 reinstate，不自动恢复 | 法官同时持 bar 等于既当裁判又当辩护人；自动恢复会在下一次任命失败时偷偷放回冲突资质 | 改成任命前人工确认 bar 冲突（审计里留 evidence） |
 
 
 ---

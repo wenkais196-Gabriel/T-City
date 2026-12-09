@@ -790,7 +790,10 @@ def test_resolve_case_is_the_shared_sentencing_entry_point():
 def test_trial_command_requires_a_judge_and_keeps_the_existing_notifications():
     block = trial_command_block()
     assert "QBCore.Commands.Add('trial'" in block
-    assert "Judge.PlayerData.job.name ~= 'judge'" in block
+    # S7（#545）：授权从 job.name 迁到 core-identity 的 Can('justice.sentence')。
+    assert "JusticeIdentity.Can(" in block
+    assert "'justice.sentence'" in block
+    assert "Judge.PlayerData.job.name ~= 'judge'" not in block
     assert "mode = 'trial'" in block
     assert "announceTrialVerdict(caseId, verdict, src)" in block
 

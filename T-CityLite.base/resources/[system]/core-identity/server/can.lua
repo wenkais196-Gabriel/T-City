@@ -7,6 +7,8 @@
 -- 策略是声明式数据（config/policy.lua），这里只做通用解释，不写按 verb 的 if 链。
 -- 返回：('allow'|'deny'|'not_policy', reason)。
 -- reason 使用设计 §10.3 的错误码；未登记 verb 返回 not_policy，调用方自行兜底。
+-- S7 的 affiliation 规则只解释 `{ org_id }`：actor.orgs 里必须有该组织；投影
+-- 缺 status 视为 active（BuildProjectionOrgs 只投影 active 成员行）。
 
 IdentityCore = IdentityCore or {}
 
@@ -79,12 +81,13 @@ end
 ---S6 actor 视图：office 只认 `metadata.identity.office` 投影。
 ---S6 起不再从 Config.ActorOffice 派生「active」office；job 派生只保留为
 ---`source='legacy'` 的影子兼容，Can() 明确拒绝 legacy（防止把 job 当授权）。
+---S7 增加 `orgs`（`metadata.identity.orgs` 数组）：affiliation 规则用它判断律所成员。
 ---dutyOverride 由服务端缓存注入（police_units 优先，查不到回退 job.onduty）。
 ---nil / 畸形输入安全：返回 nil 或一个字段缺省最少的表，从不抛错。
 ---@param playerData table|nil PlayerData
 ---@param projection table|nil PlayerData.metadata.identity
 ---@param dutyOverride boolean|nil police_units 派生的 duty（服务端缓存）
----@return table|nil { citizenid, class, duty, job, office, quals }
+---@return table|nil { citizenid, class, duty, job, office, orgs, quals }
 function IdentityCore.ResolveActor(playerData, projection, dutyOverride)
     if type(playerData) ~= 'table' then
         return nil
@@ -134,12 +137,20 @@ function IdentityCore.ResolveActor(playerData, projection, dutyOverride)
         duty = dutyOverride
     end
 
+    -- S7：组织归属只认投影（S3 的 BuildProjectionOrgs 已是 active-only 数组，
+    -- 成员状态缺省按 active 处理；显式 status ~= 'active' 仍拒绝）。
+    local orgs = {}
+    if type(projection) == 'table' and type(projection.orgs) == 'table' then
+        orgs = projection.orgs
+    end
+
     return {
         citizenid = type(playerData.citizenid) == 'string' and playerData.citizenid or nil,
         class = class,
         duty = duty,
         job = jobName,
         office = office,
+        orgs = orgs,
         quals = normalizeQuals(projection, metadata),
     }
 end
@@ -259,6 +270,28 @@ function IdentityCore.Can(actor, verb, target, ctx, policy)
         end
         if qual.status ~= (qualRule.status or 'active') then
             return 'deny', 'qual_missing'
+        end
+    end
+
+    -- S7 affiliation：actor 必须在指定组织里（投影数组；status 缺省视为 active，
+    -- 因为 BuildProjectionOrgs 只投影 active 成员行）。用于 legal.defend 的律所归属。
+    local affiliationRule = rule.affiliation
+    if type(affiliationRule) == 'table' then
+        local wantedOrg = affiliationRule.org_id
+        local orgs = type(actor.orgs) == 'table' and actor.orgs or {}
+        local member = false
+        if type(wantedOrg) == 'string' and wantedOrg ~= '' then
+            for _, entry in ipairs(orgs) do
+                if type(entry) == 'table'
+                    and entry.org_id == wantedOrg
+                    and (entry.status == nil or entry.status == 'active') then
+                    member = true
+                    break
+                end
+            end
+        end
+        if not member then
+            return 'deny', 'no_affiliation'
         end
     end
 

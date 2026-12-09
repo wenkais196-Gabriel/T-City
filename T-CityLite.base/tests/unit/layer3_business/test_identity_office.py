@@ -31,6 +31,9 @@ RESOURCE = BASE / "resources" / "[system]" / "core-identity"
 POLICE = BASE / "resources" / "[custom]" / "custom-police"
 CONFIG = RESOURCE / "config.lua"
 AGENCIES = RESOURCE / "config" / "agencies.lua"
+LEGAL_CFG = RESOURCE / "config" / "legal.lua"
+ADMIN_CFG = RESOURCE / "config" / "administration.lua"
+TREASURY_CFG = RESOURCE / "config" / "treasury.lua"
 POLICY = RESOURCE / "config" / "policy.lua"
 IDENTITY = RESOURCE / "server" / "identity.lua"
 CAN = RESOURCE / "server" / "can.lua"
@@ -343,6 +346,10 @@ def test_custom_police_audit_appends_office_snapshot():
 CAN_MUTANT_FILES = [
     (CONFIG, "config.lua"),
     (AGENCIES, "config/agencies.lua"),
+    # S7 起探针也加载这三个配置文件（court/da/city/treasury）。
+    (LEGAL_CFG, "config/legal.lua"),
+    (ADMIN_CFG, "config/administration.lua"),
+    (TREASURY_CFG, "config/treasury.lua"),
     (POLICY, "config/policy.lua"),
     (IDENTITY, "server/identity.lua"),
     (CAN, "server/can.lua"),
@@ -351,6 +358,9 @@ CAN_MUTANT_FILES = [
 OFFICE_MUTANT_FILES = [
     (CONFIG, "config.lua"),
     (AGENCIES, "config/agencies.lua"),
+    (LEGAL_CFG, "config/legal.lua"),
+    (ADMIN_CFG, "config/administration.lua"),
+    (TREASURY_CFG, "config/treasury.lua"),
     (POLICY, "config/policy.lua"),
     (IDENTITY, "server/identity.lua"),
     (QUALIFICATION, "server/qualification.lua"),

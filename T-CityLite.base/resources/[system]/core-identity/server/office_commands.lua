@@ -66,7 +66,7 @@ QBCore.Commands.Add('identity_office_appoint',
         { name = 'expires', help = '可选，YYYY-MM-DD HH:MM:SS' },
         { name = 'ref', help = '可选，幂等 ref' },
     },
-    true,
+    false,
     function(source, args)
         if not isConsole(source) then return end
         local citizenid = resolveCitizenId(args[1])

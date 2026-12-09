@@ -87,11 +87,13 @@ json = { encode = encodeJson, decode = function() return nil end }
 
 local state = {
     offices = {},
+    quals = {},
     audits = {},
     auditRefs = {},
     players = {},
     units = {},
     nextId = 0,
+    qualUpdateError = nil,
 }
 
 local function copy(row)
@@ -138,6 +140,22 @@ local function effective(row)
     return row.status
 end
 
+local function findQual(citizenid, qualId)
+    for _, row in ipairs(state.quals) do
+        if row.citizenid == citizenid and row.qual_id == qualId then
+            return row
+        end
+    end
+    return nil
+end
+
+local function findQualById(id)
+    for _, row in ipairs(state.quals) do
+        if tonumber(row.id) == tonumber(id) then return row end
+    end
+    return nil
+end
+
 local function auditContextCount()
     return #state.audits
 end
@@ -180,6 +198,17 @@ function Db.Single(sql, params)
                     and (row.status == 'active' or row.status == 'suspended') then
                     return copy(row), nil
                 end
+            end
+            return nil, nil
+        end
+    end
+    if sql:find('FROM `identity_qualification`', 1, true) then
+        if sql:find('WHERE `citizenid` = ? AND `qual_id` = ?', 1, true) then
+            return copy(findQual(params[1], params[2])), nil
+        end
+        if sql:find('WHERE `ref` = ?', 1, true) then
+            for _, row in ipairs(state.quals) do
+                if row.ref == params[1] then return copy(row), nil end
             end
             return nil, nil
         end
@@ -263,6 +292,22 @@ function Db.Update(sql, params)
             reason = params[4],
             context = params[5],
         }
+        return 1, nil
+    end
+    if sql:find('UPDATE `identity_qualification`', 1, true) then
+        if state.qualUpdateError then
+            return nil, state.qualUpdateError
+        end
+        -- SQL_UPDATE_STATUS: ref, status, issuer, expires_at, evidence_ref, id, stored_status
+        local row = findQualById(params[6])
+        if not row then return 0, nil end
+        if params[7] and row.status ~= params[7] then return 0, nil end
+        row.ref = params[1]
+        row.status = params[2]
+        row.stored_status = params[2]
+        row.issuer = params[3]
+        row.expires_at = (params[4] and params[4] ~= '') and params[4] or nil
+        row.evidence_ref = (params[5] and params[5] ~= '') and params[5] or nil
         return 1, nil
     end
     if sql:find('UPDATE `identity_office`', 1, true) then
@@ -420,12 +465,36 @@ local function seedMember(citizenid, orgId, status)
     }
 end
 
+---S7：给假库种一条资质行，供 court × bar 冲突用例使用。
+local function seedQual(citizenid, qualId, status)
+    local id = rowId()
+    local qualStatus = status or 'active'
+    state.quals[#state.quals + 1] = {
+        id = id,
+        ref = ('qual:%s:%s:%d'):format(citizenid, qualId, id),
+        citizenid = citizenid,
+        qual_id = qualId,
+        kind = 'permit',
+        status = qualStatus,
+        stored_status = qualStatus,
+        issuer = 'probe',
+        expires_at = nil,
+        evidence_ref = nil,
+        grandfathered = 0,
+    }
+    return state.quals[#state.quals]
+end
+
 -- ==============================================================
 -- 1. 加载真实源码
 -- ==============================================================
 
 assert(loadfile(RESOURCE .. '/config.lua'))()
 assert(loadfile(RESOURCE .. '/config/agencies.lua'))()
+-- S7：court/da/city/treasury agency 定义与 Config.Budget
+assert(loadfile(RESOURCE .. '/config/legal.lua'))()
+assert(loadfile(RESOURCE .. '/config/administration.lua'))()
+assert(loadfile(RESOURCE .. '/config/treasury.lua'))()
 assert(loadfile(RESOURCE .. '/config/policy.lua'))()
 assert(loadfile(RESOURCE .. '/server/identity.lua'))()
 assert(loadfile(RESOURCE .. '/server/qualification.lua'))()
@@ -546,11 +615,13 @@ check('normalize_ref_rejects_empty_and_overlong',
 
 local function resetState()
     state.offices = {}
+    state.quals = {}
     state.audits = {}
     state.auditRefs = {}
     state.players = {}
     state.units = {}
     state.nextId = 0
+    state.qualUpdateError = nil
     orgRows = {}
     memberRows = {}
     ensureCalls = {}
@@ -805,14 +876,22 @@ check('backfill_does_not_revive_removed_office',
         tostring(thirdSummary and thirdSummary.appointed),
         tostring(thirdSummary and thirdSummary.skipped)))
 
--- agency 种子：只种 lssd/fib，不重复种 lspd
+-- agency 种子：只种 org_type='agency' 的 lssd/fib/da/treasury；不重复种 job 型 org。
+-- S7 起总数 2 → 4（brief 明确要求同步探针）。
 local agencySummary = IdentityOffice.BackfillAgencies()
 check('backfill_agencies_seeds_only_agency_orgs',
-    agencySummary and agencySummary.seeded == 2
-        and type(orgRows.lssd) == 'table' and type(orgRows.fib) == 'table',
-    ('seeded=%s failed=%s'):format(
+    agencySummary and agencySummary.seeded == 4
+        and type(orgRows.lssd) == 'table' and type(orgRows.fib) == 'table'
+        and type(orgRows.da) == 'table' and type(orgRows.treasury) == 'table'
+        and orgRows.courthouse == nil and orgRows.cityhall == nil,
+    ('seeded=%s failed=%s da=%s treasury=%s court=%s city=%s lspd=%s'):format(
         tostring(agencySummary and agencySummary.seeded),
-        tostring(agencySummary and agencySummary.failed)))
+        tostring(agencySummary and agencySummary.failed),
+        tostring(orgRows.da and orgRows.da.type),
+        tostring(orgRows.treasury and orgRows.treasury.type),
+        tostring(orgRows.courthouse and orgRows.courthouse.type),
+        tostring(orgRows.cityhall and orgRows.cityhall.type),
+        tostring(orgRows.lspd and orgRows.lspd.type)))
 
 -- ==============================================================
 -- 5. duty 缓存（Q4=A）
@@ -916,6 +995,133 @@ do
             tostring(okApply),
             encodeJson(written.identity and written.identity.office or {})))
 end
+
+-- ==============================================================
+-- 7. S7（#545）：court × bar 冲突 + judge/mayor 回填
+-- ==============================================================
+
+-- 7a. court 任命：没有 bar 行视为成功（no_row 不是错）。
+resetState()
+seedOrg('courthouse', 'active')
+seedMember('CID2000001', 'courthouse', 'active')
+local okCourtNoBar, detailCourtNoBar, courtNoBarId = IdentityOffice.Appoint(
+    'CID2000001', 'court', 'Judge', 'console', 'ref-court-no-bar', 'state', nil, 'probe')
+check('appoint_court_without_bar_succeeds',
+    okCourtNoBar == true and detailCourtNoBar == 'active'
+        and tonumber(courtNoBarId) ~= nil,
+    ('ok=%s detail=%s id=%s'):format(
+        tostring(okCourtNoBar), tostring(detailCourtNoBar), tostring(courtNoBarId)))
+
+-- 7b. court 任命：active bar 自动 suspend。
+resetState()
+seedOrg('courthouse', 'active')
+seedMember('CID2000002', 'courthouse', 'active')
+local seededBar = seedQual('CID2000002', 'bar', 'active')
+local okCourtBar, detailCourtBar = IdentityOffice.Appoint(
+    'CID2000002', 'court', 'Judge', 'console', 'ref-court-bar', 'state', nil, 'probe')
+check('appoint_court_suspends_active_bar',
+    okCourtBar == true and detailCourtBar == 'active'
+        and findQual('CID2000002', 'bar').status == 'suspended'
+        and seededBar.status == 'suspended',
+    ('ok=%s detail=%s bar=%s'):format(
+        tostring(okCourtBar), tostring(detailCourtBar),
+        tostring(findQual('CID2000002', 'bar') and findQual('CID2000002', 'bar').status)))
+
+-- 7c. revoked/expired bar 不是 active，不阻塞任命。
+resetState()
+seedOrg('courthouse', 'active')
+seedMember('CID2000003', 'courthouse', 'active')
+seedQual('CID2000003', 'bar', 'revoked')
+local okCourtRevoked, detailCourtRevoked = IdentityOffice.Appoint(
+    'CID2000003', 'court', 'Magistrate', 'console', 'ref-court-revoked', 'state', nil, 'probe')
+check('appoint_court_ignores_inactive_bar',
+    okCourtRevoked == true and detailCourtRevoked == 'active',
+    ('ok=%s detail=%s'):format(tostring(okCourtRevoked), tostring(detailCourtRevoked)))
+
+-- 7d. active bar 但 suspend 失败 → fail-closed 拒绝任命，且不写 office 行。
+resetState()
+seedOrg('courthouse', 'active')
+seedMember('CID2000004', 'courthouse', 'active')
+seedQual('CID2000004', 'bar', 'active')
+state.qualUpdateError = 'db down'
+local okCourtFail, detailCourtFail = IdentityOffice.Appoint(
+    'CID2000004', 'court', 'Judge', 'console', 'ref-court-fail', 'state', nil, 'probe')
+check('appoint_court_fails_closed_when_bar_suspend_fails',
+    okCourtFail == false and detailCourtFail == 'conflict' and #state.offices == 0
+        and findQual('CID2000004', 'bar').status == 'active',
+    ('ok=%s detail=%s offices=%d bar=%s'):format(
+        tostring(okCourtFail), tostring(detailCourtFail), #state.offices,
+        tostring(findQual('CID2000004', 'bar') and findQual('CID2000004', 'bar').status)))
+state.qualUpdateError = nil
+
+-- 7e. DA 任命不触发 bar suspend（Q1=A 的冲突只属于法官）。
+resetState()
+seedQual('CID2000005', 'bar', 'active')
+local okDa, detailDa = IdentityOffice.Appoint(
+    'CID2000005', 'da', 'ADA', 'console', 'ref-da', 'county', nil, 'probe')
+check('appoint_da_does_not_touch_bar',
+    okDa == true and detailDa == 'active'
+        and findQual('CID2000005', 'bar').status == 'active'
+        and type(orgRows.da) == 'table' and orgRows.da.type == 'agency',
+    ('ok=%s detail=%s bar=%s da_org=%s'):format(
+        tostring(okDa), tostring(detailDa),
+        tostring(findQual('CID2000005', 'bar') and findQual('CID2000005', 'bar').status),
+        tostring(orgRows.da and orgRows.da.type)))
+
+-- 7f. 回填：job=judge → court（grade→rank）、job=mayor → city；police 跳过。
+resetState()
+seedOrg('courthouse', 'active')
+seedOrg('cityhall', 'active')
+seedMember('CID3000001', 'courthouse', 'active')
+seedMember('CID3000002', 'cityhall', 'active')
+state.players = {
+    { citizenid = 'CID3000001', job = { name = 'judge', grade = { level = 2 } } },
+    { citizenid = 'CID3000002', job = { name = 'mayor', grade = { level = 4 } } },
+    { citizenid = 'CID3000003', job = { name = 'police', grade = { level = 2 } } },
+}
+local civilSummary, civilError = IdentityOffice.BackfillCivilOffices('startup')
+local judgeOffice = findOfficeByRef('s7:backfill:CID3000001')
+local mayorOffice = findOfficeByRef('s7:backfill:CID3000002')
+check('backfill_civil_maps_judge_and_mayor',
+    civilSummary and civilSummary.appointed == 2 and civilError == nil
+        and judgeOffice and judgeOffice.agency == 'court'
+        and judgeOffice.rank_name == 'Magistrate'
+        and judgeOffice.jurisdiction == 'state'
+        and mayorOffice and mayorOffice.agency == 'city'
+        and mayorOffice.rank_name == 'Mayor'
+        and mayorOffice.jurisdiction == 'city',
+    ('appointed=%s judge=%s/%s mayor=%s/%s err=%s'):format(
+        tostring(civilSummary and civilSummary.appointed),
+        tostring(judgeOffice and judgeOffice.agency),
+        tostring(judgeOffice and judgeOffice.rank_name),
+        tostring(mayorOffice and mayorOffice.agency),
+        tostring(mayorOffice and mayorOffice.rank_name),
+        tostring(civilError)))
+check('backfill_civil_skips_non_civil_jobs',
+    civilSummary and civilSummary.candidates == 2
+        and findOfficeByRef('s7:backfill:CID3000003') == nil,
+    ('candidates=%s'):format(tostring(civilSummary and civilSummary.candidates)))
+
+local civilCountAfterFirst = #state.offices
+local civilSecond = IdentityOffice.BackfillCivilOffices('startup')
+check('backfill_civil_is_idempotent_by_ref',
+    civilSecond and civilSecond.appointed == 0
+        and civilSecond.skipped == 2
+        and #state.offices == civilCountAfterFirst,
+    ('appointed=%s skipped=%s rows=%d'):format(
+        tostring(civilSecond and civilSecond.appointed),
+        tostring(civilSecond and civilSecond.skipped), #state.offices))
+
+IdentityOffice.Remove(judgeOffice.office_id, 'console', 'impeached')
+local civilThird = IdentityOffice.BackfillCivilOffices('startup')
+check('backfill_civil_does_not_revive_removed_office',
+    findOfficeByRef('s7:backfill:CID3000001').status == 'removed'
+        and civilThird and civilThird.appointed == 0
+        and civilThird.skipped == 2,
+    ('status=%s appointed=%s skipped=%s'):format(
+        tostring(findOfficeByRef('s7:backfill:CID3000001').status),
+        tostring(civilThird and civilThird.appointed),
+        tostring(civilThird and civilThird.skipped)))
 
 -- ==============================================================
 -- 输出

@@ -361,6 +361,9 @@ if Bus and Bus.RegisterService then
         SuspendOffice = IdentityOffice.Suspend,
         ReinstateOffice = IdentityOffice.Reinstate,
         RemoveOffice = IdentityOffice.Remove,
+        -- S7：法律动作审计的唯一写入口。custom-justice 不能直接写 authority_audit
+        -- （FIT-02）；判决/辩护通过这个 Bus 方法落 owner 审计。
+        RecordLegalAction = IdentityLegal.RecordAction,
     })
 end
 
@@ -482,6 +485,17 @@ MySQL.ready(function()
             officeError and ('（首个错误：' .. tostring(officeError) .. '）') or ''))
     else
         print(('[core-identity] office 回填未执行：%s'):format(tostring(officeError)))
+    end
+
+    -- S7：job=judge → court、job=mayor → city；同样必须在 org 成员回填之后。
+    local civilSummary, civilError = IdentityOffice.BackfillCivilOffices('startup')
+    if civilSummary then
+        print(('[core-identity] 法律/行政 office 回填：角色 %d，候选 %d，新任命 %d，跳过 %d，失败 %d%s'):format(
+            civilSummary.scanned, civilSummary.candidates, civilSummary.appointed,
+            civilSummary.skipped, civilSummary.failed,
+            civilError and ('（首个错误：' .. tostring(civilError) .. '）') or ''))
+    else
+        print(('[core-identity] 法律/行政 office 回填未执行：%s'):format(tostring(civilError)))
     end
 
     local dutyCount, dutyError = IdentityOffice.LoadDutyCache()

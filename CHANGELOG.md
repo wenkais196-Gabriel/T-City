@@ -19,6 +19,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(identity): S7 法律 / 行政 / 财政分支（#545）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/config/legal.lua`（court 复用
+    `courthouse` job 组织、DA 新建 agency org）、
+    `T-CityLite.base/resources/[system]/core-identity/config/administration.lua`
+    （city job 组织 + `Config.Budget` 单笔 $50k / 日 $200k）、
+    `T-CityLite.base/resources/[system]/core-identity/config/treasury.lua`（treasury agency）；
+    `Config.QuaidCatalog` 增加 `bar=permit`。
+  - `Can()` 增加 `affiliation={org_id}` 规则与 `orgs` actor 视图；登记
+    `justice.charge` / `justice.warrant.issue` / `justice.bail` / `legal.defend` /
+    `city.budget.spend` / `treasury.audit` / `treasury.rate.set`（策略表 9 → 16 verb）。
+  - `T-CityLite.base/resources/[system]/core-identity/server/office.lua` 增加
+    `BackfillCivilOffices()`（`job=judge → court`、`job=mayor → city`，
+    ref `s7:backfill:<cid>`）与 court 任命的 `bar` 自动 suspend（Q5=A fail-closed）。
+  - `T-CityLite.base/resources/[custom]/custom-justice` 的 `/trial` 改用
+    `Can('justice.sentence')`、律师接案改用 `Can('legal.defend')`；法律动作经
+    `Bus.Identity.RecordLegalAction` 回 core-identity 写 `authority_audit`
+    （office 快照，无 PII）。
+  - 市长预算 `T-CityLite.base/resources/[system]/core-identity/server/administration.lua`
+    + `/citybudget`；qb-core 增加 `CityTreasurySpend` 转发（仍只调 `City.Spend`，
+    不新增余额写路径）；admin `/cityfund` 保持旁路，不占市长日额度。
+  - 财政 `T-CityLite.base/resources/[system]/core-identity/server/treasury.lua`
+    + `/treasury`：`audit` 只读；`rate` 只写
+    `world_state(region_id='state', state_key='treasury_rate')` + 审计，不写
+    `bank_accounts`；费率不自动改利息。
+  - 测试：`test_identity_legal.py` / `test_identity_administration.py` + 两个 Lua 探针；
+    S6 的 Can/office 探针同步到 16 verb 与 agency 种子 4。
 - feat(identity): S6 公职 office + 安全分支（#544，PR #648）
   - 新增 `T-CityLite.base/resources/[system]/core-identity/config/agencies.lua`（LSPD/LSSD/FIB、rank ladder、RegionJurisdiction、FIB legal_basis）
     与 `T-CityLite.base/resources/[system]/core-identity/server/office.lua`（appoint/suspend/reinstate/remove/expire、org 绑定、成员桥、duty 缓存）。

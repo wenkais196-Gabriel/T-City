@@ -23,7 +23,7 @@ python ../tools/dev/fivem_console.py "identity_status"
 python ../tools/dev/db_query.py "SELECT verb,COUNT(*) c FROM authority_audit GROUP BY verb"
 ```
 
-期望：`Bus identity (22 methods)`、`identity_qualification` 行数稳定、`authority_audit` 有 backfill/reconcile 记录。
+期望：`Bus identity (23 methods)`、`identity_qualification` 行数稳定、`authority_audit` 有 backfill/reconcile 记录。
 
 ## 2. 数据模型
 
@@ -73,6 +73,25 @@ python ../tools/dev/db_query.py "SELECT verb,COUNT(*) c FROM authority_audit GRO
 | `identity_office_remove <office_id> <reason>` | S6：免职（不可逆；再任必须新 ref） |
 | `setoffice <cid\|playerId> <agency> <rank>` | S6：任命的简写（rank 支持大小写/下划线归一） |
 
+S7 的 S7 agency（court/da/city/treasury）也用上面两条命令任命：
+
+```text
+identity_office_appoint <cid> court Judge            # 法官；Magistrate=rank 2
+identity_office_appoint <cid> da ADA                  # 检察官（agency org）
+identity_office_appoint <cid> city Mayor              # 市长（cityhall job）
+identity_office_appoint <cid> treasury Director       # 财政 Director=rank 2
+identity_qual_grant <cid> bar <issuer>                # 律师资格（S7 不做发证 UI）
+```
+
+游戏内命令（注册为 `user`，服务端 `Can()` 判定，不靠 UI 隐藏）：
+
+| 命令 | 用途 |
+|---|---|
+| `/citybudget spend <amount> <reason>` | 市长支出；单笔 >$50k / 当日累计 >$200k 拒绝 |
+| `/citybudget balance` | city office 或 admin 只读市政余额 |
+| `/treasury audit` | treasury office 只读余额 + 近 30 天流水摘要 |
+| `/treasury rate <pct>` | Director+ 写 `world_state`（`region_id='state'`、`state_key='treasury_rate'`）；0–100，不改利息/余额 |
+
 示例：
 
 ```bash
@@ -98,6 +117,10 @@ python tools/dev/fivem_console.py "identity_office_list DXI50064"
 | `custom-career` | `ListQualifications` | `certs` 由 identity 派生，不再写 `players.certs` |
 | `custom-documents` | 投影 | 证件查验；`business` 已删除 |
 | `custom-storage` / `custom-industry` | `GetOrgMembership` | 先 identity，未命中/出错回退 legacy（S5 起 mining_co 严格 org） |
+| `custom-justice`（trial） | `service_identity_Can('justice.sentence')` | court office rank>=Magistrate；state 辖区；不打卡 |
+| `custom-justice`（律师接案） | `service_identity_Can('legal.defend')` | `bar=active` + `lawfirm` active 成员；job='lawyer' 只做显示 |
+| `core-identity`（市长预算） | `Can('city.budget.spend')` | city office rank>=Mayor；cap + `CityTreasurySpend` + 审计 |
+| `core-identity`（财政） | `Can('treasury.audit' / 'treasury.rate.set')` | audit 只读；rate 只写 world_state + 审计 |
 
 ## 5.1 手机「市政厅」App
 
@@ -133,11 +156,17 @@ python tools/dev/fivem_console.py "identity_status"
 起服日志应有：
 
 ```text
-[bus] 📦 Service registered: identity (22 methods)
+[bus] 📦 Service registered: identity (23 methods)
 [core-identity] 组织种子：写入 25，失败 0
 [core-identity] 成员回填：角色 N，写入 M，失败 0
+[core-identity] agency 种子：写入 4，失败 0
+[core-identity] office 回填：角色 N，police N，新任命 N，跳过 0，失败 0
+[core-identity] 法律/行政 office 回填：角色 N，候选 N，新任命 N，跳过 0，失败 0
 [core-identity] 回填完成：角色 N，资质 M，新写入 0，失败 0
 ```
+
+> `agency 种子` 的 4 = lssd / fib / da / treasury；court 与 city 是 job 组织，
+> 不在 agency 种子里（复用 S3 的 courthouse / cityhall）。
 
 `0 SCRIPT ERROR`；玩家在线时 `metadata.identity` 必须非空（见 §8.1）。
 
@@ -195,10 +224,14 @@ python tools/dev/fivem_console.py "identity_status"
 | `unknown_region` | 服务端拿不到目标/角色坐标 | 目标离线或坐标异常；检查 `PolicePolicy.RegionFor` |
 | `off_duty` | `police_units` 是 `off_duty` 且 job.onduty=false | 先打卡；LSSD/FIB 也走 `police_units` |
 | `rank_too_low` / `unknown_rank` | rank 低于 verb 下限 / rank_name 不在 ladder | 用 `identity_office_appoint` 重新任命正确 rank |
-| `no_legal_basis` | FIB 没有 `ctx.legal_basis='federal'` | S6 预期；S7 接联邦罪名后才开放 |
+| `no_affiliation` | actor 不在规则要求的组织（`legal.defend` 的 `lawfirm`） | 查 `identity_org_list <cid>`；律师需要 lawfirm active 成员 |
+| `qual_missing` / `qual_suspended` | 缺 `bar` 资质 / 资质被停 | `identity_qual_grant <cid> bar <issuer>`；停职后走 `identity_qual_reinstate` |
+| `no_legal_basis` | FIB 没有 `ctx.legal_basis='federal'` | S6 预期；S7 仍未建联邦罪名表 |
 
-> S6 起五个 police verb（arrest/cite/search/impound/evidence）由 `Can()` enforce，
-> 不再受 `identity_authority_mode=shadow` 控制；`not_policy` 也是拒绝。
+> S6 起五个 police verb（arrest/cite/search/impound/evidence）由 `Can()` enforce；
+> S7 起 `justice.sentence` / `legal.defend` / `city.budget.spend` / `treasury.*`
+> 也由 `Can()` enforce，不再受 `identity_authority_mode=shadow` 控制；
+> `not_policy` 也是拒绝。
 
 ## 9. 测试
 
@@ -215,4 +248,12 @@ uv run --with pytest python -m pytest tests/architecture -q
 - 手机「市政厅」App（#629，已合并）：身份卡、执照、签发记录；只读。
 - S5 平民技能门禁（#543，已合并）：`mining` 技能 + 日配额；现有 miner 已在启动时一次性回填。
 - `players.certs` 列保留到 P3；手机/quest 不再以它为权威。
-- `identity_office` 由 S6 任命服务写入；回填只给 `job=police` 建 LSPD office。
+- `identity_office` 由 S6 任命服务写入；回填给 `job=police` 建 LSPD office，
+  S7 起还给 `job=judge` 建 court、`job=mayor` 建 city（ref `s7:backfill:<cid>`）。
+- S7 律师只做门禁：没有发证 UI，`bar` 先走控制台 `identity_qual_grant`。
+- S7 市长预算 cap 是 `Config.Budget`（单笔 $50k / 日 $200k）；admin `/cityfund`
+  是旁路，只写 `city_treasury_audit`，**不占**市长日额度、也不写 `authority_audit`。
+- S7 的 `treasury_rate` 只是政策值：不自动改利息、不改任何账户余额；消费方接
+  利息/贷款模型时再扩语义。
+- S7 法官任命会自动 suspend `bar`；免职/卸任后**不会自动恢复**，由发证机关手工
+  `identity_qual_reinstate`。

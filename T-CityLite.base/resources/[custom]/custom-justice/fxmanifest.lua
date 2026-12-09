@@ -12,6 +12,8 @@ server_scripts {
     '@core-framework/bus.lua',
     'server/main.lua',
     'server/sentence.lua',
+    -- S7：Can()/审计适配层必须在 arrest/trial 之前加载
+    'server/identity_gate.lua',
     'server/arrest.lua',
     'server/trial.lua',
     'server/prison.lua',
@@ -23,5 +25,5 @@ client_scripts {     -- 客户端共享助手（加载期包含，零调用开�
 dependencies {
     'oxmysql', 'qb-core', 'qb-menu', 'qb-target', 'core-framework',
     'custom-police', 'qb-prison', 'custom-career',
-    'production-freeze',
+    'production-freeze', 'core-identity',
 }

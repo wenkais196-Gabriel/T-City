@@ -596,6 +596,51 @@ treasury 审计只读；`/cityfund spend` 仍可由管理员执行但写审计�
 - 不做自动利率调整；只做费率建议/记录。
 - 不给公职直接改银行余额的能力。
 
+### S7 落地记录（2026-12-09）
+
+- 配置：`T-CityLite.base/resources/[system]/core-identity/config/legal.lua`
+  （court 复用 courthouse job 组织、DA 新建 agency）、
+  `T-CityLite.base/resources/[system]/core-identity/config/administration.lua`
+  （city job 组织 + `Config.Budget` per_spend=50000 / per_day=200000）、
+  `T-CityLite.base/resources/[system]/core-identity/config/treasury.lua`
+  （treasury agency）；`Config.QuaidCatalog` 增加 `bar=permit`。
+- `Can()`：`ResolveActor` 增加 `orgs`；新增 `affiliation={org_id}` 规则
+  （缺 status 视为 active，因为投影只含 active 成员行）；登记 `justice.charge`、
+  `justice.warrant.issue`、`justice.bail`、`legal.defend`、`city.budget.spend`、
+  `treasury.audit`、`treasury.rate.set`，策略表从 9 → 16 个 verb。
+- `T-CityLite.base/resources/[system]/core-identity/server/office.lua`：
+  `BackfillCivilOffices()` 启动幂等回填 `job=judge → court`、`job=mayor → city`
+  （ref `s7:backfill:<cid>`）；court 任命在 Insert 前自动 suspend `bar`
+  （`office:conflict`），无行/已停用视为成功，active 但 suspend 失败返回
+  `conflict` 拒绝任命（Q5=A）。
+- 法律动作：`T-CityLite.base/resources/[custom]/custom-justice/server/identity_gate.lua`
+  把 `Can`/审计收成窄接口；`/trial` 与 `justice:server:startTrial` 的授权改为
+  `Can('justice.sentence', {region='state'})`，`lawyerAcceptCase` 改为
+  `Can('legal.defend', {qual_id='bar'})`；动作审计经
+  `Bus.Identity.RecordLegalAction` 回 core-identity 写 `authority_audit`
+  （context 只有 from/to/agency/rank/jurisdiction/amount，citizenid 只进
+  `actor_citizenid` 列）。`hasOnlineJudge()` 的 job 检查只保留给 `/plea` 路由。
+- 行政：`T-CityLite.base/resources/[system]/core-identity/server/administration.lua`
+  的 `Spend` 先 `Can`，再按 `authority_audit` 当日 allow 的 amount 求和做单笔/日
+  cap；成功后走 `exports['qb-core']:CityTreasurySpend`（qb-core 只是 `City.Spend`
+  的转发，没新增余额写路径），并写 amount + office 快照审计。命令
+  `/citybudget spend`、`/citybudget balance`（city office 或 admin）。
+  admin `/cityfund` 保持旁路，不写 `authority_audit`，因此不占市长日额度。
+- 财政：`T-CityLite.base/resources/[system]/core-identity/server/treasury.lua`
+  的 `Audit` 只读（`CityTreasuryBalance` + 近 30 天 `city_treasury_audit` SELECT）；
+  `SetRate` 只写 `world_state(region_id='state', state_key='treasury_rate')`
+  与审计，0–100 校验，永不写 `bank_accounts`；费率不自动改利息。命令
+  `/treasury audit`、`/treasury rate <pct>`。
+- 回填/种子：`BackfillAgencies` 的 agency 种子从 2 → 4（lssd/fib/da/treasury）；
+  S6 探针同步为 `seeded==4`。
+- 测试：`T-CityLite.base/tests/unit/layer3_business/test_identity_legal.py` +
+  `T-CityLite.base/tests/unit/layer3_business/test_identity_administration.py`
+  （含 `identity_legal_probe.lua` / `identity_administration_probe.lua`）；反向注入
+  覆盖删 court×bar suspend、删 affiliation、绕过单笔 cap、treasury 写余额、把
+  `/trial` 换回 job 判定、审计 context 塞 citizenid。S6 的
+  `T-CityLite.base/tests/unit/layer3_business/test_identity_can.py` 策略 verb 清单
+  同步为 16，`test_identity_office.py` 的 mutant 文件集补 S7 配置。
+
 ---
 
 ## S8 — 投影与客户端
