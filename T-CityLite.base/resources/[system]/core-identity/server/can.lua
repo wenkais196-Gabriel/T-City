@@ -76,12 +76,16 @@ function IdentityCore.NormalizeQualId(qualId)
     return qualId
 end
 
----D11 瞬态 actor 视图：job → office，投影 → quals。不写库、不落 office 行。
+---S6 actor 视图：office 只认 `metadata.identity.office` 投影。
+---S6 起不再从 Config.ActorOffice 派生「active」office；job 派生只保留为
+---`source='legacy'` 的影子兼容，Can() 明确拒绝 legacy（防止把 job 当授权）。
+---dutyOverride 由服务端缓存注入（police_units 优先，查不到回退 job.onduty）。
 ---nil / 畸形输入安全：返回 nil 或一个字段缺省最少的表，从不抛错。
 ---@param playerData table|nil PlayerData
 ---@param projection table|nil PlayerData.metadata.identity
+---@param dutyOverride boolean|nil police_units 派生的 duty（服务端缓存）
 ---@return table|nil { citizenid, class, duty, job, office, quals }
-function IdentityCore.ResolveActor(playerData, projection)
+function IdentityCore.ResolveActor(playerData, projection, dutyOverride)
     if type(playerData) ~= 'table' then
         return nil
     end
@@ -101,15 +105,21 @@ function IdentityCore.ResolveActor(playerData, projection)
     local grade = tonumber(rawGrade) or 0
 
     local office = nil
-    local officeSpec = jobName and configTable('ActorOffice')[jobName] or nil
-    if type(officeSpec) == 'table' then
-        office = {
-            branch = officeSpec.branch,
-            agency = officeSpec.agency,
-            rank = grade,
-            status = 'active', -- D11：S2 没有 office 行，派生视图固定 active
-            jurisdiction = officeSpec.jurisdiction,
-        }
+    if type(projection) == 'table' and type(projection.office) == 'table' then
+        office = IdentityCore.OfficeView(projection.office)
+    else
+        -- S2 影子兼容：job → office 瞬态视图，固定 active。S6 的 Can() 不接受。
+        local officeSpec = jobName and configTable('ActorOffice')[jobName] or nil
+        if type(officeSpec) == 'table' then
+            office = {
+                branch = officeSpec.branch,
+                agency = officeSpec.agency,
+                rank = grade,
+                status = 'active',
+                jurisdiction = officeSpec.jurisdiction,
+                source = 'legacy',
+            }
+        end
     end
 
     local class = 'civilian'
@@ -119,10 +129,15 @@ function IdentityCore.ResolveActor(playerData, projection)
         class = 'public_office'
     end
 
+    local duty = job ~= nil and job.onduty == true
+    if type(dutyOverride) == 'boolean' then
+        duty = dutyOverride
+    end
+
     return {
         citizenid = type(playerData.citizenid) == 'string' and playerData.citizenid or nil,
         class = class,
-        duty = job ~= nil and job.onduty == true,
+        duty = duty,
         job = jobName,
         office = office,
         quals = normalizeQuals(projection, metadata),
@@ -151,7 +166,17 @@ function IdentityCore.Can(actor, verb, target, ctx, policy)
     local officeRule = rule.office
     if type(officeRule) == 'table' then
         local office = actor.office
-        if type(office) ~= 'table' or office.status ~= 'active' then
+        if type(office) ~= 'table' then
+            return 'deny', 'no_office'
+        end
+        -- S6：job 派生的 office 只是影子，不是授权真相。
+        if office.source == 'legacy' then
+            return 'deny', 'no_office'
+        end
+        if office.status == 'suspended' then
+            return 'deny', 'office_suspended'
+        end
+        if office.status ~= 'active' then
             return 'deny', 'no_office'
         end
         if type(office.branch) ~= 'string' or office.branch ~= officeRule.branch then
@@ -160,20 +185,47 @@ function IdentityCore.Can(actor, verb, target, ctx, policy)
         if not contains(officeRule.agencies, office.agency) then
             return 'deny', 'wrong_agency'
         end
+        if office.rank_error == 'unknown_rank' then
+            return 'deny', 'unknown_rank'
+        end
         if (tonumber(office.rank) or 0) < (tonumber(officeRule.min_rank) or 0) then
             return 'deny', 'rank_too_low'
         end
+
+        -- 法律依据：例如 FIB 的 field verb 要求 federal。没有联邦罪名目录时
+        -- 市区普通逮捕 fail-closed（Q2=A）；S7 才由调用方传 ctx.legal_basis。
+        local legalBasis = officeRule.legal_basis
+        local requiredBasis = type(legalBasis) == 'table' and legalBasis[office.agency] or nil
+        local hasRequiredBasis = false
+        if type(requiredBasis) == 'string' then
+            local providedBasis = type(ctx) == 'table' and ctx.legal_basis or nil
+            if providedBasis ~= requiredBasis then
+                return 'deny', 'no_legal_basis'
+            end
+            hasRequiredBasis = true
+        end
+
         if officeRule.duty == true and actor.duty ~= true then
             return 'deny', 'off_duty'
         end
-        -- legacy 没有区域概念：ctx.region 缺省时跳过辖区比较（S2 调用点传 nil）。
-        local region = type(ctx) == 'table' and ctx.region or nil
-        if type(region) == 'string'
-            and type(officeRule.jurisdictions) == 'table'
-            and #officeRule.jurisdictions > 0
-            and not contains(officeRule.jurisdictions, region)
-        then
-            return 'deny', 'out_of_jurisdiction'
+
+        -- 辖区：有 office 且规则带 jurisdictions 时，nil 视为 unknown_region；
+        -- 不能像 S2 那样跳过比较（否则县警可以在市区开单）。
+        local jurisdictions = officeRule.jurisdictions
+        if not hasRequiredBasis and type(jurisdictions) == 'table' and #jurisdictions > 0 then
+            local region = type(ctx) == 'table' and ctx.region or nil
+            local jurisdiction = IdentityCore.JurisdictionForRegion(region)
+            if type(jurisdiction) ~= 'string' then
+                return 'deny', 'unknown_region'
+            end
+            if not contains(jurisdictions, jurisdiction) then
+                return 'deny', 'out_of_jurisdiction'
+            end
+            -- office 自己的辖区也必须覆盖目标地点（LSSD 的 county office 不能进市区）。
+            if type(office.jurisdiction) == 'string' and office.jurisdiction ~= ''
+                and office.jurisdiction ~= jurisdiction then
+                return 'deny', 'out_of_jurisdiction'
+            end
         end
     end
 
