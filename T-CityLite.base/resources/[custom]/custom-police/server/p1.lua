@@ -37,7 +37,14 @@ end
 
 function P1.IssueCitation(source, params)
     local actor = pd(source)
-    local allowed, reason = PolicePolicy.Can(actor, 'citation.issue')
+    -- S6：辖区按目标玩家坐标解析（离线目标回退 actor 坐标）。
+    local targetData = nil
+    if type(params) == 'table' and type(params.citizenid) == 'string'
+        and params.citizenid ~= '' then
+        local targetPlayer = QBCore.Functions.GetPlayerByCitizenId(params.citizenid)
+        targetData = targetPlayer and targetPlayer.PlayerData or nil
+    end
+    local allowed, reason = PolicePolicy.Can(actor, 'citation.issue', targetData)
     -- S2 影子探针：旧判定继续决定结果，探针失败静默。
     pcall(function()
         exports['core-identity']:service_identity_Shadow(

@@ -42,8 +42,23 @@ local CAPS = {
     ['warrant.approve']   = { minGrade = 3 },
     ['warrant.view']      = { minGrade = 1 },
     ['arrest.create']     = { minGrade = 1 },
+    ['search.player']     = { minGrade = 1 },
+    ['impound.vehicle']   = { minGrade = 1 },
     ['audit.view']      = { minGrade = 3 },
 }
+
+---S6 五个执法 verb：capability → core-identity 的策略 verb。
+---这五个 verb 一旦 identity 明确 deny / not_policy 就 fail-closed；只有
+---identity 服务不可用（资源未启动 / export 抛错）才回退 legacy，避免重启窗口锁死全服。
+local IDENTITY_VERBS = {
+    ['arrest.create']     = 'police.arrest',
+    ['citation.issue']    = 'police.cite',
+    ['search.player']     = 'police.search',
+    ['impound.vehicle']   = 'police.impound',
+    ['evidence.register'] = 'police.evidence',
+}
+
+local IS_SERVER = type(IsDuplicityVersion) == 'function' and IsDuplicityVersion() == true
 
 function PolicePolicy.Grade(data)
     local grade = data and data.job and data.job.grade
@@ -54,9 +69,91 @@ function PolicePolicy.IsPolice(data)
     return data ~= nil and type(data.job) == 'table' and data.job.name == 'police'
 end
 
+---按目标玩家坐标解析 region（没有目标/目标离线时回退 actor 坐标）。
+---返回 Regions.RegionOf 的 region_id；无法解析返回 nil（identity 判 unknown_region）。
+---@param data table|nil actor PlayerData
+---@param targetData table|nil target PlayerData
+---@return string|nil
+function PolicePolicy.RegionFor(data, targetData)
+    if type(Regions) ~= 'table' or type(Regions.RegionOf) ~= 'function' then
+        return nil
+    end
+    if type(GetPlayerPed) ~= 'function' or type(GetEntityCoords) ~= 'function' then
+        return nil
+    end
+
+    local function coordsOf(source)
+        local src = tonumber(source)
+        if not src or src <= 0 then return nil end
+        local ped = GetPlayerPed(src)
+        if not ped or ped == 0 then return nil end
+        return GetEntityCoords(ped)
+    end
+
+    local coords = nil
+    local targetSource = type(targetData) == 'table' and targetData.source or nil
+    if targetSource then coords = coordsOf(targetSource) end
+    if not coords and type(data) == 'table' then
+        coords = coordsOf(data.source)
+    end
+    if not coords then return nil end
+    return Regions.RegionOf(coords.x, coords.y)
+end
+
+---调 core-identity 的 Can(src, verb, target, ctx)。
+---返回 decision, reason；identity 不可用 / 不是服务端 / 无 source 时返回 nil。
+---@param data table|nil
+---@param verb string
+---@param targetData table|nil
+---@param ctx table|nil
+---@return string|nil decision, string|nil reason
+local function identityDecision(data, verb, targetData, ctx)
+    if not IS_SERVER then return nil, nil end
+    local source = type(data) == 'table' and tonumber(data.source) or nil
+    if not source or source <= 0 then return nil, nil end
+
+    local resolvedCtx = {}
+    if type(ctx) == 'table' then
+        for key, value in pairs(ctx) do resolvedCtx[key] = value end
+    end
+    if resolvedCtx.region == nil then
+        resolvedCtx.region = PolicePolicy.RegionFor(data, targetData)
+    end
+
+    local ok, decision, reason = pcall(function()
+        return exports['core-identity']:service_identity_Can(
+            source, verb, nil, next(resolvedCtx) and resolvedCtx or nil)
+    end)
+    if not ok then return nil, nil end
+    return decision, reason
+end
+
+---S6：五个执法 verb 走 core-identity；其余 capability 保留 legacy 能力表。
+---identity 明确 deny → 拒绝；not_policy → fail-closed；服务不可用 → legacy。
+---@param data table|nil actor PlayerData
+---@param capability string
+---@param targetData table|nil 可选，目标 PlayerData（用于辖区解析）
+---@param ctx table|nil 可选，额外的 ctx（S7 的 legal_basis 等）
 ---@return boolean ok, string|nil reason
-function PolicePolicy.Can(data, capability)
+function PolicePolicy.Can(data, capability, targetData, ctx)
     if not PolicePolicy.IsPolice(data) then return false, 'not_police' end
+
+    local verb = IDENTITY_VERBS[capability]
+    if verb then
+        local decision, reason = identityDecision(data, verb, targetData, ctx)
+        if decision == 'allow' then
+            return true, nil
+        end
+        if decision == 'deny' then
+            return false, reason or 'denied'
+        end
+        if decision == 'not_policy' then
+            -- 公职动词没登记策略不是「平民残余权利」；不能让漏登记变成放行。
+            return false, 'not_policy'
+        end
+        -- nil = identity 不可用：回退 legacy（资源重启窗口）。
+    end
+
     if data.job.onduty ~= true then return false, 'not_on_duty' end
     local rule = CAPS[capability]
     if not rule then return false, 'unknown_capability' end

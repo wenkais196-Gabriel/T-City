@@ -8,15 +8,18 @@ RegisterNetEvent('police:server:SearchPlayer', function()
     local Player = QBCore.Functions.GetPlayer(src)
     if not Player then return end
     local PlayerData = Player.PlayerData
-    if PlayerData.job.type ~= 'leo' then return end
     local player, distance = QBCore.Functions.GetClosestPlayer(src)
     if player ~= -1 and distance < 2.5 then
         local SearchedPlayer = QBCore.Functions.GetPlayer(tonumber(player))
         if not SearchedPlayer then return end
+        -- S6：搜身是执法 verb（police.search），按目标坐标判辖区与执勤。
+        if not PolicePolicy.Can(PlayerData, 'search.player', SearchedPlayer.PlayerData) then return end
         exports['qb-inventory']:OpenInventoryById(src, tonumber(player))
         TriggerClientEvent('QBCore:Notify', src, Lang:t('info.cash_found', { cash = SearchedPlayer.PlayerData.money['cash'] }))
         TriggerClientEvent('QBCore:Notify', player, Lang:t('info.being_searched'))
     else
+        -- 附近没人时也要先过门禁：非警察不该收到任何回执。
+        if not PolicePolicy.Can(PlayerData, 'search.player') then return end
         TriggerClientEvent('QBCore:Notify', src, Lang:t('error.none_nearby'), 'error')
     end
 end)

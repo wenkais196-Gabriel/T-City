@@ -136,9 +136,22 @@ function IdentityMain.EnsurePlayer(player)
     -- S3：先跟随 job/gang 镜像成员行，再把 active 组织写进 metadata.identity.orgs。
     -- 成员同步失败不阻塞 S1 的资质投影：迁移没跑时仍保留旧行为。
     local orgSummary, orgError = IdentityOrg.SyncFromPlayer(player)
-    local memberships = IdentityOrg.ListMemberships(citizenid) or {}
 
-    local applied, applyError = IdentityProjection.Apply(player, dbRows, memberships)
+    -- S6：job/gang 变化可能让 office 的 agency 成员行变 left；级联 suspend，
+    -- 但恢复必须显式 reinstate（不在这里自动恢复）。
+    if type(IdentityOffice) == 'table'
+        and type(IdentityOffice.ReconcileMembership) == 'function' then
+        pcall(IdentityOffice.ReconcileMembership, citizenid)
+    end
+
+    local memberships = IdentityOrg.ListMemberships(citizenid) or {}
+    local office = nil
+    if type(IdentityOffice) == 'table'
+        and type(IdentityOffice.GetEffective) == 'function' then
+        office = IdentityOffice.GetEffective(citizenid)
+    end
+
+    local applied, applyError = IdentityProjection.Apply(player, dbRows, memberships, office)
     if not applied then
         print(('[core-identity] 投影写入失败（cid 尾号 %s）：%s'):format(
             citizenid:sub(-4), tostring(applyError)))
@@ -174,7 +187,12 @@ function IdentityMain.ApplyOrgProjection(player, memberships)
         and type(IdentityQualification.List) == 'function' then
         qualifications = IdentityQualification.List(citizenid) or {}
     end
-    return IdentityProjection.Apply(player, qualifications, memberships)
+    local office = nil
+    if type(IdentityOffice) == 'table'
+        and type(IdentityOffice.GetEffective) == 'function' then
+        office = IdentityOffice.GetEffective(citizenid)
+    end
+    return IdentityProjection.Apply(player, qualifications, memberships, office)
 end
 
 ---刷新在线玩家的完整投影（资质 + 组织）。资质写入后的唯一刷新入口。
@@ -195,7 +213,12 @@ function IdentityMain.RefreshProjection(player)
         qualifications = IdentityQualification.List(citizenid)
     end
     local memberships = IdentityOrg.ListMemberships(citizenid) or {}
-    return IdentityProjection.Apply(player, qualifications or {}, memberships)
+    local office = nil
+    if type(IdentityOffice) == 'table'
+        and type(IdentityOffice.GetEffective) == 'function' then
+        office = IdentityOffice.GetEffective(citizenid)
+    end
+    return IdentityProjection.Apply(player, qualifications or {}, memberships, office)
 end
 
 local backfillRunning = false
@@ -296,7 +319,16 @@ local function can(source, verb, target, ctx)
     end
     local metadata = type(player.PlayerData.metadata) == 'table'
         and player.PlayerData.metadata or {}
-    local actor = IdentityCore.ResolveActor(player.PlayerData, metadata.identity)
+    local citizenid = player.PlayerData.citizenid
+    -- Q4=A：duty 优先 police_units 缓存，查不到才回退 job.onduty；这里是
+    -- 同步 export，不能在游戏线程 await DB。缓存由启动加载 + SetDuty 推送维护。
+    local dutyOverride = nil
+    if type(IdentityOffice) == 'table'
+        and type(IdentityOffice.GetDuty) == 'function' then
+        dutyOverride = IdentityOffice.GetDuty(citizenid)
+    end
+    local actor = IdentityCore.ResolveActor(
+        player.PlayerData, metadata.identity, dutyOverride)
     return IdentityCore.Can(actor, verb, target, ctx, Config.Policy)
 end
 
@@ -320,6 +352,24 @@ if Bus and Bus.RegisterService then
         SuspendQualification = IdentityQualification.Suspend,
         RevokeQualification = IdentityQualification.Revoke,
         ReinstateQualification = IdentityQualification.Reinstate,
+        -- S6：office 生命周期与 duty 缓存。SetDuty 由 custom-police 在写
+        -- police_units 后推送；其余是任命机关的写路径 + 只读查询。
+        SetDuty = IdentityOffice.SetDuty,
+        GetOffice = IdentityOffice.Get,
+        ListOffices = IdentityOffice.List,
+        AppointOffice = IdentityOffice.Appoint,
+        SuspendOffice = IdentityOffice.Suspend,
+        ReinstateOffice = IdentityOffice.Reinstate,
+        RemoveOffice = IdentityOffice.Remove,
+        -- S7：法律动作审计的唯一写入口。custom-justice 不能直接写 authority_audit
+        -- （FIT-02）；判决/辩护通过这个 Bus 方法落 owner 审计。
+        RecordLegalAction = IdentityLegal.RecordAction,
+        -- S9b：航校（custom-flight-school）的会话入口。判定只信服务端采样；
+        -- 这 4 个方法是跨资源边界，Start 会再校验 source 与 citizenid 一致。
+        ExamStart = IdentityExam.Start,
+        ExamCheckpoint = IdentityExam.Checkpoint,
+        ExamAbort = IdentityExam.Abort,
+        ExamGet = IdentityExam.Get,
     })
 end
 
@@ -368,6 +418,11 @@ local function mirrorMembership(source)
         return
     end
 
+    if type(IdentityOffice) == 'table'
+        and type(IdentityOffice.ReconcileMembership) == 'function'
+        and type(player.PlayerData) == 'table' then
+        pcall(IdentityOffice.ReconcileMembership, player.PlayerData.citizenid)
+    end
     IdentityMain.RefreshProjection(player)
 end
 
@@ -380,17 +435,28 @@ AddEventHandler('QBCore:Server:OnGangUpdate', function(source)
 end)
 
 ---过期对账：只落库 + 刷在线投影；失败只打一行，不阻塞启动。
+---S6 起同时把到期的 office 落 expired（成员行走 left）。
 ---@param reason string
 local function runExpireSweep(reason)
     local expired, expireError = IdentityReconcile.ExpireQualifications()
     if expired == nil then
         print(('[core-identity] 过期对账未执行（%s）：%s'):format(
             tostring(reason), tostring(expireError)))
-        return
-    end
-    if expired > 0 then
+    elseif expired > 0 then
         print(('[core-identity] 过期对账（%s）：%d 条资质落 expired'):format(
             tostring(reason), expired))
+    end
+
+    if type(IdentityOffice) == 'table'
+        and type(IdentityOffice.ExpireDue) == 'function' then
+        local offices, officeError = IdentityOffice.ExpireDue()
+        if offices == nil then
+            print(('[core-identity] office 过期对账未执行（%s）：%s'):format(
+                tostring(reason), tostring(officeError)))
+        elseif offices > 0 then
+            print(('[core-identity] office 过期对账（%s）：%d 条落 expired'):format(
+                tostring(reason), offices))
+        end
     end
 end
 
@@ -408,6 +474,41 @@ MySQL.ready(function()
         print(('[core-identity] 成员回填：角色 %d，写入 %d，失败 %d%s'):format(
             memberSummary.scanned, memberSummary.members, memberSummary.failed,
             memberError and ('（首个错误：' .. tostring(memberError) .. '）') or ''))
+    end
+
+    -- S6：agency org 必须在 office 任命之前存在；office 回填必须在 org 成员
+    -- 回填之后（LSPD 的绑定校验读 identity_org_member）。
+    local agencySummary, agencyError = IdentityOffice.BackfillAgencies()
+    print(('[core-identity] agency 种子：写入 %d，失败 %d%s'):format(
+        agencySummary.seeded, agencySummary.failed,
+        agencyError and ('（首个错误：' .. tostring(agencyError) .. '）') or ''))
+
+    local officeSummary, officeError = IdentityOffice.BackfillOffices('startup')
+    if officeSummary then
+        print(('[core-identity] office 回填：角色 %d，police %d，新任命 %d，跳过 %d，失败 %d%s'):format(
+            officeSummary.scanned, officeSummary.candidates, officeSummary.appointed,
+            officeSummary.skipped, officeSummary.failed,
+            officeError and ('（首个错误：' .. tostring(officeError) .. '）') or ''))
+    else
+        print(('[core-identity] office 回填未执行：%s'):format(tostring(officeError)))
+    end
+
+    -- S7：job=judge → court、job=mayor → city；同样必须在 org 成员回填之后。
+    local civilSummary, civilError = IdentityOffice.BackfillCivilOffices('startup')
+    if civilSummary then
+        print(('[core-identity] 法律/行政 office 回填：角色 %d，候选 %d，新任命 %d，跳过 %d，失败 %d%s'):format(
+            civilSummary.scanned, civilSummary.candidates, civilSummary.appointed,
+            civilSummary.skipped, civilSummary.failed,
+            civilError and ('（首个错误：' .. tostring(civilError) .. '）') or ''))
+    else
+        print(('[core-identity] 法律/行政 office 回填未执行：%s'):format(tostring(civilError)))
+    end
+
+    local dutyCount, dutyError = IdentityOffice.LoadDutyCache()
+    if dutyCount then
+        print(('[core-identity] duty 缓存：%d 条 police_units'):format(dutyCount))
+    else
+        print(('[core-identity] duty 缓存未加载：%s'):format(tostring(dutyError)))
     end
 
     local summary, err = IdentityMain.RunBackfill('startup')

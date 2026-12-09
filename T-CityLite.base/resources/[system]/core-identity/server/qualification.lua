@@ -600,6 +600,66 @@ local function applyPlan(current, plan, issuer, ref, expiresAt, evidenceRef)
     return true
 end
 
+-- ==============================================================
+-- S9a（#653）：首次 air.fixed 的发照证据闸门
+-- ==============================================================
+
+local DEFAULT_EXAM_QUAL = 'air.fixed'
+
+local function examQualId()
+    if type(Config) == 'table' and type(Config.Exam) == 'table'
+        and type(Config.Exam.qual_id) == 'string' then
+        return Config.Exam.qual_id
+    end
+    return DEFAULT_EXAM_QUAL
+end
+
+local function examRequired()
+    local convar = 'pilot_exam_required'
+    if type(Config) == 'table' and type(Config.Exam) == 'table'
+        and type(Config.Exam.required_convar) == 'string' then
+        convar = Config.Exam.required_convar
+    end
+    if type(GetConvarInt) ~= 'function' then
+        return false
+    end
+    return tonumber(GetConvarInt(convar, 0)) == 1
+end
+
+---issuer 以 admin 开头才算管理/发证机关旁路（如 admin:console）。
+---普通 certificates/career/police issuer 没有旁路。
+local function isAdminIssuer(issuer)
+    return type(issuer) == 'string'
+        and issuer:lower():sub(1, 5) == 'admin'
+end
+
+---首次 air.fixed 的准入闸门：nil = 放行，否则返回拒绝码。
+---只在“无资质行（unclaimed）”且开关打开时生效；held 补卡、终态
+---suspended/revoked/expired 的 reinstate 都不经过这里。
+---@return string|nil problem
+local function firstIssueExamProblem(citizenid, qualId, current, issuer, evidenceRef)
+    if current ~= nil or qualId ~= examQualId() or not examRequired() then
+        return nil
+    end
+    if isAdminIssuer(issuer) then
+        -- 旁路必须留痕；审计不可用时仍放行，避免管理命令被考试模块拖死。
+        if type(IdentityExam) == 'table'
+            and type(IdentityExam.AuditBypass) == 'function' then
+            IdentityExam.AuditBypass(citizenid, qualId, issuer)
+        end
+        return nil
+    end
+    if type(IdentityExam) ~= 'table'
+        or type(IdentityExam.ValidateEvidence) ~= 'function' then
+        -- fail closed：开关打开但没有考试模块时，宁可不发证。
+        return 'exam_required'
+    end
+    if IdentityExam.ValidateEvidence(evidenceRef, citizenid) ~= true then
+        return 'exam_required'
+    end
+    return nil
+end
+
 ---授予资质。ref 可选（幂等键）；同一 ref 重复提交返回 `false, 'duplicate'`，
 ---不同目标复用同一 ref 返回 `false, 'ref_conflict'`。
 ---@param citizenid string
@@ -650,6 +710,13 @@ function IdentityQualification.Grant(citizenid, qualId, issuer, ref, expiresAt, 
     local current, readError = IdentityQualification.Get(citizenid, qualId)
     if readError then
         return false, readError
+    end
+
+    -- S9a：首次 air.fixed 必须带通过考试的 evidence；其余路径保持原状。
+    local examProblem = firstIssueExamProblem(
+        citizenid, qualId, current, normalizedIssuer, normalizedEvidence)
+    if examProblem then
+        return false, examProblem
     end
 
     local plan = IdentityQualification.PlanTransition(current, 'grant', {

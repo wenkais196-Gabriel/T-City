@@ -68,4 +68,7 @@ Config.QuaidCatalog = {
     -- S4b：技能目录先落两项（S5 才接玩法/配额），避免授予路径写不进未知 qual。
     ['mining'] = { kind = 'skill' },
     ['fish'] = { kind = 'skill' },
+    -- S7（#545）：律师资格。Q2=A 只做门禁，发证先走控制台 identity_qual_grant；
+    -- 没有这一行时 Grant 会返回 unknown_qual，legal.defend 永远拿不到凭证。
+    ['bar'] = { kind = 'permit' },
 }

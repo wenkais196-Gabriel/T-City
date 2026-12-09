@@ -37,9 +37,10 @@ end)
 RegisterNetEvent('police:server:Impound', function(plate, fullImpound, price, body, engine, fuel)
     local src = source
 
-    -- 🛡️ Security Fix: 服务端权威校验 — 仅值班执法人员可扣押/没收车辆
+    -- 🛡️ Security Fix: 服务端权威校验 — 仅值班执法人员可扣押/没收车辆。
+    -- S6：扣车走 police.impound（office + jurisdiction + duty），不再只看 job.type。
     local Player = QBCore.Functions.GetPlayer(src)
-    if not Player or Player.PlayerData.job.type ~= 'leo' or not Player.PlayerData.job.onduty then
+    if not Player or not PolicePolicy.Can(Player.PlayerData, 'impound.vehicle') then
         if exports['custom-logs'] then
             exports['custom-logs']:LogSecurity('拦截非法扣押车辆',
                 ('**Source**: %d | **Plate**: %s | **fullImpound**: %s'):format(src, plate or 'nil', tostring(fullImpound)),

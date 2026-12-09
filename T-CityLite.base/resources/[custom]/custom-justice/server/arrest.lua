@@ -100,8 +100,20 @@ end)
 
 RegisterNetEvent('justice:server:lawyerAcceptCase', function(caseId)
     local src = source
+    caseId = caseId and tostring(caseId) or ''
     local Lawyer = QBCore.Functions.GetPlayer(src)
-    if not Lawyer or Lawyer.PlayerData.job.name ~= 'lawyer' then
+    if not Lawyer then
+        TriggerClientEvent('QBCore:Notify', src, _L(src, 'justice_lawyer_only'), 'error')
+        return
+    end
+
+    -- S7：律师不是公职。接受案件必须 bar=active + lawfirm 组织 active 成员；
+    -- job='lawyer' 只用于列表显示，不再是授权。
+    local allowed, reason = JusticeIdentity.Can(src, 'legal.defend', { qual_id = 'bar' })
+    if not allowed then
+        JusticeIdentity.Audit(src, 'legal.defend', 'deny', reason, {
+            target_type = 'justice_case', target_id = caseId,
+        })
         TriggerClientEvent('QBCore:Notify', src, _L(src, 'justice_lawyer_only'), 'error')
         return
     end
@@ -118,6 +130,10 @@ RegisterNetEvent('justice:server:lawyerAcceptCase', function(caseId)
     end
 
     JusticeService.AssignLawyer(caseId, src)
+    JusticeIdentity.Audit(src, 'legal.defend', 'allow', 'assigned', {
+        target_type = 'justice_case', target_id = caseId,
+        from = 'unassigned', to = 'assigned',
+    })
 
     -- 通知嫌疑人
     if case.suspect.src and GetPlayerPing(case.suspect.src) >= 0 then

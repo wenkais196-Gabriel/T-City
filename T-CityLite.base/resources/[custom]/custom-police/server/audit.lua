@@ -23,6 +23,54 @@ PoliceAudit = PoliceAudit or {}
 local MAX_TARGET = 64
 local MAX_DETAIL = 500
 
+---S6：police_audit.detail 追加当时的 office 快照。只从服务端 actor 投影取
+---（core-identity 的 GetOffice 在线优先返回 metadata.identity.office），
+---identity 未启动/无 office 时静默跳过；不改表结构。
+---格式：`office_snapshot={"office_id":1,"branch":"security",...}`。
+---@param actorCid string|nil
+---@return string|nil
+local function officeSnapshot(actorCid)
+    if type(actorCid) ~= 'string' or actorCid == '' then return nil end
+    local ok, snapshot = pcall(function()
+        local office = exports['core-identity']:service_identity_GetOffice(actorCid)
+        if type(office) ~= 'table' then return nil end
+        local officeId = tonumber(office.office_id)
+        if not officeId then return nil end
+        return 'office_snapshot=' .. json.encode({
+            office_id = officeId,
+            branch = tostring(office.branch or ''),
+            agency = tostring(office.agency or ''),
+            rank = tostring(office.rank_name or office.rank or ''),
+            jurisdiction = tostring(office.jurisdiction or ''),
+        })
+    end)
+    if not ok or type(snapshot) ~= 'string' then return nil end
+    return snapshot
+end
+
+---把 office 快照拼进 detail，保证总长不超过 police_audit.detail 的 500 字符。
+---@param detail string|nil
+---@param actorCid string|nil
+---@return string|nil
+local function withOfficeSnapshot(detail, actorCid, actorKind)
+    -- agent/system 不是玩家，没有 office 投影；别为它们查一次 DB。
+    if actorKind == 'agent' or actorKind == 'system' then
+        return detail
+    end
+    local snapshot = officeSnapshot(actorCid)
+    if not snapshot then return detail end
+    if detail == nil or detail == '' then
+        return snapshot:sub(1, MAX_DETAIL)
+    end
+    local base = tostring(detail)
+    local room = MAX_DETAIL - #snapshot - 1
+    if room < 1 then
+        return snapshot:sub(1, MAX_DETAIL)
+    end
+    if #base > room then base = base:sub(1, room) end
+    return base .. ' ' .. snapshot
+end
+
 --- 记一条审计。返回 true 表示**真的写进去了**。
 ---@param actorCid string|nil 行为主体的 citizenid（agent 路径可以传 'agent:<id>'）
 ---@param action string 动作名，如 'incident.create'
@@ -32,6 +80,9 @@ local MAX_DETAIL = 500
 ---@return boolean ok
 function PoliceAudit.Write(actorCid, action, target, detail, actorKind)
     if type(action) ~= 'string' or action == '' then return false end
+
+    -- S6：写动作带 office 快照（office_id/branch/agency/rank/jurisdiction）。
+    detail = withOfficeSnapshot(detail, actorCid, actorKind)
 
     -- 参数数组里不留空洞：NULL 写进 SQL 文本，值按需追加
     local values = { actorCid, actorKind or 'player', action }

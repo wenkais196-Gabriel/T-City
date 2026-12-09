@@ -19,6 +19,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(identity): S9b 航校考试闭环 + HUD（#653，PR #657）
+  - 新资源 `T-CityLite.base/resources/[custom]/custom-flight-school`：`/flighttest` 报名/收费/教练机/独立 bucket/服务端 1s 采样/通过发照/失败清理。
+  - core-identity Bus 增加 ExamStart/ExamCheckpoint/ExamAbort/ExamGet；客户端只画检查点/降落圈/HUD，不判定。
+  - `qb-cityhall` 在 `pilot_exam_required=1` 时对首次 pilot 扣费前拒绝并指向航校；默认 0 不变。
+- feat(phone): S8b 新身份投影显示（#546，PR #655）
+  - `PhoneIdentity` 增加 class/office/orgs/quals；`OFFICE_ROLE` 映射 security/legal/administration/treasury；JobBoard 市长发布改 office-first，MDT 显示 agency/rank。
+  - Web JobBoard/PoliceMDT 显示新字段；构建产物 `index-B6y546oy.js` / `index-cmrssnRw.css`；NUI 54 passed。
+- feat(identity): S9a 飞行员首次发照考试服务端基础（#653，PR #654）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/server/exam.lua` 与 `T-CityLite.base/resources/[system]/core-identity/config/exam.lua`：内存会话、检查点/时间窗/降落判定、审计。
+  - `pilot_exam_required` 默认 0；flag=1 时首次 `air.fixed` 要求 `exam:` evidence，补卡/恢复不拦，admin issuer 旁路。
+  - `/givemelicense` 显式 `admin:` issuer，避免闸门挡住管理员。
+- feat(identity): S7 法律 / 行政 / 财政分支（#545）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/config/legal.lua`（court 复用
+    `courthouse` job 组织、DA 新建 agency org）、
+    `T-CityLite.base/resources/[system]/core-identity/config/administration.lua`
+    （city job 组织 + `Config.Budget` 单笔 $50k / 日 $200k）、
+    `T-CityLite.base/resources/[system]/core-identity/config/treasury.lua`（treasury agency）；
+    `Config.QuaidCatalog` 增加 `bar=permit`。
+  - `Can()` 增加 `affiliation={org_id}` 规则与 `orgs` actor 视图；登记
+    `justice.charge` / `justice.warrant.issue` / `justice.bail` / `legal.defend` /
+    `city.budget.spend` / `treasury.audit` / `treasury.rate.set`（策略表 9 → 16 verb）。
+  - `T-CityLite.base/resources/[system]/core-identity/server/office.lua` 增加
+    `BackfillCivilOffices()`（`job=judge → court`、`job=mayor → city`，
+    ref `s7:backfill:<cid>`）与 court 任命的 `bar` 自动 suspend（Q5=A fail-closed）。
+  - `T-CityLite.base/resources/[custom]/custom-justice` 的 `/trial` 改用
+    `Can('justice.sentence')`、律师接案改用 `Can('legal.defend')`；法律动作经
+    `Bus.Identity.RecordLegalAction` 回 core-identity 写 `authority_audit`
+    （office 快照，无 PII）。
+  - 市长预算 `T-CityLite.base/resources/[system]/core-identity/server/administration.lua`
+    + `/citybudget`；qb-core 增加 `CityTreasurySpend` 转发（仍只调 `City.Spend`，
+    不新增余额写路径）；admin `/cityfund` 保持旁路，不占市长日额度。
+  - 财政 `T-CityLite.base/resources/[system]/core-identity/server/treasury.lua`
+    + `/treasury`：`audit` 只读；`rate` 只写
+    `world_state(region_id='state', state_key='treasury_rate')` + 审计，不写
+    `bank_accounts`；费率不自动改利息。
+  - 测试：`test_identity_legal.py` / `test_identity_administration.py` + 两个 Lua 探针；
+    S6 的 Can/office 探针同步到 16 verb 与 agency 种子 4。
+- feat(identity): S6 公职 office + 安全分支（#544，PR #648）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/config/agencies.lua`（LSPD/LSSD/FIB、rank ladder、RegionJurisdiction、FIB legal_basis）
+    与 `T-CityLite.base/resources/[system]/core-identity/server/office.lua`（appoint/suspend/reinstate/remove/expire、org 绑定、成员桥、duty 缓存）。
+  - `metadata.identity.office` 投影；`authority_audit` 记录 office 变更（无 PII）。
+  - `custom-police` 的 arrest/cite/search/impound/evidence 五个服务端 verb 迁到 `Can()`；
+    `not_policy` fail-closed，只有 identity 服务不可用才回退 legacy。
+  - `/setoffice` 与 `identity_office_*` 控制台命令；现有 `job=police` 启动回填 LSPD office（幂等）。
+  - 真机取证：22 methods、agency 种子 2、office 回填 2、状态机 suspend/reinstate/remove/reappoint、
+    duty 缓存、0 SCRIPT ERROR；测试 2252 passed / 19 skipped。
+- docs(agent): 多 agent 拓扑定稿（B 方案）+ 圣诞冲刺范围冻结
+  - 新增 `docs/engineering/multi-agent-topology.md`：1 编排 + 2 写 + 2 读 + 值守；五条硬规则
+    （契约先行 / 写者互斥 / 审查换上下文 / 证据即完成 / 真机单窗口）、每日节拍、四条业务线跑法。
+  - 新增 `docs/plan/2026-12-christmas-sprint.md`：目标 2026-12-25 开服；Must 12 条（逐条带现状证据）、
+    Nice/After、六阶段出口闸门、调研交叉核对与拍板记录。
+  - 新增 `.claude/agents/{reviewer,security-auditor,ops-auditor}.md`：冷启动审查者（只读 diff）、
+    七项安全审计、开服/备份/日志只读复核。
+  - 新增 `tools/dev/agent_run.sh`：起 Writer（从注册表修 `ANTHROPIC_*`、剥掉模型标签、worktree 隔离、
+    stream-json 落盘到 `.hermes/runs/`）。
+  - 新增 `tools/dev/nightly_audit.py`：夜间只读审计（架构闸门 + 交付检查 + 开服就绪），产出 md 报告到
+    `.hermes/reports/`；本机实测整轮 5 分 37 秒（309.2s / 10.8s / 16.8s，全绿）。
+  - 新增 `docs/engineering/templates/multi-agent-task.md`：Writer 任务书模板（范围/文件集/契约/验收/禁止）。
+  - 补充 §8 会话规程：一个切片走完的八步（起片→任务书→冲突检查→起 Writer→读 stream→冷审→
+    独立复跑+反向注入→PR/merge/清理）、五条会话卫生规则、四种必须请示的情况；§3 管时间、§8 管会话，冲突以 §8 为准。
 - fix(identity): S5 日配额在到达上限后仍返回成功（真机/真库探针发现）
   - `identity_skill_usage` 的 `ON DUPLICATE KEY UPDATE` 在 no-op 时驱动可能返回
     affectedRows=1（CLIENT_FOUND_ROWS），`Consume` 把超限误判成成功。
