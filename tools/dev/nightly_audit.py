@@ -82,6 +82,8 @@ def main() -> int:
     ap.add_argument("--repo", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--out", default=None, help="报告目录，默认 <repo>/.hermes/reports")
     ap.add_argument("--fast", action="store_true", help="只跑架构闸门")
+    ap.add_argument("--quiet", action="store_true",
+                    help="全绿时不输出（cron watchdog：静默成功、失败啰嗦）")
     a = ap.parse_args()
 
     repo = Path(a.repo).resolve()
@@ -126,9 +128,14 @@ def main() -> int:
         md += ["", f"## ❌ {r['name']}", "```", f"$ {r['cmd']}", tail(r["out"] or r["err"]), "```"]
     path.write_text("\n".join(md) + "\n", encoding="utf-8")
 
+    if a.quiet and not red:
+        return 0
     print(f"nightly_audit: {'RED ' + str(len(red)) if red else 'GREEN'} -> {path}")
     for r in results:
         print(f"  {'OK ' if r['rc'] == 0 else 'FAIL'} {r['name']} ({r['secs']}s)")
+    for r in red:
+        print(f"\n--- {r['name']} ---")
+        print(tail(r["out"] or r["err"], 12))
     return 0 if not red else 1
 
 
