@@ -141,7 +141,7 @@
         } else if (action === 'licenses') {
           ivrContent = 'CERTIFIED RETRIEVAL: Active Licenses: DRIVER, WEAPON';
         } else if (action === 'aitow') {
-          ivrContent = 'AI TOWING: Flatbed dispatching active. Truck en-route to your vehicle. $500 debited from checking account.';
+          ivrContent = '浏览器预览：拖车派发与银行直扣仅在游戏内可用。';
         }
       }, 1200);
       return;
@@ -149,13 +149,13 @@
 
     try {
       if (action === 'aitow') {
-        // Trigger server side towing deduction
-        const res = await fetchNui('bankWithdraw', { amount: 500 });
-        if (res.success) {
-          ivrContent = 'AI Tow Truck has been paged and is heading to your GPS coordinates. $500 debited.';
-        } else {
-          ivrContent = 'Transaction failed. Insufficient funds in Bank account to pay AI dispatch fee.';
-        }
+        // #643 / D-ux-4：拖车费走独立银行直扣出口（requestAiTow）。
+        // 余额判定、扣款、派发与三态文案（余额不足 / 账户冻结 / 系统未响应）
+        // 全部由服务端决定；前端只渲染服务端下发的 message，不读余额、不决定派发。
+        const res = await fetchNui<any>('requestAiTow', {});
+        ivrContent = res && typeof res.message === 'string' && res.message.length > 0
+          ? res.message
+          : '系统未响应：拖车服务暂时不可用，请稍后重试。';
       } else {
         const data = await fetchNui<any>('queryAutomatedIvr', { actionType: action });
         if (data) {
@@ -165,7 +165,9 @@
         }
       }
     } catch (err) {
-      ivrContent = 'Failed to sync IVR databases.';
+      ivrContent = action === 'aitow'
+        ? '系统未响应：拖车服务暂时不可用，请稍后重试。'
+        : 'Failed to sync IVR databases.';
     } finally {
       isLoadingIvr = false;
     }
