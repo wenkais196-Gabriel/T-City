@@ -98,6 +98,10 @@ def test_probe_cases_are_all_green(probe_data):
         "projection_nil_job_is_safe",
         "projection_derives_legacy_licences",
         "projection_derives_legacy_cert_status",
+        "projection_apply_accepts_callable_setmetadata",
+        "projection_apply_writes_version_and_quals",
+        "projection_apply_writes_orgs_in_same_write",
+        "projection_apply_still_writes_legacy_keys",
         "diff_equal_is_empty",
         "diff_missing_row_is_reported",
         "diff_status_mismatch_is_reported",
@@ -369,3 +373,17 @@ def test_cross_resource_scan_has_a_directory_mapping():
         r'"core-identity"\s*:\s*RESOURCES\s*/\s*"\[system\]"\s*/\s*"core-identity"\s*/\s*"server"',
         source,
     ), "test_cross_resource_writes.py 的 RESOURCE_DIRS 没有 core-identity"
+
+
+def test_startup_catchup_refreshes_online_players():
+    """客户端自动重连早于 PlayerLoaded 时，启动后必须补跑投影。
+
+    真机取证：core-identity 晚启动/重启时在线玩家的 metadata.identity 为空；
+    `onResourceStart` 还可能早于 handler 注册，因此必须是启动线程 + 等待。
+    """
+    text = (RESOURCE / "server" / "main.lua").read_text(encoding="utf-8")
+    assert "CreateThread" in text
+    assert "Wait(3000)" in text
+    assert "GetQBPlayers" in text
+    assert "EnsurePlayer" in text
+    assert "AddEventHandler('onResourceStart'" not in text, "onResourceStart 对自身资源不可靠，不能作为补偿路径"

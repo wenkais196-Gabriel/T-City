@@ -25,6 +25,8 @@ loadSource('server/identity.lua')
 -- S4b：ProjectLegacyMetadata 在 qualification.lua 的纯函数区；没有 MySQL/Db 时
 -- 该文件在 DB 服务前 return，所以这里可以直接加载。
 loadSource('server/qualification.lua')
+loadSource('server/org.lua')
+loadSource('server/projection.lua')
 
 assert(type(IdentityCore) == 'table', 'identity.lua 没有导出 IdentityCore')
 
@@ -310,6 +312,46 @@ check('audit_ref_is_deterministic',
 check('audit_ref_changes_with_inputs',
     refA ~= IdentityCore.AuditRef('reconcile', 'CID12345678', 'weapon', 'active', 'revoked'),
     'different inputs must produce different refs')
+
+-- ==============================================================
+-- 3. 投影必须接受 qb-core 的 callable-table SetMetaData，并一次写全
+--    （跨资源的 PlayerData 是快照，分两次写会用旧快照覆盖 identity）
+-- ==============================================================
+
+do
+    local real = {}
+    local callable = setmetatable({}, {
+        __call = function(_, key, value) real[key] = value end,
+    })
+    local fake = {
+        PlayerData = { job = { name = 'bus' }, metadata = {} }, -- 本地快照故意不更新
+        Functions = { SetMetaData = callable },
+    }
+    local rows = {
+        { qual_id = 'drive.light', kind = 'permit', status = 'active', grandfathered = 1 },
+    }
+    local memberships = {
+        { org_id = 'bus_co', post = 'bus', rank = 'Driver', is_primary = true },
+    }
+    local ok, reason = IdentityProjection.Apply(fake, rows, memberships)
+    local projection = real.identity or {}
+    check('projection_apply_accepts_callable_setmetadata', ok == true,
+        'ok=' .. tostring(ok) .. ' reason=' .. tostring(reason))
+    check('projection_apply_writes_version_and_quals',
+        projection.version == 1 and type(projection.quals) == 'table'
+            and projection.quals['drive.light'] ~= nil,
+        'version=' .. tostring(projection.version))
+    check('projection_apply_writes_orgs_in_same_write',
+        type(projection.orgs) == 'table' and projection.orgs[1]
+            and projection.orgs[1].org_id == 'bus_co',
+        'orgs=' .. tostring(projection.orgs and #projection.orgs))
+    check('projection_apply_still_writes_legacy_keys',
+        projection.licences and projection.licences.driver == true
+            and projection.cert_status and projection.cert_status.driver == 'held',
+        'licences_driver=' .. tostring(projection.licences and projection.licences.driver))
+end
+
+
 
 -- ==============================================================
 -- 输出
