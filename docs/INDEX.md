@@ -2,9 +2,9 @@
 
 > 由 `python tools/docs_lifecycle.py --index` 生成。规范：[`standards/doc-lifecycle.md`](standards/doc-lifecycle.md)。
 
-**文档总数**：372 ｜ **已登记**：372 ｜ **未登记**：0
+**文档总数**：373 ｜ **已登记**：373 ｜ **未登记**：0
 
-**状态分布**：✅ active 209 ・ 🟡 draft 31 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 210 ・ 🟡 draft 31 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
@@ -235,13 +235,14 @@
 | [管理与审计 · UX 设计](client/ux/modules/admin.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/admin.md` |
 | [Reasonix 通知声音配置](reasonix-hooks-config.md) | runbook | ✅ active | 2026-06-21 | 2027-01-30 |  | `docs/reasonix-hooks-config.md` |
 
-### ux（32）
+### ux（33）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
 | [T-City 客户端（FiveM / QBCore / NUI）审计](client/CLIENT_AUDIT.md) | audit | 📌 final | 2026-10-25 | — |  | `docs/client/CLIENT_AUDIT.md` |
 | [UX 工作流：调研 → 设计 → 计划 → 验收](client/ux/00-workflow.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/00-workflow.md` |
 | [管理员命令清单](client/ux/admin-commands.md) | manual | ✅ active | 2026-11-26 | 2027-02-28 |  | `docs/client/ux/admin-commands.md` |
+| [市政厅 App（CityHall）· UX 设计](client/ux/modules/cityhall.md) | manual | ✅ active | 2026-12-09 | 2027-02-28 |  | `docs/client/ux/modules/cityhall.md` |
 | [经济与交易 · UX 设计](client/ux/modules/economy.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/economy.md` |
 | [HUD 与状态 · UX 设计](client/ux/modules/hud.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/hud.md` |
 | [医疗与急救 · UX 设计](client/ux/modules/medical.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/medical.md` |
