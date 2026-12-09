@@ -72,6 +72,7 @@ python ../tools/dev/db_query.py "SELECT verb,COUNT(*) c FROM authority_audit GRO
 | `identity_office_reinstate <office_id> <ref> <reason>` | S6：恢复，必须新 ref |
 | `identity_office_remove <office_id> <reason>` | S6：免职（不可逆；再任必须新 ref） |
 | `setoffice <cid\|playerId> <agency> <rank>` | S6：任命的简写（rank 支持大小写/下划线归一） |
+| `/flighttest` / `/flighttest cancel` | S9：航校报名/中止（玩家命令，服务端校验距离与资质） |
 
 S7 的 S7 agency（court/da/city/treasury）也用上面两条命令任命：
 
@@ -131,6 +132,15 @@ python tools/dev/fivem_console.py "identity_office_list DXI50064"
 - 只读：没有申领、支付、写库；申领仍走市政厅实体交互。
 - 排查：手机打不开 → 看 `custom-phone` 三条自检（`[nui-ready]`、`[probe] code=ok`、`[diag] break=none`）；
   App 显示 `identity_unavailable` → 检查 `core-identity` 是否启动/投影是否为空（§8.1）。
+
+## 5.2 航校飞行考试（S9）
+
+- 入口：LSIA 3 号机库航校 `/flighttest`（距报名点 10m 内）；`/flighttest cancel` 中止。
+- 前置：pilot 必须 `unclaimed`；报名费 $1000 cash；held/revoked/suspended/expired 不走考试，分别补卡/恢复。
+- 流程：系统生成 `mammatus` + 独立 routing bucket → 3 个检查点 → Sandy 降落；服务端 1s 采样判定，客户端只画 HUD。
+- 通过：`GrantLicense('pilot','exam:flight','exam:<id>',nil,'exam:<id>:<cid尾6>')`；失败/断线/取消自动删车、清 bucket。
+- 开关：`pilot_exam_required` 默认 0；真机飞通后再切 1。切 1 后首次市政厅买 pilot 会被拒并提示去航校；held 补卡不受影响。
+- 排查：`too_far` 去 LSIA；`vehicle_lost` 必须全程在教练机驾驶位；`exam_active` 先 cancel；`grant_failed` 看 core-identity 资质/证据。
 
 ## 6. 迁移与回滚
 

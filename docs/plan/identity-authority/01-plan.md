@@ -22,7 +22,7 @@ S5 | done | #635 | 2026-12-09
 S6 | done | #648 | 2026-12-09
 S7 | done | #651 | 2026-12-09
 S8 | done | #655 | 2026-12-09
-S9 | wip | #654 | 2026-12-09
+S9 | done | #657 | 2026-12-09
 ```
 
 > 上游设计：[`docs/server-design/14-identity-authority.md`](../../server-design/14-identity-authority.md)。
@@ -257,7 +257,7 @@ S1 ──► S2 ───────────────┐
 | S6 | #544 | done（PR #648） |
 | S7 | #545 | wip（施工分支 `feat/identity-s7`；落地记录见 02-build-plan） |
 | S8 | #546 | done（S8a #634、S8b #655） |
-| S9 | #653 | wip（S9a 服务端基础 #654 已合并；S9b 航校 UI 待做） |
+| S9 | #653 | done（S9a #654、S9b #657；S9c 旧 quest 退役可选） |
 
 > 已回填；本文与各 issue、epic 路线图双向可查。
 
@@ -265,7 +265,7 @@ S1 ──► S2 ───────────────┐
 
 ## 12. 下一步
 
-1. S1–S8 已合并（S8a #634 / S8b #655）；S9a 考试服务端基础 #654 已合并，默认关闭。下一片是 S9b（航校 UI + 旧 quest 退役）。
-2. S9b 需要 S9a 的会话 API；打开 `pilot_exam_required=1` 之前必须先上线航校 UI，否则首次发照会被 `exam_required` 拒绝。
+1. S1–S9 已合并（S8a #634 / S8b #655 / S9a #654 / S9b #657）；考试 UI 已上线，`pilot_exam_required` 仍默认 0。
+2. 真机飞通后再把 `pilot_exam_required` 切 1；S9c 可退役旧 `pilot_license_exam` quest 并补手机文案。
 3. 每片一个 PR；合并前跑 §5 的闸门，实机项见桌面清单。
 4. 若要改 D1（先公职），回 `D1=A` 即可；其余决策已按推荐代拍。
