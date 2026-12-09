@@ -306,7 +306,7 @@ QBCore.Commands.Add('givemelicense', '给自己颁发执照 (Admin)', { {
         return
     end
 
-    local success, msg = exports['custom-certificates']:GrantLicense(src, licenseType)
+    local success, msg = exports['custom-certificates']:GrantLicense(src, licenseType, 'admin:givemelicense')
     if success then
         -- 🔧 强制客户端刷新证书缓存，消除 QBCore:Player:SetPlayerData 同步竞态
         TriggerClientEvent('custom-certificates:client:ForceRefreshCache', src)
@@ -389,7 +389,7 @@ QBCore.Commands.Add('givelicense', '授予玩家执照 (Admin)', {
         ('授予 %s 的 %s 执照'):format(GetPlayerName(targetId), tostring(licenseType))) then
         return
     end
-    local success, msg = exports['custom-certificates']:GrantLicense(targetId, licenseType)
+    local success, msg = exports['custom-certificates']:GrantLicense(targetId, licenseType, 'admin:givemelicense')
     if success then
         auditAdmin(src, '授予执照', GetPlayerName(targetId), ('+%s'):format(tostring(licenseType)))
         TriggerClientEvent('custom-certificates:client:ForceRefreshCache', targetId)
