@@ -2,9 +2,9 @@
 
 > 由 `python tools/docs_lifecycle.py --index` 生成。规范：[`standards/doc-lifecycle.md`](standards/doc-lifecycle.md)。
 
-**文档总数**：372 ｜ **已登记**：371 ｜ **未登记**：1
+**文档总数**：372 ｜ **已登记**：372 ｜ **未登记**：0
 
-**状态分布**：✅ active 208 ・ 🟡 draft 31 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 209 ・ 🟡 draft 31 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
@@ -363,7 +363,7 @@
 | [运维手册（RUNBOOK）— T-City Lite](ops/RUNBOOK.md) | runbook | ✅ active | 2026-10-26 | 2027-01-30 |  | `docs/ops/RUNBOOK.md` |
 | [🚀 T-City 生产部署架构设计书](../T-CityLite.base/docs/design/tcity-deployment-design-spec.md) | spec | ✅ active | 2026-10-25 | 2027-04-30 |  | `T-CityLite.base/docs/design/tcity-deployment-design-spec.md` |
 
-### meta（73）
+### meta（74）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
@@ -417,6 +417,7 @@
 | [LLM 通用工艺准则（原 CLAUDE.md，2026-10-25 归档）](engineering/llm-craft.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/llm-craft.md` |
 | [多 agent 拓扑（B 方案：1 编排 + 2 写 + 2 读 + 值守）](engineering/multi-agent-topology.md) | meta | ✅ active | 2026-12-09 | 2027-04-30 |  | `docs/engineering/multi-agent-topology.md` |
 | [交付：<主题>](engineering/templates/delivery.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/templates/delivery.md` |
+| [任务书 · <切片名>](engineering/templates/multi-agent-task.md) | meta | ✅ active | 2026-12-09 | 2027-04-30 |  | `docs/engineering/templates/multi-agent-task.md` |
 | [计划：<主题>](engineering/templates/plan.md) | meta | ✅ active | 2026-11-16 | 2027-04-30 |  | `docs/engineering/templates/plan.md` |
 | [调研：<主题>](engineering/templates/research.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/templates/research.md` |
 | [任务清单：<主题>](engineering/templates/tasks.md) | meta | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/engineering/templates/tasks.md` |
@@ -468,9 +469,3 @@
 | [v0.1 精简启动](archive/QBCore_Lite_versions/v0.1-lite-startup.md) | spec | 📦 archived | 2026-10-23 | 2027-04-30 |  | `docs/archive/QBCore_Lite_versions/v0.1-lite-startup.md` |
 | [v0.2 基础 RP](archive/QBCore_Lite_versions/v0.2-basic-rp.md) | spec | 📦 archived | 2026-10-23 | 2027-04-30 |  | `docs/archive/QBCore_Lite_versions/v0.2-basic-rp.md` |
 | [07 — 架构集成：如何嵌入 T-City Phase 0-3](server-design/07-architecture-integration.md) | spec | ✅ active | 2026-10-25 | 2027-04-30 |  | `docs/server-design/07-architecture-integration.md` |
-
-## 未登记（1）—— 待补 frontmatter
-
-| 文档 | 推断类型 | 路径 |
-|---|---|---|
-| 任务书 · <切片名> | manual | `docs/engineering/templates/multi-agent-task.md` |

@@ -1,3 +1,13 @@
+---
+id: engineering-templates-multi-agent-task
+type: meta
+status: active
+system: meta
+owner: hermes
+updated: 2026-12-09
+review_by: 2027-04-30
+---
+
 # 任务书 · <切片名>
 
 > 写给一个 Writer（tools/dev/agent_run.sh 起的 CC print mode，独立 worktree）。**一页以内**，不解释背景，只给可执行约束。
