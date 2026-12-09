@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 新增 `tools/dev/nightly_audit.py`：夜间只读审计（架构闸门 + 交付检查 + 开服就绪），产出 md 报告到
     `.hermes/reports/`；本机实测整轮 5 分 37 秒（309.2s / 10.8s / 16.8s，全绿）。
   - 新增 `docs/engineering/templates/multi-agent-task.md`：Writer 任务书模板（范围/文件集/契约/验收/禁止）。
+  - 补充 §8 会话规程：一个切片走完的八步（起片→任务书→冲突检查→起 Writer→读 stream→冷审→
+    独立复跑+反向注入→PR/merge/清理）、五条会话卫生规则、四种必须请示的情况；§3 管时间、§8 管会话，冲突以 §8 为准。
 - fix(identity): S5 日配额在到达上限后仍返回成功（真机/真库探针发现）
   - `identity_skill_usage` 的 `ON DUPLICATE KEY UPDATE` 在 no-op 时驱动可能返回
     affectedRows=1（CLIENT_FOUND_ROWS），`Consume` 把超限误判成成功。

@@ -96,3 +96,83 @@ review_by: 2027-04-30
 | `tools/dev/agent_run.sh` | 起 Writer（env 修复 + worktree + stream-json 落盘） |
 | `tools/dev/nightly_audit.py` | 夜间只读审计，产出 md 报告 |
 | `docs/engineering/templates/multi-agent-task.md` | Writer 任务书模板 |
+| 本文 §8 | 会话规程：八步切阶段、卫生规则、四种必须请示的情况 |
+
+## 8. 会话规程（在**已有会话**里怎么切阶段）
+
+§3 是仓库级的节拍（谁在几点干什么）；这一节是**会话级**的规矩——同一个对话已经开了两小时，
+怎么保证它还按规范走，而不是变成"我记得改过"。
+
+一句话：**会话 = 角色边界，交接物是文件，不是记忆。**
+
+### 8.1 一个切片走完的八步
+
+| # | 谁 | 动作 | 判据 / 产物 |
+|---|---|---|---|
+| 1 | 人 → Lead | 说一句"起片：<计划> <切片>，级别 L2/L3，<时间要求>" | Lead 先取 `docs/plan/BOARD.md` 的 `plan-status`，确认级别与依赖 |
+| 2 | Lead | 用 `docs/engineering/templates/multi-agent-task.md` 写任务书：范围 / 文件集 / 契约 / 验收命令 / 禁止 | `.hermes/tasks/` 下一份，一页以内 |
+| 3 | Lead | 冲突检查：`git status`、`git branch --no-merged master`、`git worktree list` | 文件集未被其他在途会话占用才允许起 |
+| 4 | Lead | 起 Writer（见 §8.4 命令） | 分支 wt/<片>、`.hermes/runs/` 下 stream.jsonl 与 result.txt |
+| 5 | Lead | 读 result.txt，再数 stream 里的 tool_use 直方图 | 有 `result` 事件才算跑完；100+ 轮且只有 Read/Grep = 在循环，杀掉重写任务书 |
+| 6 | **新会话** | 只给 diff，按 `.claude/agents/reviewer.md` 审 | ≤15 行：能合 / 退回 + findings(path:line) |
+| 7 | Lead | 不信自述：自己跑验收命令 + 一次**反向注入** | 短路实现后测试必须变红，否则该测试作废 |
+| 8 | Lead | 回填 `plan-status` → `docs_lifecycle.py --index/--board` → `release_check.py` → PR → CI → merge → 清理 worktree | 合并后分支与 worktree 清零 |
+
+第 6 步是**不能省**的一步：冷审必须是新会话。写作的那个 CC 会话不许审自己，Lead 也不许"顺手审一下"——
+顺手审等于自审。
+
+### 8.2 会话卫生（这几条就是防"越聊越糊"）
+
+| 规则 | 为什么 |
+|---|---|
+| 一个会话只推**一个**切片；第二个切片就重开 | 上下文越长判断越钝（Chroma 实测非均匀下降），越改越像自我辩护 |
+| 新会话开场只读：`AGENTS.md` → 该分区 AGENTS.md → 本次任务书 | 不"凭记忆继续"；记忆里的状态早在几小时前就过期了 |
+| 任何"我记得改过"必须用 `git log -1 -- <path>` 或 `path:line` 复核 | 2026-12-09 实测：另一会话 reset 一次，未提交的成果整片消失 |
+| 并行上限：2 Writer + 1 Reviewer | 第 3 个不会加速，只会排队到真机窗口 |
+| Lead 会话不写业务代码 | 写了就会倾向"这是我对的"，验收视角失效 |
+
+开场白可以照抄：**"起片：身份 S6，L3，文件集 core-identity 与对应测试，今晚要看到 PR。"**
+
+### 8.3 必须停下来问人的四种情况
+
+| 触发 | 原因 |
+|---|---|
+| 契约要改（net event 参数、表 schema、NUI 消息） | 停并行；跨平面的影响面不是 agent 能自己拍的 |
+| 要放宽闸门 / 白名单 / 预算 | 宪法：不许为了让测试变绿而改闸门 |
+| 需要真机（NUI、输入、实体、时序） | 唯一运行树，只能进 20:00–22:00 窗口 |
+| 范围超出圣诞 Must 12 条 | 死线只能靠砍范围保住 |
+
+其余由 Lead 自行决定并留证据，不需要逐条请示——**但每一条决定都要能在 git 里查到**。
+
+### 8.4 命令（本仓库实跑过的形状）
+
+```bash
+# 1) 写任务书（Lead）→ .hermes/tasks/<片>.md
+# 2) 冲突检查
+git -C E:/T-City status --short
+git -C E:/T-City branch --no-merged master
+git -C E:/T-City worktree list
+
+# 3) 起 Writer（修 env、pin 模型、worktree、stream-json 落盘）
+bash tools/dev/agent_run.sh <片> .hermes/tasks/<片>.md
+
+# 4) 冷审：新会话，只给 diff
+git -C E:/T-City diff master...wt/<片> > .hermes/runs/<片>/review.diff
+claude -p "按 .claude/agents/reviewer.md 审查，验收命令见任务书 §5" \
+  --allowedTools "Read,Grep,Bash" --max-turns 20
+
+# 5) 独立复跑 + 反向注入（Lead，不许抄 Writer 的输出）
+cd T-CityLite.base && python3 -m pytest tests/unit/<层>/<test>.py -q
+#    注入：把实现短路 → 必须变红 → 还原
+
+# 6) 交付
+python tools/docs_lifecycle.py --index && python tools/docs_lifecycle.py --board
+python tools/dev/release_check.py
+#    PR → CI 全绿 → merge → git worktree remove + 删分支
+```
+
+### 8.5 与 §3 的分工
+
+- §3 管**时间**：几点跑审计、几点出任务书、几点真机。
+- §8 管**会话**：这一轮对话怎么开、怎么收、什么情况下必须换人。
+- 两者冲突时以 §8 为准——节拍可以推迟，冷审和独立复跑不能省。
