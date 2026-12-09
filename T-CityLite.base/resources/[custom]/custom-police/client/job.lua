@@ -485,7 +485,7 @@ end)
 
 RegisterNetEvent('qb-police:client:spawnHelicopter', function(k)
     -- 🛡️ 飞行执照前置校验
-    local hasPilotLicense = exports['custom-certificates']:HasLicense(GetPlayerServerId(PlayerId()), 'pilot')
+    local hasPilotLicense = exports['custom-certificates']:HasLicense('pilot')
     if not hasPilotLicense then
         QBCore.Functions.Notify('你没有飞行执照 (Pilot License)，无法申领警用直升机！', 'error')
         return
