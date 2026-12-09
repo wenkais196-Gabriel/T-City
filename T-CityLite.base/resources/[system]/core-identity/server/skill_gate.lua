@@ -53,14 +53,19 @@ if type(MySQL) ~= 'table' or type(Db) ~= 'table' then
     return
 end
 
-local SQL_UPSERT_USAGE = [[
-INSERT INTO `identity_skill_usage` (`citizenid`, `skill_id`, `day`, `units`)
+-- 配额扣减用「条件 UPDATE → INSERT IGNORE → 再试一次 UPDATE」，不依赖
+-- ON DUPLICATE KEY UPDATE 的 affectedRows。实测驱动在 no-op 时可能返回 1
+-- （CLIENT_FOUND_ROWS），把超限误判成成功；条件 UPDATE 只有真正改了 units 才 >0。
+local SQL_UPDATE_USAGE = [[
+UPDATE `identity_skill_usage`
+SET `units` = `units` + ?
+WHERE `citizenid` = ? AND `skill_id` = ? AND `day` = CURDATE()
+  AND `units` + ? <= ?
+]]
+
+local SQL_INSERT_USAGE = [[
+INSERT IGNORE INTO `identity_skill_usage` (`citizenid`, `skill_id`, `day`, `units`)
 VALUES (?, ?, CURDATE(), ?)
-ON DUPLICATE KEY UPDATE
-    -- 不要在这里显式写 `updated_at = NOW()`：条件不成立时它也会把行「更新」一次，
-    -- affectedRows 就从 0 变成 1/2，Consume 会把超限误判成成功。
-    -- 列上的 ON UPDATE current_timestamp() 只在 units 真的变化时自动刷新。
-    `units` = IF(`units` + VALUES(`units`) <= ?, `units` + VALUES(`units`), `units`)
 ]]
 
 local SQL_SELECT_USAGE = [[
@@ -185,21 +190,37 @@ function IdentitySkill.Consume(citizenid, skillKey, units, limit)
         return false, 'daily_limit', used, cap
     end
 
-    local affected, err = Db.Update(SQL_UPSERT_USAGE, {
-        citizenid,
-        skillKey,
-        amount,
-        cap,
+    local changed, err = Db.Update(SQL_UPDATE_USAGE, {
+        amount, citizenid, skillKey, amount, cap,
     })
     if err then
         return false, 'db_error', nil, cap
     end
 
-    local used = IdentitySkill.Usage(citizenid, skillKey) or 0
-    if (tonumber(affected) or 0) == 0 then
-        -- affectedRows=0：ON DUPLICATE KEY UPDATE 的条件不成立，units 没有增加。
-        return false, 'daily_limit', used, cap
+    if (tonumber(changed) or 0) == 0 then
+        -- 没有行（或行已到上限）：先尝试建行；已存在则 INSERT IGNORE 为 0。
+        local inserted, insertError = Db.Update(SQL_INSERT_USAGE, {
+            citizenid, skillKey, amount,
+        })
+        if insertError then
+            return false, 'db_error', nil, cap
+        end
+        if (tonumber(inserted) or 0) == 0 then
+            -- 并发下别人刚建行：再试一次条件 UPDATE，仍为 0 才是真到上限。
+            changed, err = Db.Update(SQL_UPDATE_USAGE, {
+                amount, citizenid, skillKey, amount, cap,
+            })
+            if err then
+                return false, 'db_error', nil, cap
+            end
+            if (tonumber(changed) or 0) == 0 then
+                local used = IdentitySkill.Usage(citizenid, skillKey) or 0
+                return false, 'daily_limit', used, cap
+            end
+        end
     end
+
+    local used = IdentitySkill.Usage(citizenid, skillKey) or 0
     return true, nil, used, cap
 end
 

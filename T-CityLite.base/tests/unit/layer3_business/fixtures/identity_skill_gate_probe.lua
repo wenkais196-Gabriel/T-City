@@ -180,22 +180,28 @@ function Db.Update(sql, params)
         return 1
     end
 
-    if sql:find('INSERT INTO `identity_skill_usage`', 1, true) then
-        local citizenid, skillKey, amount = params[1], params[2], tonumber(params[3])
-        local limit = tonumber(params[4])
+    if sql:find('UPDATE `identity_skill_usage`', 1, true) then
+        local amount = tonumber(params[1])
+        local citizenid, skillKey = params[2], params[3]
+        local limit = tonumber(params[5])
         local key = usageKey(citizenid, skillKey, state.today)
         local current = state.usage[key]
-        if current == nil then
-            state.usage[key] = amount
-            return 1
-        end
+        if current == nil then return 0 end
         -- 条件必须在 SQL 文本里真的存在；没有它就是「无条件累加」的回归。
-        local guarded = sql:find('IF(`units` + VALUES(`units`) <= ?', 1, true) ~= nil
+        local guarded = sql:find('`units` + ? <= ?', 1, true) ~= nil
         if guarded and current + amount > limit then
             return 0
         end
         state.usage[key] = current + amount
         return 2
+    end
+
+    if sql:find('INSERT IGNORE INTO `identity_skill_usage`', 1, true) then
+        local citizenid, skillKey, amount = params[1], params[2], tonumber(params[3])
+        local key = usageKey(citizenid, skillKey, state.today)
+        if state.usage[key] ~= nil then return 0 end
+        state.usage[key] = amount
+        return 1
     end
 
     if sql:find('authority_audit', 1, true) then
