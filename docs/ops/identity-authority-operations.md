@@ -1,0 +1,170 @@
+---
+id: ops-identity-authority
+type: runbook
+status: active
+system: identity
+owner: hermes
+updated: 2026-12-09
+review_by: 2027-06-30
+---
+
+# 身份 / 公职 / 资质 — 运维手册
+
+> 适用：`core-identity`、`custom-certificates`、`custom-career`、`qb-cityhall`、`qb-garages`、
+> `qb-shops`、`qb-vehicleshop`、`custom-industry`。设计见
+> [`../server-design/14-identity-authority.md`](../server-design/14-identity-authority.md)，
+> 路线见 [`../plan/identity-authority/01-plan.md`](../plan/identity-authority/01-plan.md)。
+
+## 1. 一句话状态
+
+```bash
+cd T-CityLite.base
+python ../tools/dev/fivem_console.py "identity_status"
+python ../tools/dev/db_query.py "SELECT verb,COUNT(*) c FROM authority_audit GROUP BY verb"
+```
+
+期望：`Bus identity (12 methods)`、`identity_qualification` 行数稳定、`authority_audit` 有 backfill/reconcile 记录。
+
+## 2. 数据模型
+
+| 表 | 作用 | 唯一键 |
+|---|---|---|
+| `identity_office` | 公职任职（S6 才写；S1 保持 0 行） | `ref`；`(citizenid, active_branch)` |
+| `identity_qualification` | 资质/许可唯一真相 | `ref`；`(citizenid, qual_id)` |
+| `identity_org` | 组织实体（S3） | `org_id`；`job_name`/`gang_name` |
+| `identity_org_member` | 多归属成员行 | `ref`；`(org_id, citizenid)`；`(citizenid, active_primary)` |
+| `authority_audit` | 审计（context 只放计数/枚举） | `ref` |
+| `identity_skill_usage` | S5 日配额（按产出单位） | `(citizenid, skill_id, day)` |
+
+**投影**：`metadata.identity = { version, class, office, orgs, quals, licences, cert_status, updated_at }`。
+`licences` / `cert_status` 是 legacy 兼容派生，**唯一写者**是 `core-identity`；其他资源不得直接写。
+
+## 3. 状态机（qualification）
+
+| 当前 \ 动作 | grant | suspend | revoke | reinstate | expire |
+|---|---|---|---|---|---|
+| 无行 | insert active | reject | reject | reject | noop |
+| active | noop | suspended | revoked | noop | expired |
+| suspended | reject（use_reinstate） | noop | revoked | active（新 ref+evidence） | expired |
+| revoked | reject（use_reinstate） | reject | noop | active（新 ref+evidence） | noop |
+| expired | reject（use_reinstate） | reject | reject | active（新 ref+evidence） | noop |
+
+- `ref` 幂等：同 ref 同目标 → `duplicate`；同 ref 不同目标 → `ref_conflict`。
+- 过期：读时用 DB `NOW()` 判定；每日 reconcile 落 `expired`；`suspended + 过期` 一律按 `expired`。
+- 审计：`authority_audit.context_json` 只放 `from/to/qual_id`，不放 citizenid/姓名/车牌。
+
+## 4. 控制台命令（RCON / `fivem_console.py`）
+
+| 命令 | 用途 |
+|---|---|
+| `identity_backfill` | 重跑 legacy → qualification 回填（幂等） |
+| `identity_status [cid]` | 汇总/单角色状态 |
+| `identity_qual_list <cid>` | 列出资质（时间/issuer/ref） |
+| `identity_qual_grant <cid> <qual> <issuer> [ref] [expires]` | 授予；`expires` 用 `"YYYY-MM-DD HH:MM:SS"` |
+| `identity_qual_suspend/revoke <cid> <qual> <issuer> [reason]` | 暂停/吊销 |
+| `identity_qual_reinstate <cid> <qual> <issuer> [reason]` | 恢复（自动生成新 ref） |
+| `identity_org_list <cid>` | 组织成员 |
+| `identity_org_add/remove <cid> <org> ...` | 成员维护（S3） |
+| `identity_skill_backfill` | S5：给现有 `miner` job 补 `mining` 资质（幂等） |
+
+示例：
+
+```bash
+python tools/dev/fivem_console.py "identity_qual_list DXI50064"
+python tools/dev/fivem_console.py "identity_qual_grant DXI50064 mining hermes-test"
+python tools/dev/fivem_console.py "identity_qual_revoke DXI50064 drive.light hermes-test"
+```
+
+> 控制台 `identity_qual_revoke` **不会**移除背包里的实体驾照卡（它直连 identity 服务）；
+> 游戏内警察吊销走 `custom-certificates.RevokeLicense`，会同时收卡。测试时别把两者混为一谈。
+
+## 5. 各资源读什么（门禁矩阵）
+
+| 资源 | 读法 | 行为 |
+|---|---|---|
+| `qb-garages` | `metadata.identity.quals`（无投影回退 legacy） | 地面 unclaimed 放行；suspended/revoked/expired 拒绝；航空 `air.fixed/air.rotary` active |
+| `qb-vehicleshop` | 同上 | 购车/分期同 garage；unclaimed 地面放行 |
+| `qb-shops` | 同上 | 武器必须 `weapon=active`；unclaimed 拒绝 |
+| `qb-inventory`（attemptPurchase） | 同上 | 购买回包复验 requiredLicense（关掉吊销后仍可买） |
+| `custom-certificates` | 投影优先，无投影回退 legacy | 只做适配器；写走 identity |
+| `custom-career` | `ListQualifications` | `certs` 由 identity 派生，不再写 `players.certs` |
+| `custom-documents` | 投影 | 证件查验；`business` 已删除 |
+| `custom-storage` / `custom-industry` | `GetOrgMembership` | 先 identity，未命中/出错回退 legacy（S5 起 mining_co 严格 org） |
+
+## 6. 迁移与回滚
+
+| 版本 | 内容 |
+|---|---|
+| `v4.10` | identity_office / identity_qualification / authority_audit + 回填 |
+| `v4.11` | identity_org / identity_org_member + 种子/成员回填 |
+| `v4.12` | `(status, expires_at)` 索引 |
+| `v4.13` | `identity_skill_usage`（S5） |
+
+- 全部只 `CREATE TABLE/INDEX IF NOT EXISTS`；可连跑两次。
+- 回滚行为：`set identity_authority_mode "off"`（重启 `core-identity`）；数据表保留，不删。
+- **不要**手工删 `identity_qualification` 行来“重置”；先停服，或走 `identity_qual_*` 状态机。
+
+## 7. 启动与真机检查
+
+```bash
+# 仓库根
+.\start.cmd                 # Docker → MariaDB → FXServer
+python tools/dev/fivem_console.py "identity_status"
+```
+
+起服日志应有：
+
+```text
+[bus] 📦 Service registered: identity (12 methods)
+[core-identity] 组织种子：写入 25，失败 0
+[core-identity] 成员回填：角色 N，写入 M，失败 0
+[core-identity] 回填完成：角色 N，资质 M，新写入 0，失败 0
+```
+
+`0 SCRIPT ERROR`；玩家在线时 `metadata.identity` 必须非空（见 §8.1）。
+
+## 8. 故障排查
+
+### 8.1 在线玩家 `metadata.identity` 为空
+
+**症状**：手机/门禁走 legacy；`GetMetaData('identity')` 返回 `{}`。
+**根因**：qb-core 跨资源的 `SetMetaData` 是 callable table；旧守卫判 `function` → `no_setmetadata`；
+或 `ApplyOrgProjection` 用本地 `PlayerData` 快照二次写，把 quals 覆盖成只剩 orgs。
+**已修**：PR #628；`core-identity` 重启后 3 秒会补跑 `EnsurePlayer`。若仍空，检查是否还有别的资源在写 `metadata.identity`（只允许 projection.lua）。
+
+### 8.2 组织种子首启 `失败 1`
+
+并发启动时 `Db.Update` 可能瞬时失败；第二次起服恢复 25/0，行已在则无损失。不要改迁移。
+
+### 8.3 车库取不出飞机/车辆
+
+- `player_vehicles.mods` 为 NULL → `json.decode` 报错，回调中断。补 `mods='{}'`。
+- 车库类型/资质：航空只认 `air.fixed/air.rotary`；`Air Depot` 是**扣押场**（图标 68），不是机库。
+- 载具交易目前把成交车写进 `pillboxgarage`（所有类型）；飞机需手工/后续修复改到 `intairport`。
+
+### 8.4 市政厅买证失败
+
+- `suspended/revoked` 在扣费前拒绝（`license_*_use_reinstate`）。
+- 授权失败会退物 + 退款；看控制台 `[qb-cityhall] requestId failed item=... reason=...`。
+- 已持有实体卡时只补办，不再调 grant。
+
+### 8.5 武器店吊销后还能买
+
+购买回包必须复验 `requiredLicense`（S4b 已修 `qb-inventory`）；若复现，检查 `SetupShopItems` 是否仍丢 `requiredLicense`。
+
+## 9. 测试
+
+```bash
+cd T-CityLite.base
+uv run --with pytest python -m pytest tests/unit/layer3_business/test_identity_*.py tests/unit/layer3_business/test_cert_grant_paths.py tests/unit/layer3_business/test_inventory_guards.py -q
+uv run --with pytest python -m pytest tests/architecture -q
+```
+
+真机清单：`D:\桌面\T-City-实机测试清单.md`（S1–S4b）。手机 App：issue #629；S5：issue #543。
+
+## 10. 已知限制 / 后续
+
+- 手机「市政厅」App（#629）：身份卡、执照、签发记录；只读。
+- S5 平民技能门禁（#543）：`mining` 技能 + 日配额；现有 miner 需一次性回填。
+- `players.certs` 列保留到 P3；手机/quest 不再以它为权威。
+- `identity_office` 仍 0 行（S6 才写）。

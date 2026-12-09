@@ -2,13 +2,13 @@
 
 > 由 `python tools/docs_lifecycle.py --index` 生成。规范：[`standards/doc-lifecycle.md`](standards/doc-lifecycle.md)。
 
-**文档总数**：367 ｜ **已登记**：367 ｜ **未登记**：0
+**文档总数**：368 ｜ **已登记**：368 ｜ **未登记**：0
 
-**状态分布**：✅ active 205 ・ 🟡 draft 30 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 206 ・ 🟡 draft 30 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
-### identity（5）
+### identity（6）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
@@ -16,6 +16,7 @@
 | [计划：身份 / 公职 / 资质 —— 施工路线（S1–S8）](plan/identity-authority/01-plan.md) | plan | 🟡 draft | 2026-12-09 | 2027-06-30 |  | `docs/plan/identity-authority/01-plan.md` |
 | [施工 brief：身份 / 公职 / 资质（S1–S8）](plan/identity-authority/02-build-plan.md) | plan | 🟡 draft | 2026-12-09 | 2027-06-30 |  | `docs/plan/identity-authority/02-build-plan.md` |
 | [选型：身份 / 公职 / 资质 —— 重构 vs 投影](research/2026-12-identity-refactor-vs-projection.md) | research | 🟡 draft | 2026-12-06 | 2027-06-30 |  | `docs/research/2026-12-identity-refactor-vs-projection.md` |
+| [身份 / 公职 / 资质 — 运维手册](ops/identity-authority-operations.md) | runbook | ✅ active | 2026-12-09 | 2027-06-30 |  | `docs/ops/identity-authority-operations.md` |
 | [14 — 身份、公职与资质（Identity / Office / Qualification）](server-design/14-identity-authority.md) | spec | 🟡 draft | 2026-12-09 | 2027-06-30 | ★ | `docs/server-design/14-identity-authority.md` |
 
 ### economy（27）
