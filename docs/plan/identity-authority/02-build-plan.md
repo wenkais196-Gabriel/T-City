@@ -431,6 +431,26 @@ uv run --with pytest python -m pytest tests/unit/layer3_business/test_identity_s
 - 不改产业数值/周期。
 - 不打开「所有人无限采矿」；配额是硬要求。
 
+### S5 落地记录（2026-12-09）
+
+- core：`T-CityLite.base/resources/[system]/core-identity/server/skill_gate.lua`
+  提供 `Check` / `Consume` / `Usage` / `BackfillMiners`；`Consume` 的并发不变式是
+  `identity_skill_usage` 上一条 `INSERT ... ON DUPLICATE KEY UPDATE`，条件
+  `units + VALUES(units) <= limit` 在 SQL 里（不先读后写），affectedRows=0 即超限。
+- 配额：`Config.SkillDailyLimits = { ['mining.ore']=300, ['mining.bar']=150 }`，
+  convar `mining_daily_ore` / `mining_daily_bar` 覆盖；迁移
+  `v4.13_identity_skill_usage.sql`（主键 citizenid + skill_id + day）。
+- 回填：`BackfillMiners` 只扫 `job.name='miner'` 且没有 mining 行的角色，
+  issuer `migration:s5` / evidence `s5:backfill`；启动时跑一次，控制台
+  `identity_skill_backfill` 可重跑；审计 context 只放计数。
+- 门禁：`custom-mining` 的采矿/冶炼/配方回调改走 `service_identity_Can`
+  （`skill.mining`），产出前 `SkillConsume`；`custom-industry` 的 `mining_co`
+  改为 `kind='org'`，identity 明确 deny 不回退 job；cartel 保留 gang 回退。
+  identity 服务不可用时保留 S3 的 outage 兼容（配置里显式登记的 legacy `name`）。
+- 测试：`test_identity_skill_gate.py` + 两个探针；反向注入覆盖删门禁、
+  配额绕过 DB、UPSERT 去掉上限条件、白名单回退 job 四种回归。
+- 真机未验：采矿/冶炼产出的实际手感与配额跨重启（DB 派生逻辑已由假 Db 探针覆盖）。
+
 ---
 
 ## S6 — 公职 office + 安全分支

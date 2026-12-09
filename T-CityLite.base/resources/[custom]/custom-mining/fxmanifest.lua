@@ -10,6 +10,7 @@ version '1.0.0'
 shared_scripts { 'config.lua' }
 server_scripts {
     '@core-framework/bus.lua',
+    'server/identity_gate.lua',
     'server/main.lua',
     'server/smelter.lua',
 }

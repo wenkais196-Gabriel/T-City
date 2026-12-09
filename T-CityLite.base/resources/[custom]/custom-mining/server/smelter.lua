@@ -20,9 +20,8 @@ RegisterNetEvent('mining:server:smeltOre', function(recipeId)
     local Player = QBCore.Functions.GetPlayer(src)
     if not Player then return end
 
-    -- 1. 职业校验
-    local job = Player.PlayerData.job
-    if not job or job.name ~= 'miner' then
+    -- 1. 技能校验（S5）：与采矿同一项 mining 资质，不再要求 job=miner。
+    if not MiningIdentityGate.Allowed(src) then
         feedback(src, _L(src, 'mining_smelter_staff_only'), 'error')
         return
     end
@@ -44,6 +43,19 @@ RegisterNetEvent('mining:server:smeltOre', function(recipeId)
                 ('原料不足: 需要 %d x %s'):format(input.count, input.label), 'error')
             return
         end
+    end
+
+    -- 3b. 日配额（S5）：按产出单位记账；超限不扣原料。
+    local citizenid = Player.PlayerData.citizenid
+    local quotaOk, quotaReason, used, limit = MiningIdentityGate.Consume(
+        citizenid, 'mining.bar', recipe.output.count)
+    if not quotaOk then
+        if quotaReason == 'daily_limit' then
+            feedback(src, _L(src, 'mining_smelt_daily_limit', used or 0, limit or 0), 'error')
+        else
+            feedback(src, _L(src, 'mining_quota_unavailable'), 'error')
+        end
+        return
     end
 
     -- 4. 消耗原料
@@ -84,7 +96,7 @@ end)
 -- ==============================================================
 QBCore.Functions.CreateCallback('mining:server:getSmeltRecipes', function(source, cb)
     local Player = QBCore.Functions.GetPlayer(source)
-    if not Player or not Player.PlayerData.job or Player.PlayerData.job.name ~= 'miner' then
+    if not Player or not MiningIdentityGate.Allowed(source) then
         cb({}); return
     end
     cb(Config.Mining.SmeltRecipes)

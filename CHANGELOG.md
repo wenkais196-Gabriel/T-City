@@ -19,6 +19,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(identity): S5 平民技能门禁 + 每日产出配额（#543，core）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/server/skill_gate.lua`：
+    `Check` 按 `IdentityQualification.Get` 判断 active（missing/suspended/revoked 拒绝）；
+    `Consume` 用 `identity_skill_usage` 的一条原子 UPSERT 扣当天配额，条件
+    `units + VALUES(units) <= limit` 写在 SQL 里，超限不增加（affectedRows=0 即
+    `daily_limit`）；`Usage` 读当天用量；`BackfillMiners` 给 `job.name='miner'`
+    且没有 mining 行的角色授予 `mining`（issuer `migration:s5` / evidence `s5:backfill`），
+    幂等、可重跑、审计只放计数。
+  - `Config.SkillDailyLimits`：采矿 300 单位/日、冶炼 150 单位/日（Q2=A），
+    convar `mining_daily_ore` / `mining_daily_bar` 可覆盖；配额由 DB 派生，跨重启不清零。
+  - 策略表新增 `skill.mining`；`Bus.Identity` 新增 `Can` / `SkillUsage` /
+    `SkillConsume`；控制台新增 `identity_skill_backfill`。
+  - 迁移 `T-CityLite.base/migrations/v4.13_identity_skill_usage.sql` 只建
+    `identity_skill_usage`（主键 citizenid + skill_id + day），fixture 与
+    `service_contracts.json` 同步。
+- feat(mining): S5 采矿/冶炼改技能门禁（#543，adapters）
+  - `custom-mining` 删除 `job.name == 'miner'` 硬门禁：采矿、冶炼与配方回调统一走
+    `exports['core-identity']:service_identity_Can(src, 'skill.mining', ...)`，
+    调用失败 fail closed；产出/冶炼前按单位扣 `mining.ore` / `mining.bar` 日配额，
+    超限不产出、不扣原料。
+  - `custom-industry` 的 `mining_co` 白名单改为 `kind='org'`：identity 明确回答
+    不是成员即拒绝，不回退 job；cartel 保留 gang 回退；identity 服务不可用时
+    保留 S3 的 outage 兼容（只认配置里显式登记的 legacy `name`）。
+  - 文案改为「需要采矿技能」，新增采矿/冶炼配额提示；探针
+    `test_identity_skill_gate.py` + 四条反向注入覆盖门禁、配额持久化、
+    上限条件与 industry 回退。
 - fix(identity): 在线玩家 metadata.identity 在启动/自动重连时为空（S4b 真机取证）
   - `IdentityProjection.Apply` 不再只认 `type(SetMetaData) == 'function'`：qb-core 跨资源的
     `Player.Functions.SetMetaData` 是带 `__call` 的代理表，旧守卫直接 `no_setmetadata`，

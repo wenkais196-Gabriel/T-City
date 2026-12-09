@@ -422,16 +422,27 @@ if SCENARIO == 'identity_hit' then
         member == true and level == 3,
         ('member=%s level=%s'):format(tostring(member), tostring(level)))
 elseif SCENARIO == 'identity_miss' then
+    -- S5（#543，Q3=A）：mining_co 以 identity 的回答为准，identity 说不是成员
+    -- 就不能靠 job=miner 拿回访问权。
     local member, level = IndustryAccess.OrgMembership(player, 'mining_co')
-    check('industry_identity_miss_falls_back_to_legacy',
-        member == true and level == 4,
+    check('industry_org_identity_miss_denies_even_for_miner_job',
+        member == false and level == 0,
         ('member=%s level=%s'):format(tostring(member), tostring(level)))
     player.PlayerData.job = { name = 'taxi', grade = { level = 4 } }
     local denied = IndustryAccess.OrgMembership(player, 'mining_co')
     check('industry_legacy_deny_still_denies', denied == false, tostring(denied))
 elseif SCENARIO == 'identity_error' then
+    -- identity 服务不可用（未启动/重启中）没有可信回答，保留 S3 的 legacy 回退。
     local member, level = IndustryAccess.OrgMembership(player, 'mining_co')
     check('industry_identity_error_falls_back_to_legacy',
+        member == true and level == 4,
+        ('member=%s level=%s'):format(tostring(member), tostring(level)))
+elseif SCENARIO == 'cartel_identity_miss' then
+    -- cartel 保持 gang 兼容：identity 未命中时仍按 gang 回退。
+    player.PlayerData.job = { name = 'unemployed', grade = { level = 0 } }
+    player.PlayerData.gang = { name = 'cartel', grade = { level = 4 } }
+    local member, level = IndustryAccess.OrgMembership(player, 'cartel')
+    check('industry_cartel_identity_miss_falls_back_to_gang',
         member == true and level == 4,
         ('member=%s level=%s'):format(tostring(member), tostring(level)))
 else
@@ -465,7 +476,10 @@ def test_storage_can_access_prefers_identity_and_falls_back(tmp_path, scenario):
     )
 
 
-@pytest.mark.parametrize("scenario", ["identity_hit", "identity_miss", "identity_error"])
+@pytest.mark.parametrize(
+    "scenario",
+    ["identity_hit", "identity_miss", "identity_error", "cartel_identity_miss"],
+)
 def test_industry_org_membership_prefers_identity_and_falls_back(tmp_path, scenario):
     _run_harness(
         tmp_path, "industry", INDUSTRY_HARNESS, INDUSTRY_ACCESS, INDUSTRY_CONFIG, scenario
@@ -494,25 +508,25 @@ def test_storage_reverse_injection_identity_deny_breaks_legacy(tmp_path):
     assert "identity_miss_falls_back_to_legacy_allow" in failed_names(data)
 
 
-def test_industry_reverse_injection_identity_deny_breaks_legacy(tmp_path):
+def test_industry_reverse_injection_identity_deny_breaks_gang_fallback(tmp_path):
+    """把 cartel 的 identity deny 也当硬拒绝后，gang 回退用例必须红（S5 只收紧 org 型）。"""
     old = (
-        "    if identityOk and type(identityMembership) == 'table' "
-        "and identityMembership.member == true then\n"
-        "        return true, tonumber(identityMembership.level) or 0\n"
-        "    end"
+        "        if def.kind == 'org' then\n"
+        "            return false, 0\n"
+        "        end\n"
     )
     new = (
-        "    if identityOk and type(identityMembership) == 'table' then\n"
-        "        return identityMembership.member == true, tonumber(identityMembership.level) or 0\n"
-        "    end"
+        "        if def.kind == 'org' or def.kind == 'gang' then\n"
+        "            return false, 0\n"
+        "        end\n"
     )
     mutant = write_mutant_file(INDUSTRY_ACCESS, tmp_path / "access_mutant.lua", old, new)
     harness = tmp_path / "industry_reverse.lua"
     harness.write_text(INDUSTRY_HARNESS, encoding="utf-8")
-    proc = run_probe_process(harness, mutant, INDUSTRY_CONFIG, "identity_miss")
+    proc = run_probe_process(harness, mutant, INDUSTRY_CONFIG, "cartel_identity_miss")
     data = parse_probe(proc)
-    assert data["ok"] is False, "identity deny 直接拒绝后 legacy 回退用例仍然绿"
-    assert "industry_identity_miss_falls_back_to_legacy" in failed_names(data)
+    assert data["ok"] is False, "cartel 的 gang 回退被硬拒绝后，用例仍然绿"
+    assert "industry_cartel_identity_miss_falls_back_to_gang" in failed_names(data)
 
 
 # ---------------------------------------------------------------------------
@@ -535,4 +549,7 @@ def test_industry_reads_identity_and_keeps_legacy_fallback():
     assert re.search(r"pcall\s*\(", text), "identity 调用必须 pcall 包裹（服务未就绪要回退）"
     assert "def.kind == 'job'" in text and "def.kind == 'gang'" in text, (
         "custom-industry 丢了 legacy job/gang 判定"
+    )
+    assert "def.kind == 'org'" in text, (
+        "custom-industry 缺少 org 型白名单的 identity 硬判定"
     )
