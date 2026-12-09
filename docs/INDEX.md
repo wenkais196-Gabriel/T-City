@@ -2,19 +2,20 @@
 
 > 由 `python tools/docs_lifecycle.py --index` 生成。规范：[`standards/doc-lifecycle.md`](standards/doc-lifecycle.md)。
 
-**文档总数**：373 ｜ **已登记**：373 ｜ **未登记**：0
+**文档总数**：374 ｜ **已登记**：374 ｜ **未登记**：0
 
-**状态分布**：✅ active 210 ・ 🟡 draft 31 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
+**状态分布**：✅ active 210 ・ 🟡 draft 32 ・ 🔍 review 0 ・ 📌 final 78 ・ ♻️ superseded 3 ・ 📦 archived 51
 
 ## 按系统
 
-### identity（6）
+### identity（7）
 
 | 文档 | 类型 | 状态 | 更新 | 复审 | SoT | 路径 |
 |---|---|---|---|---|---|---|
 | [角色与出生 · UX 设计](client/ux/modules/identity.md) | manual | ✅ active | 2026-11-11 | 2027-02-28 |  | `docs/client/ux/modules/identity.md` |
 | [计划：身份 / 公职 / 资质 —— 施工路线（S1–S8）](plan/identity-authority/01-plan.md) | plan | 🟡 draft | 2026-12-09 | 2027-06-30 |  | `docs/plan/identity-authority/01-plan.md` |
 | [施工 brief：身份 / 公职 / 资质（S1–S8）](plan/identity-authority/02-build-plan.md) | plan | 🟡 draft | 2026-12-09 | 2027-06-30 |  | `docs/plan/identity-authority/02-build-plan.md` |
+| [设计稿：飞行员执照首次发照考试（S9）](plan/identity-authority/03-pilot-license-exam.md) | plan | 🟡 draft | 2026-12-09 | 2027-06-30 |  | `docs/plan/identity-authority/03-pilot-license-exam.md` |
 | [选型：身份 / 公职 / 资质 —— 重构 vs 投影](research/2026-12-identity-refactor-vs-projection.md) | research | 🟡 draft | 2026-12-06 | 2027-06-30 |  | `docs/research/2026-12-identity-refactor-vs-projection.md` |
 | [身份 / 公职 / 资质 — 运维手册](ops/identity-authority-operations.md) | runbook | ✅ active | 2026-12-09 | 2027-06-30 |  | `docs/ops/identity-authority-operations.md` |
 | [14 — 身份、公职与资质（Identity / Office / Qualification）](server-design/14-identity-authority.md) | spec | 🟡 draft | 2026-12-09 | 2027-06-30 | ★ | `docs/server-design/14-identity-authority.md` |
