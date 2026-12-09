@@ -301,6 +301,13 @@ ON DUPLICATE KEY UPDATE
     `status` = VALUES(`status`)
 ]]
 
+local SQL_ORG_SELECT = [[
+SELECT `org_id`, `label`, `type`, `job_name`, `gang_name`, `status`
+FROM `identity_org`
+WHERE `org_id` = ?
+LIMIT 1
+]]
+
 local SQL_MEMBER_SELECT = [[
 SELECT `id`, `ref`, `org_id`, `citizenid`, `post`, `rank_name`, `status`,
        `joined_at`, `left_at`, `is_primary`
@@ -717,6 +724,75 @@ function IdentityOrg.BackfillMembers(reason)
     end
 
     return summary, firstError
+end
+
+---单条组织种子 upsert（S6：agency org 独立回填，不进 Config.Orgs）。
+---@param seed table { org_id, label, type, jobs?, job_name?, gang?, gang_name?, parent_org_id?, status? }
+---@return number|nil affected, string|nil err
+function IdentityOrg.UpsertSeed(seed)
+    if type(seed) ~= 'table' or type(seed.org_id) ~= 'string' or seed.org_id == '' then
+        return nil, 'bad_seed'
+    end
+    return Db.Update(SQL_ORG_UPSERT, {
+        seed.org_id,
+        seed.label or seed.org_id,
+        seed.type or 'agency',
+        seed.job_name or '',
+        seed.gang_name or '',
+        seed.parent_org_id or '',
+        seed.status or 'active',
+    })
+end
+
+---读组织行（office 绑定校验用）。未命中返回 nil, nil。
+---@param orgId string
+---@return table|nil row, string|nil err
+function IdentityOrg.GetOrg(orgId)
+    if type(orgId) ~= 'string' or orgId == '' then
+        return nil, nil
+    end
+    return Db.Single(SQL_ORG_SELECT, { orgId })
+end
+
+---读成员行（office 绑定校验用）。未命中返回 nil, nil。
+---@param citizenid string
+---@param orgId string
+---@return table|nil row, string|nil err
+function IdentityOrg.GetMemberRow(citizenid, orgId)
+    if type(citizenid) ~= 'string' or citizenid == ''
+        or type(orgId) ~= 'string' or orgId == '' then
+        return nil, nil
+    end
+    return Db.Single(SQL_MEMBER_SELECT, { orgId, citizenid })
+end
+
+---幂等写一条成员关系（office 任命/恢复用，不要求 org 在 seedList 里）。
+---状态机与 SyncFromPlayer 共用 PlanMemberTransition：left→active 必须新 ref。
+---@param citizenid string
+---@param orgId string
+---@param desired table { status, post, rank_name, is_primary }
+---@param prefix string
+---@return number|nil affected, string|nil err
+function IdentityOrg.EnsureMember(citizenid, orgId, desired, prefix)
+    if type(citizenid) ~= 'string' or citizenid == '' then
+        return nil, 'bad_citizenid'
+    end
+    if type(orgId) ~= 'string' or orgId == '' then
+        return nil, 'bad_org'
+    end
+    return upsertMembership(citizenid, orgId, desired, prefix or 'office')
+end
+
+---把成员关系置 left（office remove/expire 用）。不删行，资产仍归 org。
+---@param citizenid string
+---@param orgId string
+---@return number|nil affected, string|nil err
+function IdentityOrg.LeaveMember(citizenid, orgId)
+    if type(citizenid) ~= 'string' or citizenid == ''
+        or type(orgId) ~= 'string' or orgId == '' then
+        return nil, 'bad_request'
+    end
+    return Db.Update(SQL_MEMBER_LEAVE_BY_ORG, { citizenid, orgId })
 end
 
 ---玩家是否属于 orgId。DB 命中直接返回；未命中回退 job/gang 与种子映射匹配。

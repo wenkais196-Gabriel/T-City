@@ -26,8 +26,9 @@ end
 ---@param player table QBCore player object
 ---@param qualifications table[]|nil DB 中的 qualification 行
 ---@param memberships table[]|nil 组织成员行（S3；nil = 不写 orgs）
+---@param office table|nil identity_office 的有效行（S6；nil = 没有可用公职）
 ---@return boolean ok, string|nil reason
-function IdentityProjection.Apply(player, qualifications, memberships)
+function IdentityProjection.Apply(player, qualifications, memberships, office)
     if type(player) ~= 'table' then
         return false, 'no_player'
     end
@@ -42,7 +43,7 @@ function IdentityProjection.Apply(player, qualifications, memberships)
         job = player.PlayerData.job
     end
 
-    local projection = IdentityCore.BuildProjection(job, qualifications)
+    local projection = IdentityCore.BuildProjection(job, qualifications, office)
     if type(memberships) == 'table' and type(IdentityCore.BuildProjectionOrgs) == 'function' then
         projection.orgs = IdentityCore.BuildProjectionOrgs(memberships)
     end

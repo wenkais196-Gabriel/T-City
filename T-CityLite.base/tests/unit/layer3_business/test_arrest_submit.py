@@ -163,7 +163,8 @@ def test_arrest_submit_is_gated_and_audited():
     block = arrest_block()
     src = read(POLICE / "server/p2_system.lua")
     assert "exports('ArrestSubmit', ArrestSubmit)" in src
-    assert "PolicePolicy.Can(actor, 'arrest.create')" in block
+    # S6：辖区按目标玩家坐标解析，第三个参数是目标 PlayerData（离线时回退 actor）。
+    assert "PolicePolicy.Can(actor, 'arrest.create', targetData)" in block
     assert "QBCore.Functions.GetPlayerByCitizenId(target)" in block
     assert "citizen_offline" in block
     assert "auditPlayer(actor.citizenid, 'arrest.register', target, auditDetail)" in block

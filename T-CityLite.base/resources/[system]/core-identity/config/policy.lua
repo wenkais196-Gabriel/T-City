@@ -22,24 +22,35 @@ Config.ActorOffice = {
     judge = { branch = 'legal', agency = 'court', jurisdiction = 'state' },
 }
 
+-- S6（#544）：安全分支三家 agency + 五个执法 verb。
+-- 辖区列表是「这个动词允许的辖区集合」；office 自己的 jurisdiction 还要与
+-- 目标 region 一致（LSPD 只在 city、LSSD 只在 county）。FIB 规则带
+-- legal_basis={fib='federal'}：没有 ctx.legal_basis 时 fail-closed，有 federal
+-- 时跳过辖区（S7 才接联邦罪名）。
+local SECURITY_OFFICE = {
+    branch = 'security',
+    agencies = { 'lspd', 'lssd', 'fib' },
+    min_rank = 1,
+    duty = true,
+    jurisdictions = { 'city', 'county' },
+    legal_basis = { fib = 'federal' },
+}
+
 Config.Policy = {
     ['police.arrest'] = {
-        office = {
-            branch = 'security',
-            agencies = { 'lspd' },
-            min_rank = 1,
-            duty = true,
-            jurisdictions = { 'city' },
-        },
+        office = SECURITY_OFFICE,
     },
     ['police.cite'] = {
-        office = {
-            branch = 'security',
-            agencies = { 'lspd' },
-            min_rank = 1,
-            duty = true,
-            jurisdictions = { 'city' },
-        },
+        office = SECURITY_OFFICE,
+    },
+    ['police.search'] = {
+        office = SECURITY_OFFICE,
+    },
+    ['police.impound'] = {
+        office = SECURITY_OFFICE,
+    },
+    ['police.evidence'] = {
+        office = SECURITY_OFFICE,
     },
     ['justice.sentence'] = {
         office = {

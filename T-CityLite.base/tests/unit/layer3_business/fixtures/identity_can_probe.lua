@@ -1,13 +1,11 @@
--- identity_can_probe.lua — S2（#540）core-identity Can()/策略表/影子对照探针
+-- identity_can_probe.lua — S2（#540）/ S6（#544）core-identity Can() 探针
 --
 -- 用法:
 --   lua5.4 identity_can_probe.lua <core-identity 资源目录>
 --
--- 做法：不复制实现，真加载 config.lua + config/policy.lua + server/identity.lua
--- + server/can.lua。can.lua 按契约只放纯函数（无 FiveM / MySQL / 事件依赖），
--- 所以 lua5.4 可以直接跑。
--- shadow.lua 依赖 FiveM 与 MySQL，不在这里加载；它的 pcall / 审计 / 无 PII
--- 由 test_identity_can.py 的静态契约检查。
+-- 做法：不复制实现，真加载 config.lua + config/agencies.lua + config/policy.lua
+-- + server/identity.lua + server/can.lua。can.lua 按契约只放纯函数
+-- （无 FiveM / MySQL / 事件依赖），所以 lua5.4 可以直接跑。
 -- 输出最后一行 JSON：{ ok, failed, results = [{ name, ok, detail }] }。
 
 local RESOURCE = arg[1]
@@ -23,6 +21,7 @@ local function loadSource(relative)
 end
 
 loadSource('config.lua')
+loadSource('config/agencies.lua')
 loadSource('config/policy.lua')
 loadSource('server/identity.lua')
 loadSource('server/can.lua')
@@ -55,8 +54,33 @@ local function makePlayerData(jobName, grade, onduty, metadata)
     }
 end
 
-local function makeActor(jobName, grade, onduty, metadata, projection)
-    return IdentityCore.ResolveActor(makePlayerData(jobName, grade, onduty, metadata), projection)
+---projection = { office = {...} } 的简写；rank 可省略，走 rank_name 映射。
+local function officeProjection(agency, rankName, rank, status, jurisdiction, expiresAt)
+    return {
+        class = 'public_office',
+        office = {
+            office_id = 1,
+            ref = 'probe:office:1',
+            branch = 'security',
+            agency = agency,
+            rank = rank,
+            rank_name = rankName,
+            status = status or 'active',
+            jurisdiction = jurisdiction,
+            expires_at = expiresAt,
+        },
+    }
+end
+
+local function makeActor(jobName, grade, onduty, metadata, projection, dutyOverride)
+    return IdentityCore.ResolveActor(
+        makePlayerData(jobName, grade, onduty, metadata), projection, dutyOverride)
+end
+
+local function lspdActor(rank, onduty, status, jurisdiction)
+    return makeActor('police', rank, onduty, {}, officeProjection(
+        'lspd', IdentityCore.RankName('lspd', rank) or 'Officer',
+        rank, status or 'active', jurisdiction or 'city'))
 end
 
 local function can(actorValue, verb, ctx, policy)
@@ -76,7 +100,65 @@ local function expectDecision(name, actorValue, verb, ctx, expectedDecision, exp
 end
 
 -- ==============================================================
--- 1. 策略表形状（声明式数据，五个 verb，不多不少）
+-- 1. agency 配置 / rank / 辖区（S6）
+-- ==============================================================
+
+local agencies = type(Config) == 'table' and type(Config.Agencies) == 'table'
+    and Config.Agencies or {}
+
+check('agencies_has_exactly_three_security_agencies',
+    agencies.lspd ~= nil and agencies.lssd ~= nil and agencies.fib ~= nil
+        and agencies.lspd.branch == 'security'
+        and agencies.lssd.branch == 'security'
+        and agencies.fib.branch == 'security',
+    ('agencies=%s'):format(tostring(agencies)))
+
+check('agency_orgs_are_lspd_job_and_lssd_fib_agency',
+    agencies.lspd.org == 'lspd' and agencies.lspd.org_type == 'job'
+        and agencies.lssd.org == 'lssd' and agencies.lssd.org_type == 'agency'
+        and agencies.fib.org == 'fib' and agencies.fib.org_type == 'agency',
+    ('lspd=%s lssd=%s fib=%s'):format(
+        tostring(agencies.lspd and agencies.lspd.org_type),
+        tostring(agencies.lssd and agencies.lssd.org_type),
+        tostring(agencies.fib and agencies.fib.org_type)))
+
+check('agency_rank_ladders_are_0_to_4',
+    #agencies.lspd.ranks == 5 and #agencies.lssd.ranks == 5 and #agencies.fib.ranks == 5
+        and IdentityCore.ResolveRank('lspd', 'Recruit') == 0
+        and IdentityCore.ResolveRank('lspd', 'Sergeant') == 2
+        and IdentityCore.ResolveRank('lspd', 'Chief') == 4
+        and IdentityCore.ResolveRank('lssd', 'Sheriff') == 4
+        and IdentityCore.ResolveRank('fib', 'SAC') == 4
+        and IdentityCore.ResolveRank('fib', 'Bogus') == nil,
+    ('lspd_sergeant=%s fib_bogus=%s'):format(
+        tostring(IdentityCore.ResolveRank('lspd', 'Sergeant')),
+        tostring(IdentityCore.ResolveRank('fib', 'Bogus'))))
+
+check('jurisdiction_maps_region_ids',
+    IdentityCore.JurisdictionForRegion('south_ls') == 'city'
+        and IdentityCore.JurisdictionForRegion('central_ls') == 'city'
+        and IdentityCore.JurisdictionForRegion('sandy') == 'county'
+        and IdentityCore.JurisdictionForRegion('paleto') == 'county'
+        and IdentityCore.JurisdictionForRegion('city_wide') == 'city'
+        and IdentityCore.JurisdictionForRegion('city') == 'city'
+        and IdentityCore.JurisdictionForRegion('county') == 'county'
+        and IdentityCore.JurisdictionForRegion('atlantis') == 'city'
+        and IdentityCore.JurisdictionForRegion(nil) == nil,
+    ('south_ls=%s sandy=%s unknown=%s nil=%s'):format(
+        tostring(IdentityCore.JurisdictionForRegion('south_ls')),
+        tostring(IdentityCore.JurisdictionForRegion('sandy')),
+        tostring(IdentityCore.JurisdictionForRegion('atlantis')),
+        tostring(IdentityCore.JurisdictionForRegion(nil))))
+
+check('agency_legal_basis_is_federal_only_for_fib',
+    type(Config.LegalBasis) == 'table'
+        and Config.LegalBasis.fib == 'federal'
+        and Config.LegalBasis.lspd == nil
+        and Config.LegalBasis.lssd == nil,
+    ('fib=%s'):format(tostring(Config.LegalBasis and Config.LegalBasis.fib)))
+
+-- ==============================================================
+-- 2. 策略表形状（声明式数据；S6 起九个 verb）
 -- ==============================================================
 
 local policy = type(Config) == 'table' and type(Config.Policy) == 'table'
@@ -86,37 +168,48 @@ local policyVerbs = {}
 for verb in pairs(policy) do policyVerbs[#policyVerbs + 1] = verb end
 table.sort(policyVerbs)
 
-check('policy_has_exactly_six_verbs',
-    #policyVerbs == 6
-        and policyVerbs[1] == 'cert.issue'
-        and policyVerbs[2] == 'document.verify'
-        and policyVerbs[3] == 'justice.sentence'
-        and policyVerbs[4] == 'police.arrest'
-        and policyVerbs[5] == 'police.cite'
-        and policyVerbs[6] == 'skill.mining',
+local expectedVerbs = {
+    'cert.issue',
+    'document.verify',
+    'justice.sentence',
+    'police.arrest',
+    'police.cite',
+    'police.evidence',
+    'police.impound',
+    'police.search',
+    'skill.mining',
+}
+check('policy_has_exactly_nine_verbs',
+    #policyVerbs == #expectedVerbs,
     ('verbs=%s'):format(table.concat(policyVerbs, ',')))
+for index, verb in ipairs(expectedVerbs) do
+    check('policy_verb_' .. index .. '_is_' .. verb:gsub('%.', '_'),
+        policyVerbs[index] == verb,
+        ('got=%s want=%s'):format(tostring(policyVerbs[index]), verb))
+end
 
-local arrestRule = policy['police.arrest'] or {}
-local arrestOffice = arrestRule.office or {}
-check('policy_arrest_is_security_lspd_rank1_duty_city',
-    arrestOffice.branch == 'security'
-        and hasValue(arrestOffice.agencies, 'lspd')
-        and tonumber(arrestOffice.min_rank) == 1
-        and arrestOffice.duty == true
-        and hasValue(arrestOffice.jurisdictions, 'city'),
-    ('branch=%s agencies=%s min_rank=%s duty=%s'):format(
-        tostring(arrestOffice.branch), tostring(arrestOffice.agencies and #arrestOffice.agencies or 0),
-        tostring(arrestOffice.min_rank), tostring(arrestOffice.duty)))
-
-local citeOffice = (policy['police.cite'] or {}).office or {}
-check('policy_cite_matches_arrest_requirements',
-    citeOffice.branch == 'security'
-        and hasValue(citeOffice.agencies, 'lspd')
-        and tonumber(citeOffice.min_rank) == 1
-        and citeOffice.duty == true
-        and hasValue(citeOffice.jurisdictions, 'city'),
-    ('branch=%s min_rank=%s duty=%s'):format(
-        tostring(citeOffice.branch), tostring(citeOffice.min_rank), tostring(citeOffice.duty)))
+for _, verb in ipairs({
+    'police.arrest', 'police.cite', 'police.search',
+    'police.impound', 'police.evidence',
+}) do
+    local office = (policy[verb] or {}).office or {}
+    check('policy_' .. verb:gsub('%.', '_') .. '_is_security_three_agencies',
+        office.branch == 'security'
+            and hasValue(office.agencies, 'lspd')
+            and hasValue(office.agencies, 'lssd')
+            and hasValue(office.agencies, 'fib')
+            and tonumber(office.min_rank) == 1
+            and office.duty == true
+            and hasValue(office.jurisdictions, 'city')
+            and hasValue(office.jurisdictions, 'county')
+            and type(office.legal_basis) == 'table'
+            and office.legal_basis.fib == 'federal',
+        ('branch=%s agencies=%s min_rank=%s duty=%s legal=%s'):format(
+            tostring(office.branch),
+            tostring(office.agencies and #office.agencies or 0),
+            tostring(office.min_rank), tostring(office.duty),
+            tostring(office.legal_basis and office.legal_basis.fib)))
+end
 
 local sentenceOffice = (policy['justice.sentence'] or {}).office or {}
 check('policy_sentence_is_legal_court_rank2_state_without_duty',
@@ -156,38 +249,58 @@ check('policy_document_verify_matches_police',
         tostring(verifyOffice.duty)))
 
 -- ==============================================================
--- 2. ResolveActor：D11 瞬态视图（job → office，不写库）
+-- 3. ResolveActor：office 只认投影；job 派生降级为 legacy 影子
 -- ==============================================================
 
 local policeActor = makeActor('police', 3, true)
-check('resolve_police_derives_security_lspd_city',
+check('resolve_police_without_projection_is_legacy',
     type(policeActor) == 'table'
         and type(policeActor.office) == 'table'
-        and policeActor.office.branch == 'security'
+        and policeActor.office.source == 'legacy'
         and policeActor.office.agency == 'lspd'
         and policeActor.office.rank == 3
-        and policeActor.office.status == 'active'
-        and policeActor.office.jurisdiction == 'city'
         and policeActor.duty == true
-        and policeActor.class == 'public_office'
         and policeActor.job == 'police',
-    ('office=%s duty=%s class=%s'):format(
-        type(policeActor) == 'table' and type(policeActor.office) or 'nil',
-        type(policeActor) == 'table' and tostring(policeActor.duty) or 'nil',
-        type(policeActor) == 'table' and tostring(policeActor.class) or 'nil'))
+    ('office_source=%s agency=%s rank=%s'):format(
+        policeActor.office and tostring(policeActor.office.source) or 'nil',
+        policeActor.office and tostring(policeActor.office.agency) or 'nil',
+        policeActor.office and tostring(policeActor.office.rank) or 'nil'))
 
 local judgeActor = makeActor('judge', 2, false)
-check('resolve_judge_derives_legal_court_state',
+check('resolve_judge_without_projection_is_legacy',
     type(judgeActor) == 'table'
         and type(judgeActor.office) == 'table'
-        and judgeActor.office.branch == 'legal'
+        and judgeActor.office.source == 'legacy'
         and judgeActor.office.agency == 'court'
         and judgeActor.office.rank == 2
         and judgeActor.office.jurisdiction == 'state'
         and judgeActor.duty == false,
-    ('office=%s duty=%s'):format(
-        type(judgeActor) == 'table' and tostring(judgeActor.office) or 'nil',
-        type(judgeActor) == 'table' and tostring(judgeActor.duty) or 'nil'))
+    ('office_source=%s agency=%s'):format(
+        judgeActor.office and tostring(judgeActor.office.source) or 'nil',
+        judgeActor.office and tostring(judgeActor.office.agency) or 'nil'))
+
+local projectedActor = makeActor('police', 0, false, {}, officeProjection(
+    'lspd', 'Sergeant', nil, 'active', 'city'))
+check('resolve_projection_office_maps_rank_name_to_level',
+    type(projectedActor.office) == 'table'
+        and projectedActor.office.source == 'projection'
+        and projectedActor.office.rank == 2
+        and projectedActor.office.rank_name == 'Sergeant'
+        and projectedActor.office.rank_error == nil
+        and projectedActor.class == 'public_office',
+    ('rank=%s rank_error=%s source=%s'):format(
+        tostring(projectedActor.office and projectedActor.office.rank),
+        tostring(projectedActor.office and projectedActor.office.rank_error),
+        tostring(projectedActor.office and projectedActor.office.source)))
+
+local unknownRankActor = makeActor('police', 0, false, {}, officeProjection(
+    'lspd', 'Bogus', nil, 'active', 'city'))
+check('resolve_projection_unknown_rank_is_flagged',
+    type(unknownRankActor.office) == 'table'
+        and unknownRankActor.office.rank == nil
+        and unknownRankActor.office.rank_error == 'unknown_rank',
+    ('rank_error=%s'):format(
+        tostring(unknownRankActor.office and unknownRankActor.office.rank_error)))
 
 local civilianActor = makeActor('unemployed', 0, false)
 check('resolve_civilian_has_no_office',
@@ -196,16 +309,15 @@ check('resolve_civilian_has_no_office',
         and civilianActor.class == 'civilian'
         and civilianActor.duty == false,
     ('office=%s class=%s'):format(
-        type(civilianActor) == 'table' and tostring(civilianActor.office) or 'nil',
-        type(civilianActor) == 'table' and tostring(civilianActor.class) or 'nil'))
+        tostring(civilianActor.office), tostring(civilianActor.class)))
 
-local projectedActor = makeActor('unemployed', 0, false, {}, {
+local projectedClass = makeActor('unemployed', 0, false, {}, {
     class = 'public_office',
     quals = { ['drive.light'] = { status = 'active', kind = 'permit' } },
 })
 check('resolve_projection_class_is_preferred',
-    projectedActor.class == 'public_office',
-    ('class=%s'):format(tostring(projectedActor.class)))
+    projectedClass.class == 'public_office',
+    ('class=%s'):format(tostring(projectedClass.class)))
 
 local prefixedActor = makeActor('unemployed', 0, false, {
     cert_status = { driver = 'revoked' },
@@ -239,70 +351,140 @@ check('resolve_empty_table_is_safe',
     okEmptyActor and type(emptyActor) == 'table' and emptyActor.office == nil,
     'ok=' .. tostring(okEmptyActor))
 
+-- Q4=A：服务端缓存注入的 duty 覆盖 job.onduty。
+local overrideActor = makeActor('police', 3, false, {}, officeProjection(
+    'lspd', 'Lieutenant', 3, 'active', 'city'), true)
+check('resolve_duty_override_beats_job_projection',
+    overrideActor.duty == true,
+    ('duty=%s'):format(tostring(overrideActor.duty)))
+local overrideOff = makeActor('police', 3, true, {}, officeProjection(
+    'lspd', 'Lieutenant', 3, 'active', 'city'), false)
+check('resolve_duty_override_off_beats_onduty_job',
+    overrideOff.duty == false,
+    ('duty=%s'):format(tostring(overrideOff.duty)))
+
 -- ==============================================================
--- 3. Can()：police.arrest
+-- 4. Can()：五个执法 verb（LSPD 基线）
 -- ==============================================================
 
-expectDecision('arrest_grade1_onduty_allows',
-    makeActor('police', 1, true), 'police.arrest', nil, 'allow', nil)
+local cityCtx = { region = 'city' }
+for _, verb in ipairs({
+    'police.arrest', 'police.cite', 'police.search',
+    'police.impound', 'police.evidence',
+}) do
+    expectDecision(verb:gsub('%.', '_') .. '_lspd_active_duty_city_allows',
+        lspdActor(3, true), verb, cityCtx, 'allow', nil)
+end
+
 expectDecision('arrest_off_duty_is_denied',
-    makeActor('police', 1, false), 'police.arrest', nil, 'deny', 'off_duty')
+    lspdActor(3, false), 'police.arrest', cityCtx, 'deny', 'off_duty')
 expectDecision('arrest_grade0_is_rank_too_low',
-    makeActor('police', 0, true), 'police.arrest', nil, 'deny', 'rank_too_low')
-
-local okJudge, judgeDecision, judgeReason = can(makeActor('judge', 3, true), 'police.arrest')
-check('arrest_judge_has_no_security_office',
-    okJudge and judgeDecision == 'deny'
-        and (judgeReason == 'no_office' or judgeReason == 'wrong_agency'),
-    ('decision=%s reason=%s'):format(tostring(judgeDecision), tostring(judgeReason)))
-
-local fibActor = {
-    citizenid = 'CIDSYNTH0001',
-    class = 'public_office',
-    duty = true,
-    job = 'police',
-    office = { branch = 'security', agency = 'fib', rank = 3, status = 'active', jurisdiction = 'federal' },
-    quals = {},
-}
-expectDecision('arrest_wrong_agency_is_denied',
-    fibActor, 'police.arrest', nil, 'deny', 'wrong_agency')
-
-expectDecision('arrest_out_of_jurisdiction_is_denied',
-    makeActor('police', 3, true), 'police.arrest', { region = 'county' },
-    'deny', 'out_of_jurisdiction')
-expectDecision('arrest_unknown_region_skips_jurisdiction',
-    makeActor('police', 1, true), 'police.arrest', { region = 'city' }, 'allow', nil)
-
-local suspendedActor = {
-    citizenid = 'CIDSYNTH0002',
-    class = 'public_office',
-    duty = true,
-    job = 'police',
-    office = { branch = 'security', agency = 'lspd', rank = 3, status = 'suspended', jurisdiction = 'city' },
-    quals = {},
-}
+    lspdActor(0, true), 'police.arrest', cityCtx, 'deny', 'rank_too_low')
 expectDecision('arrest_suspended_office_is_denied',
-    suspendedActor, 'police.arrest', nil, 'deny', 'no_office')
+    lspdActor(3, true, 'suspended'), 'police.arrest', cityCtx,
+    'deny', 'office_suspended')
+expectDecision('arrest_removed_office_is_denied',
+    lspdActor(3, true, 'removed'), 'police.arrest', cityCtx, 'deny', 'no_office')
+expectDecision('arrest_expired_office_is_denied',
+    lspdActor(3, true, 'expired'), 'police.arrest', cityCtx, 'deny', 'no_office')
+expectDecision('arrest_unknown_rank_is_denied',
+    makeActor('police', 0, true, {}, officeProjection(
+        'lspd', 'Bogus', nil, 'active', 'city')),
+    'police.arrest', cityCtx, 'deny', 'unknown_rank')
+
+-- 读时过期：投影可能是到期前写的，Can() 必须按 expires_at 重新判定。
+local staleOfficeActor = makeActor('police', 3, true, {}, officeProjection(
+    'lspd', 'Lieutenant', 3, 'active', 'city', '2020-01-01 00:00:00'))
+check('resolve_projection_office_read_time_expiry_is_expired',
+    type(staleOfficeActor.office) == 'table'
+        and staleOfficeActor.office.status == 'expired',
+    ('status=%s'):format(
+        staleOfficeActor.office and tostring(staleOfficeActor.office.status) or 'nil'))
+expectDecision('arrest_projection_expired_at_read_time_is_denied',
+    staleOfficeActor, 'police.arrest', cityCtx, 'deny', 'no_office')
+local futureOfficeActor = makeActor('police', 3, true, {}, officeProjection(
+    'lspd', 'Lieutenant', 3, 'active', 'city', '2030-01-01 00:00:00'))
+expectDecision('arrest_projection_not_yet_expired_allows',
+    futureOfficeActor, 'police.arrest', cityCtx, 'allow', nil)
+
+-- S6：job 派生的 legacy office 不再被 Can 接受。
+expectDecision('arrest_legacy_job_office_is_denied',
+    makeActor('police', 3, true), 'police.arrest', cityCtx, 'deny', 'no_office')
+expectDecision('arrest_civilian_has_no_office',
+    makeActor('unemployed', 0, true), 'police.arrest', cityCtx, 'deny', 'no_office')
+
+-- 辖区
+expectDecision('arrest_lssd_in_city_is_out_of_jurisdiction',
+    makeActor('police', 3, true, {}, officeProjection(
+        'lssd', 'Sergeant', 2, 'active', 'county')),
+    'police.arrest', cityCtx, 'deny', 'out_of_jurisdiction')
+expectDecision('arrest_lssd_in_county_allows',
+    makeActor('police', 3, true, {}, officeProjection(
+        'lssd', 'Sergeant', 2, 'active', 'county')),
+    'police.arrest', { region = 'sandy' }, 'allow', nil)
+expectDecision('arrest_lspd_in_county_is_out_of_jurisdiction',
+    lspdActor(3, true), 'police.arrest', { region = 'sandy' },
+    'deny', 'out_of_jurisdiction')
+expectDecision('arrest_nil_region_is_unknown_region',
+    lspdActor(3, true), 'police.arrest', nil, 'deny', 'unknown_region')
+expectDecision('arrest_unknown_region_id_falls_back_to_city',
+    lspdActor(3, true), 'police.arrest', { region = 'atlantis' }, 'allow', nil)
+
+-- FIB（Q2=A）
+local fibActor = makeActor('police', 3, true, {}, officeProjection(
+    'fib', 'ASAC', 3, 'active', 'federal'))
+expectDecision('arrest_fib_without_legal_basis_is_denied',
+    fibActor, 'police.arrest', cityCtx, 'deny', 'no_legal_basis')
+expectDecision('arrest_fib_with_federal_basis_skips_jurisdiction',
+    fibActor, 'police.arrest', { region = 'city', legal_basis = 'federal' },
+    'allow', nil)
+expectDecision('arrest_fib_with_federal_basis_and_nil_region_allows',
+    fibActor, 'police.arrest', { legal_basis = 'federal' }, 'allow', nil)
+
+local wrongAgencyActor = makeActor('police', 3, true, {}, {
+    class = 'public_office',
+    office = { branch = 'security', agency = 'bcso', rank = 3,
+        rank_name = 'Sergeant', status = 'active', jurisdiction = 'county',
+        source = 'projection' },
+})
+expectDecision('arrest_wrong_agency_is_denied',
+    wrongAgencyActor, 'police.arrest', { region = 'sandy' }, 'deny', 'wrong_agency')
 
 -- ==============================================================
--- 4. Can()：police.cite / justice.sentence
+-- 5. Can()：justice.sentence / document.verify / cert / skill
 -- ==============================================================
 
-expectDecision('cite_grade1_onduty_allows',
-    makeActor('police', 1, true), 'police.cite', nil, 'allow', nil)
-expectDecision('cite_civilian_has_no_office',
-    makeActor('unemployed', 0, false), 'police.cite', nil, 'deny', 'no_office')
-
-expectDecision('sentence_judge_grade2_allows_without_duty',
-    makeActor('judge', 2, false), 'justice.sentence', nil, 'allow', nil)
-expectDecision('sentence_judge_grade0_is_rank_too_low',
-    makeActor('judge', 0, true), 'justice.sentence', nil, 'deny', 'rank_too_low')
+local judgeProjection = {
+    class = 'public_office',
+    office = {
+        office_id = 2, ref = 'probe:judge',
+        branch = 'legal', agency = 'court', rank = 2, rank_name = 'Judge',
+        status = 'active', jurisdiction = 'state', source = 'projection',
+    },
+}
+expectDecision('sentence_judge_rank2_allows_without_duty',
+    makeActor('judge', 2, false, {}, judgeProjection),
+    'justice.sentence', { region = 'state' }, 'allow', nil)
+expectDecision('sentence_judge_nil_region_is_unknown_region',
+    makeActor('judge', 2, false, {}, judgeProjection),
+    'justice.sentence', nil, 'deny', 'unknown_region')
+expectDecision('sentence_judge_rank1_is_rank_too_low',
+    makeActor('judge', 0, false, {}, {
+        class = 'public_office',
+        office = { branch = 'legal', agency = 'court', rank = 1,
+            rank_name = 'Magistrate', status = 'active',
+            jurisdiction = 'state', source = 'projection' },
+    }), 'justice.sentence', { region = 'state' }, 'deny', 'rank_too_low')
 expectDecision('sentence_police_has_no_legal_office',
-    makeActor('police', 3, true), 'justice.sentence', nil, 'deny', 'no_office')
+    lspdActor(3, true), 'justice.sentence', { region = 'state' },
+    'deny', 'no_office')
 
--- ==============================================================
--- 5. Can()：cert.issue（资质从 projection 读，legacy 仅回退）
--- ==============================================================
+expectDecision('verify_police_active_duty_city_allows',
+    lspdActor(1, true), 'document.verify', { target = 42, region = 'city' },
+    'allow', nil)
+expectDecision('verify_off_duty_is_denied',
+    lspdActor(1, false), 'document.verify', { target = 42, region = 'city' },
+    'deny', 'off_duty')
 
 local activeQualActor = makeActor('unemployed', 0, false, {}, {
     class = 'civilian',
@@ -343,8 +525,6 @@ local legacyQualActor = makeActor('unemployed', 0, false, {
 expectDecision('cert_legacy_fallback_allows',
     legacyQualActor, 'cert.issue', { qual_id = 'drive.light' }, 'allow', nil)
 
--- S2 兼容映射：cert.issue 调用的 ctx.qual_id 仍是 legacy 键
--- （driver / pilot / heavy），投影 quals 是规范键。
 local aliasDriverActor = makeActor('unemployed', 0, false, {}, {
     class = 'civilian',
     quals = { ['drive.light'] = { status = 'active', kind = 'permit' } },
@@ -382,17 +562,7 @@ check('normalize_qual_id_is_safe',
         tostring(nilNorm), tostring(numberNorm), tostring(unknownNorm), tostring(knownNorm)))
 
 -- ==============================================================
--- 6. Can()：document.verify
--- ==============================================================
-
-expectDecision('verify_police_grade1_onduty_allows',
-    makeActor('police', 1, true), 'document.verify', { target = 42 }, 'allow', nil)
-expectDecision('verify_off_duty_is_denied',
-    makeActor('police', 1, false), 'document.verify', { target = 42 },
-    'deny', 'off_duty')
-
--- ==============================================================
--- 6b. Can()：skill.mining（S5）
+-- 6. Can()：skill.mining（S5）
 -- ==============================================================
 
 local civilianMiner = makeActor('unemployed', 0, false, {}, {
@@ -423,7 +593,7 @@ expectDecision('skill_mining_revoked_denies',
     'deny', 'qual_revoked')
 
 expectDecision('skill_mining_police_without_skill_denied',
-    makeActor('police', 3, true), 'skill.mining', { qual_id = 'mining' },
+    lspdActor(3, true), 'skill.mining', { qual_id = 'mining' },
     'deny', 'qual_missing')
 
 -- ==============================================================
@@ -431,9 +601,9 @@ expectDecision('skill_mining_police_without_skill_denied',
 -- ==============================================================
 
 expectDecision('unregistered_verb_returns_not_policy',
-    makeActor('police', 3, true), 'police.search', nil, 'not_policy', 'not_policy')
+    lspdActor(3, true), 'police.not_registered', cityCtx, 'not_policy', 'not_policy')
 expectDecision('nil_actor_returns_no_actor',
-    nil, 'police.arrest', nil, 'deny', 'no_actor')
+    nil, 'police.arrest', cityCtx, 'deny', 'no_actor')
 
 local okWeird, weirdDecision = pcall(IdentityCore.Can, 'not-an-actor', 'police.arrest')
 check('non_table_actor_returns_no_actor',

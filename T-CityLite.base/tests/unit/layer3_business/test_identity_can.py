@@ -43,10 +43,13 @@ CALL_SITES = (
     (CUSTOM / "custom-documents" / "server" / "main.lua", "document.verify"),
 )
 
-# S2 的五个代表动词 + S5 的 skill.mining（同一张声明式策略表）。
+# S6：五个执法 verb + S2 的 justice/cert/document + S5 的 skill.mining。
 POLICY_VERBS = {
     "police.arrest",
     "police.cite",
+    "police.search",
+    "police.impound",
+    "police.evidence",
     "justice.sentence",
     "cert.issue",
     "document.verify",
@@ -77,15 +80,25 @@ def test_probe_cases_are_all_green(probe_data):
     assert probe_data["ok"] is True and probe_data["failed"] == 0
     names = {row["name"] for row in probe_data["results"]}
     required = {
-        "policy_has_exactly_six_verbs",
-        "policy_skill_mining_reads_qual_id_as_active",
-        "policy_arrest_is_security_lspd_rank1_duty_city",
-        "policy_cite_matches_arrest_requirements",
+        "agencies_has_exactly_three_security_agencies",
+        "agency_orgs_are_lspd_job_and_lssd_fib_agency",
+        "agency_rank_ladders_are_0_to_4",
+        "jurisdiction_maps_region_ids",
+        "agency_legal_basis_is_federal_only_for_fib",
+        "policy_has_exactly_nine_verbs",
+        "policy_police_arrest_is_security_three_agencies",
+        "policy_police_cite_is_security_three_agencies",
+        "policy_police_search_is_security_three_agencies",
+        "policy_police_impound_is_security_three_agencies",
+        "policy_police_evidence_is_security_three_agencies",
         "policy_sentence_is_legal_court_rank2_state_without_duty",
         "policy_cert_reads_qual_id_as_active",
+        "policy_skill_mining_reads_qual_id_as_active",
         "policy_document_verify_matches_police",
-        "resolve_police_derives_security_lspd_city",
-        "resolve_judge_derives_legal_court_state",
+        "resolve_police_without_projection_is_legacy",
+        "resolve_judge_without_projection_is_legacy",
+        "resolve_projection_office_maps_rank_name_to_level",
+        "resolve_projection_unknown_rank_is_flagged",
         "resolve_civilian_has_no_office",
         "resolve_projection_class_is_preferred",
         "resolve_quals_prefer_projection_over_legacy",
@@ -93,19 +106,39 @@ def test_probe_cases_are_all_green(probe_data):
         "resolve_nil_is_safe",
         "resolve_non_table_is_safe",
         "resolve_empty_table_is_safe",
-        "arrest_grade1_onduty_allows",
+        "resolve_duty_override_beats_job_projection",
+        "resolve_duty_override_off_beats_onduty_job",
+        "police_arrest_lspd_active_duty_city_allows",
+        "police_cite_lspd_active_duty_city_allows",
+        "police_search_lspd_active_duty_city_allows",
+        "police_impound_lspd_active_duty_city_allows",
+        "police_evidence_lspd_active_duty_city_allows",
         "arrest_off_duty_is_denied",
         "arrest_grade0_is_rank_too_low",
-        "arrest_judge_has_no_security_office",
-        "arrest_wrong_agency_is_denied",
-        "arrest_out_of_jurisdiction_is_denied",
-        "arrest_unknown_region_skips_jurisdiction",
         "arrest_suspended_office_is_denied",
-        "cite_grade1_onduty_allows",
-        "cite_civilian_has_no_office",
-        "sentence_judge_grade2_allows_without_duty",
-        "sentence_judge_grade0_is_rank_too_low",
+        "arrest_removed_office_is_denied",
+        "arrest_expired_office_is_denied",
+        "arrest_unknown_rank_is_denied",
+        "resolve_projection_office_read_time_expiry_is_expired",
+        "arrest_projection_expired_at_read_time_is_denied",
+        "arrest_projection_not_yet_expired_allows",
+        "arrest_legacy_job_office_is_denied",
+        "arrest_civilian_has_no_office",
+        "arrest_lssd_in_city_is_out_of_jurisdiction",
+        "arrest_lssd_in_county_allows",
+        "arrest_lspd_in_county_is_out_of_jurisdiction",
+        "arrest_nil_region_is_unknown_region",
+        "arrest_unknown_region_id_falls_back_to_city",
+        "arrest_fib_without_legal_basis_is_denied",
+        "arrest_fib_with_federal_basis_skips_jurisdiction",
+        "arrest_fib_with_federal_basis_and_nil_region_allows",
+        "arrest_wrong_agency_is_denied",
+        "sentence_judge_rank2_allows_without_duty",
+        "sentence_judge_nil_region_is_unknown_region",
+        "sentence_judge_rank1_is_rank_too_low",
         "sentence_police_has_no_legal_office",
+        "verify_police_active_duty_city_allows",
+        "verify_off_duty_is_denied",
         "cert_active_qual_allows",
         "cert_suspended_qual_is_denied",
         "cert_revoked_qual_is_denied",
@@ -117,8 +150,6 @@ def test_probe_cases_are_all_green(probe_data):
         "cert_legacy_heavy_aliases_to_drive_heavy",
         "cert_alias_missing_still_denied",
         "normalize_qual_id_is_safe",
-        "verify_police_grade1_onduty_allows",
-        "verify_off_duty_is_denied",
         "skill_mining_active_allows",
         "skill_mining_missing_denies",
         "skill_mining_suspended_denies",
@@ -259,18 +290,29 @@ def test_reverse_shadow_pii_checker_detects_citizenid():
     assert shadow_pii_problems(mutated), "往 context_json 塞 citizenid 后检查器仍然全绿"
 
 
-def test_policy_registers_only_the_five_s2_verbs_plus_skill_mining():
+def test_policy_registers_only_the_planned_verbs():
     assert POLICY.is_file(), f"缺少 {POLICY}"
     text = POLICY.read_text(encoding="utf-8")
     verbs = set(POLICY_VERB_RE.findall(text))
     assert verbs == POLICY_VERBS, f"策略表登记了意外 verb：{sorted(verbs ^ POLICY_VERBS)}"
 
     mutated = text + (
-        "\nConfig.Policy['police.search'] = { office = { branch = 'security' } }\n"
+        "\nConfig.Policy['police.not_registered'] = { office = { branch = 'security' } }\n"
     )
     assert set(POLICY_VERB_RE.findall(mutated)) != POLICY_VERBS, (
         "多登记一个 verb 后策略表检查器仍然全绿"
     )
+
+
+def test_security_office_rules_require_office_and_legal_basis():
+    """S6：五个执法 verb 不得退回「只看 job」；FIB 必须有 federal 法律依据。"""
+    text = POLICY.read_text(encoding="utf-8")
+    assert "SECURITY_OFFICE" in text
+    assert "legal_basis = { fib = 'federal' }" in text
+    assert "agencies = { 'lspd', 'lssd', 'fib' }" in text
+    for verb in ("police.arrest", "police.cite", "police.search",
+                 "police.impound", "police.evidence"):
+        assert f"['{verb}']" in text, f"策略表缺少 {verb}"
 
 
 def test_resource_registers_no_net_events():
