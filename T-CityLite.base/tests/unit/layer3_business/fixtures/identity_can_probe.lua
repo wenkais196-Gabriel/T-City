@@ -22,6 +22,10 @@ end
 
 loadSource('config.lua')
 loadSource('config/agencies.lua')
+-- S7：court/da/city/treasury agency 定义与 Config.Budget
+loadSource('config/legal.lua')
+loadSource('config/administration.lua')
+loadSource('config/treasury.lua')
 loadSource('config/policy.lua')
 loadSource('server/identity.lua')
 loadSource('server/can.lua')
@@ -55,13 +59,13 @@ local function makePlayerData(jobName, grade, onduty, metadata)
 end
 
 ---projection = { office = {...} } 的简写；rank 可省略，走 rank_name 映射。
-local function officeProjection(agency, rankName, rank, status, jurisdiction, expiresAt)
+local function officeProjectionFor(branch, agency, rankName, rank, status, jurisdiction, expiresAt)
     return {
         class = 'public_office',
         office = {
             office_id = 1,
             ref = 'probe:office:1',
-            branch = 'security',
+            branch = branch,
             agency = agency,
             rank = rank,
             rank_name = rankName,
@@ -70,6 +74,11 @@ local function officeProjection(agency, rankName, rank, status, jurisdiction, ex
             expires_at = expiresAt,
         },
     }
+end
+
+local function officeProjection(agency, rankName, rank, status, jurisdiction, expiresAt)
+    return officeProjectionFor(
+        'security', agency, rankName, rank, status, jurisdiction, expiresAt)
 end
 
 local function makeActor(jobName, grade, onduty, metadata, projection, dutyOverride)
@@ -170,16 +179,23 @@ table.sort(policyVerbs)
 
 local expectedVerbs = {
     'cert.issue',
+    'city.budget.spend',
     'document.verify',
+    'justice.bail',
+    'justice.charge',
     'justice.sentence',
+    'justice.warrant.issue',
+    'legal.defend',
     'police.arrest',
     'police.cite',
     'police.evidence',
     'police.impound',
     'police.search',
     'skill.mining',
+    'treasury.audit',
+    'treasury.rate.set',
 }
-check('policy_has_exactly_nine_verbs',
+check('policy_has_exactly_sixteen_verbs',
     #policyVerbs == #expectedVerbs,
     ('verbs=%s'):format(table.concat(policyVerbs, ',')))
 for index, verb in ipairs(expectedVerbs) do
@@ -247,6 +263,113 @@ check('policy_document_verify_matches_police',
     ('branch=%s min_rank=%s duty=%s'):format(
         tostring(verifyOffice.branch), tostring(verifyOffice.min_rank),
         tostring(verifyOffice.duty)))
+
+-- ==============================================================
+-- 2b. S7（#545）agency / 策略形状
+-- ==============================================================
+
+check('agencies_include_s7_legal_admin_treasury',
+    type(agencies.court) == 'table' and agencies.court.branch == 'legal'
+        and agencies.court.org == 'courthouse' and agencies.court.org_type == 'job'
+        and type(agencies.da) == 'table' and agencies.da.branch == 'legal'
+        and agencies.da.org == 'da' and agencies.da.org_type == 'agency'
+        and type(agencies.city) == 'table' and agencies.city.branch == 'administration'
+        and agencies.city.org == 'cityhall' and agencies.city.org_type == 'job'
+        and type(agencies.treasury) == 'table' and agencies.treasury.branch == 'treasury'
+        and agencies.treasury.org == 'treasury' and agencies.treasury.org_type == 'agency',
+    ('court=%s da=%s city=%s treasury=%s'):format(
+        tostring(agencies.court and agencies.court.org_type),
+        tostring(agencies.da and agencies.da.org_type),
+        tostring(agencies.city and agencies.city.org_type),
+        tostring(agencies.treasury and agencies.treasury.org_type)))
+
+check('s7_rank_ladders_and_grade2_mapping',
+    IdentityCore.ResolveRank('court', 'Magistrate') == 2
+        and IdentityCore.ResolveRank('court', 'Judge') == 3
+        and IdentityCore.ResolveRank('court', 'Chief Justice') == 4
+        and IdentityCore.ResolveRank('court', 'Bailiff') == 1
+        and IdentityCore.ResolveRank('da', 'ADA') == 0
+        and IdentityCore.ResolveRank('da', 'District Attorney') == 3
+        and IdentityCore.ResolveRank('city', 'Mayor') == 2
+        and IdentityCore.ResolveRank('treasury', 'Director') == 2
+        and IdentityCore.ResolveRank('treasury', 'Commissioner') == 3,
+    ('court_magistrate=%s city_mayor=%s treasury_director=%s'):format(
+        tostring(IdentityCore.ResolveRank('court', 'Magistrate')),
+        tostring(IdentityCore.ResolveRank('city', 'Mayor')),
+        tostring(IdentityCore.ResolveRank('treasury', 'Director'))))
+
+check('s7_budget_caps_are_registered',
+    type(Config.Budget) == 'table'
+        and tonumber(Config.Budget.per_spend) == 50000
+        and tonumber(Config.Budget.per_day) == 200000,
+    ('per_spend=%s per_day=%s'):format(
+        tostring(Config.Budget and Config.Budget.per_spend),
+        tostring(Config.Budget and Config.Budget.per_day)))
+
+check('bar_qual_is_in_catalog',
+    type(Config.QuaidCatalog) == 'table'
+        and type(Config.QuaidCatalog.bar) == 'table'
+        and Config.QuaidCatalog.bar.kind == 'permit',
+    ('bar=%s'):format(tostring(Config.QuaidCatalog and Config.QuaidCatalog.bar)))
+
+local chargeOffice = (policy['justice.charge'] or {}).office or {}
+check('policy_charge_is_da_rank0_county',
+    chargeOffice.branch == 'legal'
+        and hasValue(chargeOffice.agencies, 'da')
+        and tonumber(chargeOffice.min_rank) == 0
+        and not chargeOffice.duty
+        and hasValue(chargeOffice.jurisdictions, 'county'),
+    ('agencies=%s min_rank=%s'):format(
+        tostring(chargeOffice.agencies and #chargeOffice.agencies or 0),
+        tostring(chargeOffice.min_rank)))
+
+local warrantOffice = (policy['justice.warrant.issue'] or {}).office or {}
+local bailOffice = (policy['justice.bail'] or {}).office or {}
+check('policy_warrant_and_bail_are_court_state',
+    warrantOffice.branch == 'legal' and hasValue(warrantOffice.agencies, 'court')
+        and tonumber(warrantOffice.min_rank) == 2
+        and hasValue(warrantOffice.jurisdictions, 'state')
+        and bailOffice.branch == 'legal' and hasValue(bailOffice.agencies, 'court')
+        and tonumber(bailOffice.min_rank) == 1
+        and hasValue(bailOffice.jurisdictions, 'state'),
+    ('warrant_rank=%s bail_rank=%s'):format(
+        tostring(warrantOffice.min_rank), tostring(bailOffice.min_rank)))
+
+local defendRule = policy['legal.defend'] or {}
+check('policy_legal_defend_reads_bar_and_lawfirm',
+    type(defendRule.office) ~= 'table'
+        and type(defendRule.qualification) == 'table'
+        and defendRule.qualification.param == 'qual_id'
+        and defendRule.qualification.status == 'active'
+        and type(defendRule.affiliation) == 'table'
+        and defendRule.affiliation.org_id == 'lawfirm',
+    ('qual=%s affiliation=%s'):format(
+        tostring(defendRule.qualification and defendRule.qualification.param),
+        tostring(defendRule.affiliation and defendRule.affiliation.org_id)))
+
+local budgetOffice = (policy['city.budget.spend'] or {}).office or {}
+check('policy_budget_is_city_mayor',
+    budgetOffice.branch == 'administration'
+        and hasValue(budgetOffice.agencies, 'city')
+        and tonumber(budgetOffice.min_rank) == 2
+        and not budgetOffice.duty
+        and hasValue(budgetOffice.jurisdictions, 'city'),
+    ('branch=%s min_rank=%s'):format(
+        tostring(budgetOffice.branch), tostring(budgetOffice.min_rank)))
+
+local auditOffice = (policy['treasury.audit'] or {}).office or {}
+local rateOffice = (policy['treasury.rate.set'] or {}).office or {}
+check('policy_treasury_audit_and_rate_are_state',
+    auditOffice.branch == 'treasury'
+        and hasValue(auditOffice.agencies, 'treasury')
+        and tonumber(auditOffice.min_rank) == 0
+        and hasValue(auditOffice.jurisdictions, 'state')
+        and rateOffice.branch == 'treasury'
+        and hasValue(rateOffice.agencies, 'treasury')
+        and tonumber(rateOffice.min_rank) == 2
+        and hasValue(rateOffice.jurisdictions, 'state'),
+    ('audit_rank=%s rate_rank=%s'):format(
+        tostring(auditOffice.min_rank), tostring(rateOffice.min_rank)))
 
 -- ==============================================================
 -- 3. ResolveActor：office 只认投影；job 派生降级为 legacy 影子
@@ -595,6 +718,119 @@ expectDecision('skill_mining_revoked_denies',
 expectDecision('skill_mining_police_without_skill_denied',
     lspdActor(3, true), 'skill.mining', { qual_id = 'mining' },
     'deny', 'qual_missing')
+
+-- ==============================================================
+-- 6b. S7（#545）法律 / 行政 / 财政 Can 矩阵
+-- ==============================================================
+
+local function s7Actor(branch, agency, rankName, rank, jurisdiction, orgs, quals)
+    local projection = officeProjectionFor(
+        branch, agency, rankName, rank, 'active', jurisdiction)
+    projection.orgs = orgs or {}
+    projection.quals = quals or {}
+    return makeActor('unemployed', 0, false, {}, projection)
+end
+
+-- 法院：sentence / warrant / bail
+local judgeS7 = s7Actor('legal', 'court', 'Judge', 3, 'state')
+expectDecision('s7_sentence_judge_allows',
+    judgeS7, 'justice.sentence', { region = 'state' }, 'allow', nil)
+expectDecision('s7_sentence_magistrate_rank2_allows',
+    s7Actor('legal', 'court', 'Magistrate', 2, 'state'),
+    'justice.sentence', { region = 'state' }, 'allow', nil)
+expectDecision('s7_sentence_clerk_rank0_denied',
+    s7Actor('legal', 'court', 'Clerk', 0, 'state'),
+    'justice.sentence', { region = 'state' }, 'deny', 'rank_too_low')
+expectDecision('s7_sentence_legacy_judge_job_denied',
+    makeActor('judge', 3, false), 'justice.sentence', { region = 'state' },
+    'deny', 'no_office')
+expectDecision('s7_sentence_judge_in_city_denied',
+    judgeS7, 'justice.sentence', { region = 'city' }, 'deny', 'out_of_jurisdiction')
+
+local daActor = s7Actor('legal', 'da', 'ADA', 0, 'county')
+expectDecision('s7_charge_da_rank0_allows',
+    daActor, 'justice.charge', { region = 'sandy' }, 'allow', nil)
+expectDecision('s7_charge_da_in_city_denied',
+    daActor, 'justice.charge', { region = 'city' }, 'deny', 'out_of_jurisdiction')
+expectDecision('s7_charge_court_is_wrong_agency',
+    judgeS7, 'justice.charge', { region = 'sandy' }, 'deny', 'wrong_agency')
+
+local bailiff = s7Actor('legal', 'court', 'Bailiff', 1, 'state')
+expectDecision('s7_warrant_judge_rank3_allows',
+    judgeS7, 'justice.warrant.issue', { region = 'state' }, 'allow', nil)
+expectDecision('s7_warrant_bailiff_rank1_denied',
+    bailiff, 'justice.warrant.issue', { region = 'state' }, 'deny', 'rank_too_low')
+expectDecision('s7_bail_bailiff_rank1_allows',
+    bailiff, 'justice.bail', { region = 'state' }, 'allow', nil)
+expectDecision('s7_bail_clerk_rank0_denied',
+    s7Actor('legal', 'court', 'Clerk', 0, 'state'),
+    'justice.bail', { region = 'state' }, 'deny', 'rank_too_low')
+
+-- 市长预算
+local mayor = s7Actor('administration', 'city', 'Mayor', 2, 'city')
+expectDecision('s7_budget_mayor_allows',
+    mayor, 'city.budget.spend', { region = 'city' }, 'allow', nil)
+expectDecision('s7_budget_deputy_mayor_denied',
+    s7Actor('administration', 'city', 'Deputy Mayor', 1, 'city'),
+    'city.budget.spend', { region = 'city' }, 'deny', 'rank_too_low')
+expectDecision('s7_budget_mayor_in_county_denied',
+    mayor, 'city.budget.spend', { region = 'sandy' }, 'deny', 'out_of_jurisdiction')
+
+-- 财政
+local auditor = s7Actor('treasury', 'treasury', 'Auditor', 0, 'state')
+local director = s7Actor('treasury', 'treasury', 'Director', 2, 'state')
+expectDecision('s7_treasury_audit_auditor_allows',
+    auditor, 'treasury.audit', { region = 'state' }, 'allow', nil)
+expectDecision('s7_treasury_rate_auditor_denied',
+    auditor, 'treasury.rate.set', { region = 'state' }, 'deny', 'rank_too_low')
+expectDecision('s7_treasury_rate_director_allows',
+    director, 'treasury.rate.set', { region = 'state' }, 'allow', nil)
+expectDecision('s7_treasury_audit_civilian_denied',
+    makeActor('unemployed', 0, false), 'treasury.audit', { region = 'state' },
+    'deny', 'no_office')
+
+-- 律师：bar 资质 + lawfirm 组织（不是 office）
+local function defendActor(qualStatus, orgs)
+    local projection = { class = 'civilian', orgs = orgs or {}, quals = {} }
+    if qualStatus then
+        projection.quals.bar = { status = qualStatus, kind = 'permit' }
+    end
+    return makeActor('lawyer', 0, false, {}, projection)
+end
+
+local activeLawyer = defendActor('active', { { org_id = 'lawfirm' } })
+expectDecision('s7_defend_bar_and_lawfirm_allows',
+    activeLawyer, 'legal.defend', { qual_id = 'bar' }, 'allow', nil)
+expectDecision('s7_defend_missing_bar_denied',
+    defendActor(nil, { { org_id = 'lawfirm' } }),
+    'legal.defend', { qual_id = 'bar' }, 'deny', 'qual_missing')
+expectDecision('s7_defend_suspended_bar_denied',
+    defendActor('suspended', { { org_id = 'lawfirm' } }),
+    'legal.defend', { qual_id = 'bar' }, 'deny', 'qual_suspended')
+expectDecision('s7_defend_missing_lawfirm_denied',
+    defendActor('active', {}),
+    'legal.defend', { qual_id = 'bar' }, 'deny', 'no_affiliation')
+expectDecision('s7_defend_left_lawfirm_denied',
+    defendActor('active', { { org_id = 'lawfirm', status = 'left' } }),
+    'legal.defend', { qual_id = 'bar' }, 'deny', 'no_affiliation')
+expectDecision('s7_defend_missing_ctx_qual_denied',
+    activeLawyer, 'legal.defend', nil, 'deny', 'qual_missing')
+expectDecision('s7_defend_lawyer_job_alone_is_not_enough',
+    makeActor('lawyer', 0, false, {}, {
+        class = 'civilian',
+        orgs = {},
+        quals = { bar = { status = 'active', kind = 'permit' } },
+    }),
+    'legal.defend', { qual_id = 'bar' }, 'deny', 'no_affiliation')
+
+check('resolve_projection_keeps_orgs',
+    type(activeLawyer.orgs) == 'table' and #activeLawyer.orgs == 1
+        and activeLawyer.orgs[1].org_id == 'lawfirm',
+    ('orgs=%d'):format(type(activeLawyer.orgs) == 'table' and #activeLawyer.orgs or -1))
+check('resolve_without_projection_has_empty_orgs',
+    type(makeActor('unemployed', 0, false).orgs) == 'table'
+        and #makeActor('unemployed', 0, false).orgs == 0,
+    'orgs 缺省空表')
 
 -- ==============================================================
 -- 7. 未登记 verb / nil actor

@@ -43,7 +43,8 @@ CALL_SITES = (
     (CUSTOM / "custom-documents" / "server" / "main.lua", "document.verify"),
 )
 
-# S6：五个执法 verb + S2 的 justice/cert/document + S5 的 skill.mining。
+# S6：五个执法 verb + S2 的 justice/cert/document + S5 的 skill.mining；
+# S7：法律 / 行政 / 财政七个 verb（justice.sentence 已在 S2 登记）。
 POLICY_VERBS = {
     "police.arrest",
     "police.cite",
@@ -51,6 +52,13 @@ POLICY_VERBS = {
     "police.impound",
     "police.evidence",
     "justice.sentence",
+    "justice.charge",
+    "justice.warrant.issue",
+    "justice.bail",
+    "legal.defend",
+    "city.budget.spend",
+    "treasury.audit",
+    "treasury.rate.set",
     "cert.issue",
     "document.verify",
     "skill.mining",
@@ -85,7 +93,11 @@ def test_probe_cases_are_all_green(probe_data):
         "agency_rank_ladders_are_0_to_4",
         "jurisdiction_maps_region_ids",
         "agency_legal_basis_is_federal_only_for_fib",
-        "policy_has_exactly_nine_verbs",
+        "agencies_include_s7_legal_admin_treasury",
+        "s7_rank_ladders_and_grade2_mapping",
+        "s7_budget_caps_are_registered",
+        "bar_qual_is_in_catalog",
+        "policy_has_exactly_sixteen_verbs",
         "policy_police_arrest_is_security_three_agencies",
         "policy_police_cite_is_security_three_agencies",
         "policy_police_search_is_security_three_agencies",
@@ -137,6 +149,19 @@ def test_probe_cases_are_all_green(probe_data):
         "sentence_judge_nil_region_is_unknown_region",
         "sentence_judge_rank1_is_rank_too_low",
         "sentence_police_has_no_legal_office",
+        # S7 法律 / 行政 / 财政矩阵
+        "s7_sentence_judge_allows",
+        "s7_sentence_legacy_judge_job_denied",
+        "s7_charge_da_rank0_allows",
+        "s7_charge_court_is_wrong_agency",
+        "s7_defend_bar_and_lawfirm_allows",
+        "s7_defend_missing_bar_denied",
+        "s7_defend_missing_lawfirm_denied",
+        "s7_defend_left_lawfirm_denied",
+        "s7_budget_mayor_allows",
+        "s7_treasury_audit_auditor_allows",
+        "s7_treasury_rate_director_allows",
+        "resolve_projection_keeps_orgs",
         "verify_police_active_duty_city_allows",
         "verify_off_duty_is_denied",
         "cert_active_qual_allows",
