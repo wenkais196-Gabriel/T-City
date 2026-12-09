@@ -33,7 +33,7 @@ local function core()
     return nil
 end
 
-local function playerData(source)
+local function cityhallPlayerData(source)
     local qb = core()
     local player = qb and qb.Functions and qb.Functions.GetPlayer(source)
     if not player or type(player.PlayerData) ~= 'table' then return nil end
@@ -185,7 +185,7 @@ PhoneApps.Register({
     queries = {
         -- 只认 source；函数签名里没有 params，客户端传什么都不参与查询。
         snapshot = function(source)
-            local data = playerData(source)
+            local data = cityhallPlayerData(source)
             if not data then
                 return unavailable()
             end
