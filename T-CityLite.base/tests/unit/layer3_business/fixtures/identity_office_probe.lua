@@ -667,6 +667,16 @@ check('appoint_lssd_seeds_agency_org_and_officer_member',
         tostring(lssdMember and lssdMember.post),
         tostring(lssdMember and lssdMember.is_primary)))
 
+-- 3e2. rank 输入大小写/下划线归一，落库仍是规范名
+resetState()
+local okRankAlias, detailRankAlias, aliasId = IdentityOffice.Appoint(
+    'CID0000004', 'lssd', 'senior_deputy', 'console', 'ref-rank-alias', 'county', nil, 'probe')
+local aliasRow = findOfficeById(aliasId)
+check('appoint_rank_alias_stores_canonical_name',
+    okRankAlias == true and type(aliasRow) == 'table'
+        and aliasRow.rank_name == 'Senior Deputy',
+    ('ok=%s rank=%s'):format(tostring(okRankAlias), tostring(aliasRow and aliasRow.rank_name)))
+
 -- 3f. suspend → reinstate（新 ref 必填）
 resetState()
 seedOrg('lspd', 'active')

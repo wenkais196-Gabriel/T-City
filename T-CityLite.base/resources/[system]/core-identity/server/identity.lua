@@ -85,9 +85,31 @@ function IdentityCore.ResolveRank(agency, rankName)
     if not definition or type(definition.ranks) ~= 'table' then
         return nil
     end
+    -- 控制台/手机输入的 rank 可能大小写不一致，或用下划线代替空格
+    -- （/setoffice <cid> lssd Senior_Deputy）；权威存储仍是 rank.name。
+    local wanted = rankName:lower():gsub('_', ' ')
     for _, rank in ipairs(definition.ranks) do
-        if type(rank) == 'table' and rank.name == rankName then
+        if type(rank) == 'table' and type(rank.name) == 'string'
+            and rank.name:lower() == wanted then
             return tonumber(rank.level)
+        end
+    end
+    return nil
+end
+
+---rank 输入 → 定义里的规范 rank 名；未知返回 nil。
+---@param agency string|nil
+---@param rankName string|nil
+---@return string|nil
+function IdentityCore.CanonicalRankName(agency, rankName)
+    if type(rankName) ~= 'string' or rankName == '' then return nil end
+    local definition = IdentityCore.AgencyConfig(agency)
+    if not definition or type(definition.ranks) ~= 'table' then return nil end
+    local wanted = rankName:lower():gsub('_', ' ')
+    for _, rank in ipairs(definition.ranks) do
+        if type(rank) == 'table' and type(rank.name) == 'string'
+            and rank.name:lower() == wanted then
+            return rank.name
         end
     end
     return nil

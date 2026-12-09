@@ -106,6 +106,7 @@ REQUIRED_CASES = {
     "appoint_unknown_rank_is_rejected",
     "appoint_bad_jurisdiction_is_rejected",
     "appoint_lssd_seeds_agency_org_and_officer_member",
+    "appoint_rank_alias_stores_canonical_name",
     "suspend_active_office_succeeds",
     "reinstate_without_new_ref_is_rejected",
     "reinstate_with_new_ref_succeeds",

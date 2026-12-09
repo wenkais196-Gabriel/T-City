@@ -633,10 +633,11 @@ function IdentityOffice.Appoint(citizenid, agency, rankName, issuer, ref,
     if not definition then
         return false, 'unknown_agency'
     end
-    local rankLevel = IdentityOffice.ResolveRankName(agency, rankName)
-    if rankLevel == nil then
+    local canonicalRank = IdentityCore.CanonicalRankName(agency, rankName)
+    if canonicalRank == nil then
         return false, 'unknown_rank'
     end
+    rankName = canonicalRank
 
     local resolvedJurisdiction = jurisdiction
     if resolvedJurisdiction == nil then
