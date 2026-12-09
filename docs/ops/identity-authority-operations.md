@@ -23,7 +23,7 @@ python ../tools/dev/fivem_console.py "identity_status"
 python ../tools/dev/db_query.py "SELECT verb,COUNT(*) c FROM authority_audit GROUP BY verb"
 ```
 
-期望：`Bus identity (12 methods)`、`identity_qualification` 行数稳定、`authority_audit` 有 backfill/reconcile 记录。
+期望：`Bus identity (15 methods)`、`identity_qualification` 行数稳定、`authority_audit` 有 backfill/reconcile 记录。
 
 ## 2. 数据模型
 
@@ -91,6 +91,16 @@ python tools/dev/fivem_console.py "identity_qual_revoke DXI50064 drive.light her
 | `custom-documents` | 投影 | 证件查验；`business` 已删除 |
 | `custom-storage` / `custom-industry` | `GetOrgMembership` | 先 identity，未命中/出错回退 legacy（S5 起 mining_co 严格 org） |
 
+## 5.1 手机「市政厅」App
+
+- 入口：手机桌面 **市政厅 🏛️**（服务端 `PhoneApps` 下发，所有玩家可见）。
+- 数据：`snapshot` 只认 source；身份/组织来自 `custom-career`，类别/资质来自 `metadata.identity`，
+  明细来自 `identity_qualification`；`ref` 只显示后 6 位。
+- 页面：身份卡 / 执照与许可 / 签发记录；状态 chip：有效/暂停/吊销/过期。
+- 只读：没有申领、支付、写库；申领仍走市政厅实体交互。
+- 排查：手机打不开 → 看 `custom-phone` 三条自检（`[nui-ready]`、`[probe] code=ok`、`[diag] break=none`）；
+  App 显示 `identity_unavailable` → 检查 `core-identity` 是否启动/投影是否为空（§8.1）。
+
 ## 6. 迁移与回滚
 
 | 版本 | 内容 |
@@ -152,6 +162,19 @@ python tools/dev/fivem_console.py "identity_status"
 
 购买回包必须复验 `requiredLicense`（S4b 已修 `qb-inventory`）；若复现，检查 `SetupShopItems` 是否仍丢 `requiredLicense`。
 
+### 8.6 采矿/冶炼配额到顶后仍能产出
+
+**已修**（PR #638）：`ON DUPLICATE KEY UPDATE` 在 no-op 时驱动可能返回 affectedRows=1，
+旧实现把超限误判成功。现在必须看到 `identity_skill_usage.units` 停在上限且反馈
+`daily_limit`；若仍能产出，检查 `SkillConsume` 是否被改回单条 UPSERT。
+
+### 8.7 市政厅 App 与 career 证书不一致
+
+- App 的 `quals` 以 `metadata.identity` 为准，`records` 以 `identity_qualification` 为准；
+  career `certs` 只是 identity 的映射（不再写 `players.certs`）。
+- 若 App 有记录但 career 没有，检查 `ListQualifications` 的 status 是否 active；
+  career 只展示 active。
+
 ## 9. 测试
 
 ```bash
@@ -160,11 +183,11 @@ uv run --with pytest python -m pytest tests/unit/layer3_business/test_identity_*
 uv run --with pytest python -m pytest tests/architecture -q
 ```
 
-真机清单：`D:\桌面\T-City-实机测试清单.md`（S1–S4b）。手机 App：issue #629；S5：issue #543。
+真机清单：`D:\桌面\T-City-实机测试清单.md`（S1–S5 + S8a）。手机 App：issue #629；S5：issue #543。
 
 ## 10. 已知限制 / 后续
 
-- 手机「市政厅」App（#629）：身份卡、执照、签发记录；只读。
-- S5 平民技能门禁（#543）：`mining` 技能 + 日配额；现有 miner 需一次性回填。
+- 手机「市政厅」App（#629，已合并）：身份卡、执照、签发记录；只读。
+- S5 平民技能门禁（#543，已合并）：`mining` 技能 + 日配额；现有 miner 已在启动时一次性回填。
 - `players.certs` 列保留到 P3；手机/quest 不再以它为权威。
 - `identity_office` 仍 0 行（S6 才写）。
