@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(industry): 周期推进失败可见 —— 节流日志 + `cycle.tick_failed` 审计 + `/orgcycle`（#426）
+  - `cycle.lua` 新增 `recordTickFailure`：按 (reason, cycle_no, phase, season_no) 四元组 60 秒节流，
+    换任一维度立刻重开；payload 只有这四个排查字段。
+  - `production.lua` 心跳把 `SettleAll` 也包 pcall，异常不再打死线程。
+  - `commands_cycle.lua` 新增 `/orgcycle`（restricted + source==0 双闸），9 个字段读自 `IndustryCycle.Current()`。
 - feat(identity): S9b 航校考试闭环 + HUD（#653，PR #657）
   - 新资源 `T-CityLite.base/resources/[custom]/custom-flight-school`：`/flighttest` 报名/收费/教练机/独立 bucket/服务端 1s 采样/通过发照/失败清理。
   - core-identity Bus 增加 ExamStart/ExamCheckpoint/ExamAbort/ExamGet；客户端只画检查点/降落圈/HUD，不判定。

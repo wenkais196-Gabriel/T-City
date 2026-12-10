@@ -461,7 +461,8 @@ def test_all_server_scripts_wire_player_loaded_and_tick_without_global_qbcore():
     assert out["THREADS"] == "1", (
         f"生产心跳线程没有启动（周期 tick 必须挂到同一条线程，不能新增线程）：{out}"
     )
-    assert out["NATIVE"] == "industry_setphase:true,industry_settle:true", (
+    # #426：/orgcycle 是运营诊断命令，常驻且 restricted（与 industry_setphase/settle 同档）。
+    assert out["NATIVE"] == "industry_setphase:true,industry_settle:true,orgcycle:true", (
         f"S6/S7 控制台命令必须常驻且 restricted；调试卖出/生产入口默认关闭：{out}"
     )
     assert out["HAS_GLOBAL"] == "false", (
@@ -471,8 +472,9 @@ def test_all_server_scripts_wire_player_loaded_and_tick_without_global_qbcore():
 
 def test_console_entry_registers_only_when_the_convar_is_on():
     out = run_wiring(debug=True)
+    # #426：/orgcycle 常驻（不受 convar 控制），所以 debug=False 时也在列表里。
     assert out["NATIVE"] == (
-        "orgproduce:true,industry_setphase:true,industry_settle:true"
+        "orgproduce:true,industry_setphase:true,industry_settle:true,orgcycle:true"
     ), f"后台入口必须是 restricted 的原生命令（仅控制台）：{out}"
     assert out["COUNT"] == "7", "后台入口不该污染 QBCore 命令表"
     assert out["EVENTS"] == "1" and out["THREADS"] == "1"

@@ -314,8 +314,11 @@ function IndustryProduction.Start(hooks)
                         tostring(tickErr)))
                 end
             end
-            local ok, err = IndustryProduction.SettleAll({ trigger = 'tick' })
-            if not ok then
+            -- SettleAll 里任何未预期异常都不能打死心跳：一轮出错只留痕，下一轮继续。
+            local called, ok, err = pcall(IndustryProduction.SettleAll, { trigger = 'tick' })
+            if not called then
+                print(('[custom-industry] production tick crashed: %s'):format(tostring(ok)))
+            elseif not ok then
                 -- 只在数据库失败时留一行；满仓/无工位是正常状态，不刷屏。
                 print(('[custom-industry] production tick failed: %s'):format(tostring(err)))
             end
