@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 离线用例 `tests/agent/lua/cases/security_capacity.lua`（21 例，含错误形状与 fail-closed 反向校验）；`runner.lua` 18 → 19 suites，failed 0。
   - **未接线**：`[standalone]/connectqueue` 仍未被任何模块 cfg `ensure`，`configs/modules/*.cfg` 未改；满员/爆炸的真机验证未做。
 
+- docs(plan): 圣诞冲刺 Must 补 6 项（MVP 门槛调研）+ 拍板公开 Beta（2026-12-10）
+  - `docs/plan/2026-12-christmas-sprint.md`：Must 12 条重排——补入存档/账本一致性取证、对外可见性、玩家侧合规件、bans 表验证、抗容量三件（queue/爆炸取消/事件预算）、备份新鲜度；按「超过 12 条就砍」把车载面板与产业两时钟下沉 Nice/After，载具与账本验收并入 #1/#2（见新增 §2.1）。
+  - 拍板记录新增「公开 Beta：不启用白名单，`Closed`/`Whitelist` 只作应急闸」；风险表补「无门槛」一行与处置。
+  - 与 `docs/plan/2026-12-christmas-launch-research.md` 的口径冲突显式登记：Must #10 加「静态资源分发（662MB）」验收，风险表加「12/20 前首进不通过 → 回退 A 档白名单内测 30–50 人」。
+  - `P0 冻结取证` 置 done。未改任何代码与配置。
 
 - feat(workflow): 圣诞冲刺的可执行队列 + 一条验证命令 + DoR 闸门
   - `docs/plan/SPRINT.md`：把 `2026-12-christmas-sprint.md` §2 的 Must 变成 ≤7 条可拉取队列

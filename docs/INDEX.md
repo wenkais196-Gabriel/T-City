@@ -435,7 +435,7 @@
 | [抽象收敛施工计划（2026-11）](engineering/2026-11-abstraction-convergence-plan.md) | plan | ✅ active | 2026-11-16 | 2027-03-31 |  | `docs/engineering/2026-11-abstraction-convergence-plan.md` |
 | [2026-11 基石加固计划（P0 / P1 / P2）](engineering/2026-11-foundation-plan.md) | plan | ✅ active | 2026-11-16 | 2026-12-31 |  | `docs/engineering/2026-11-foundation-plan.md` |
 | [圣诞上线调研：面向国内玩家的 T-City（2026-12-08）](plan/2026-12-christmas-launch-research.md) | plan | 🟡 draft | 2026-12-08 | 2027-01-31 |  | `docs/plan/2026-12-christmas-launch-research.md` |
-| [2026 圣诞上线冲刺（v0.8-christmas）](plan/2026-12-christmas-sprint.md) | plan | ✅ active | 2026-12-09 | 2026-12-26 |  | `docs/plan/2026-12-christmas-sprint.md` |
+| [2026 圣诞上线冲刺（v0.8-christmas）](plan/2026-12-christmas-sprint.md) | plan | ✅ active | 2026-12-10 | 2026-12-26 |  | `docs/plan/2026-12-christmas-sprint.md` |
 | [SPRINT — 圣诞冲刺的可执行队列](plan/SPRINT.md) | plan | ✅ active | 2026-12-10 | 2026-12-26 |  | `docs/plan/SPRINT.md` |
 | [下一轮（2026-12 → 2027-01）：可运营化与收口](plan/next-wave/00-index.md) | plan | ✅ active | 2026-11-27 | 2027-03-31 |  | `docs/plan/next-wave/00-index.md` |
 | [候选清单（2026-11-27 盘点）](plan/next-wave/01-candidates.md) | plan | ✅ active | 2026-11-27 | 2027-03-31 |  | `docs/plan/next-wave/01-candidates.md` |
