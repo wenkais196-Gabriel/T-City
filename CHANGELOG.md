@@ -19,7 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-
+- fix(docs): 更正「库存 +900 打平」错误结论，阈值扫描脚本入库（#429）
+  - `docs/plan/industry-ops/10-plan.md` §8：用真 Lua 实测（13 周）卖光 2,571,061 vs 囤货 1,494,075，
+    卖光支配囤货 72%；原结论来自**未建模「每季配额用完即弃」**的模型，已划掉并写明原因。
+  - 新增 `tools/dev/industry_sim/sweep.py`：1 基线 + 4 阈值 × 2 档库存（9 次仿真 ≈15s），
+    JSON 落盘、`--self-check` 逐字节比对、退出码 2 = 「卖光支配」不变量被打破。
+  - `run_sim.run_simulation` 增加可选 `spec=` 参数（覆盖单项策略参数），供扫参复用同一驱动链。
+  - 库存等级建议：**暂不建议调整**（现有 +900/级 在扫描下确实起缓冲作用；要调先给离线时段建模）。
 
 - fix(industry): phase 与 season 不一致时自动对齐并继续推进（#420）
   - `cycle.lua` 新增 `repairDerivedPhase`：`RollSeason` 在 guarded UPDATE 匹配 0 行时先自愈——
