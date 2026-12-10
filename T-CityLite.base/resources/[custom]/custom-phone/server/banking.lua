@@ -241,3 +241,301 @@ QBCore.Functions.CreateCallback('phone:server:bankTransfer', function(source, cb
             end)
     end)
 end)
+
+-- ============================================================================
+-- #643 / D-ux-4 —— 手机拖车费：独立银行直扣出口
+-- ----------------------------------------------------------------------------
+-- 为什么不能复用 bankWithdraw：手机端把它注册成恒失败（client/main.lua:707），
+-- 玩家点「AI 拖车」永远拿到 "Insufficient funds"，钱没扣、车没派，错误还指向余额。
+--
+-- 这个出口只做四件事，顺序固定：
+--   1. 读余额（服务端唯一事实源）；
+--   2. 幂等锁：同一 citizenid 在 TOW_LOCK_MS 内只受理一次
+--      （core-framework 的 RateLimitWindow，不自己维护冷却表）；
+--   3. 扣款（Player.Functions.RemoveMoney）→ 派发（custom-vehicles:SpawnAtSpots）；
+--   4. 回执：成功/失败原因与玩家可见文案都由服务端判定，前端只渲染 message。
+--
+-- 失败语义：
+--   * 余额不足 → 不扣款、不派发；
+--   * 余额足够但底层拒绝扣款 → 视为账户冻结（QBCore 没有独立 frozen 字段，
+--     服务端判定口径就是「余额充足但 RemoveMoney 返回 false」），不派发；
+--   * 扣款成功但派发失败 → AddMoney 退回 + LogEconomy 记录 + 手机通知；
+--   * 任何前置设施不可用 → 未扣款，回 system_unavailable。
+--
+-- 派发的成功边界是「SpawnAtSpots 接受了请求」；实体复验是异步的
+-- （eagerVerify），复验失败会走同一个退款回调。NUI 回执已经发出、无法撤回，
+-- 所以异步失败用手机通知告知玩家。
+-- ============================================================================
+
+local TOW_FEE = 500
+local TOW_LOCK_MS = 30000
+local TOW_REFUND_REASON = 'rollback: phone ai tow fee'
+local TOW_PLATE_PREFIX = 'TOW'
+
+local towSequence = 0
+-- [citizenid] = { source, citizenid, reportedOk, settle } —— 等待客户端生成回报的派发。
+-- 同一玩家同时只允许一个（由上面的 TOW_LOCK_MS 保证）。
+local towPending = {}
+
+local function nextTowRequestId()
+    towSequence = towSequence + 1
+    return ('TOW-%s-%s'):format(os.time(), towSequence)
+end
+
+local function towAudit(title, message, color)
+    pcall(function()
+        exports['custom-main']:LogEconomy(title, message, color)
+    end)
+end
+
+---@param Player table|nil
+---@return number|nil
+local function playerBankBalance(Player)
+    if type(Player) ~= 'table' or type(Player.PlayerData) ~= 'table' then return nil end
+    local money = Player.PlayerData.money
+    if type(money) ~= 'table' then return nil end
+    return tonumber(money.bank)
+end
+
+---扣款成功但派发失败时原路退回。离线玩家走 qb-core 的唯一离线入账出口。
+---@param source number
+---@param citizenid string
+---@param reason string
+---@return boolean ok
+---@return string via
+local function refundTowFee(source, citizenid, reason)
+    local Player = QBCore.Functions.GetPlayer(source)
+    if Player and type(Player.Functions) == 'table' and Player.Functions.AddMoney then
+        local okCall, refunded = pcall(Player.Functions.AddMoney, 'bank', TOW_FEE, TOW_REFUND_REASON)
+        if okCall and refunded == true then return true, 'online' end
+        print(('[phone][tow] 在线退款失败 cid=%s src=%s reason=%s'):format(
+            tostring(citizenid), tostring(source), tostring(reason)))
+        return false, 'online_failed'
+    end
+
+    local okCall = pcall(function()
+        exports['qb-core']:EconomyAddMoneyOffline(citizenid, 'bank', TOW_FEE,
+            TOW_REFUND_REASON, function(ok)
+                if ok ~= true then
+                    print(('[phone][tow] 离线退款落库失败 cid=%s reason=%s'):format(
+                        tostring(citizenid), tostring(reason)))
+                end
+            end)
+    end)
+    if not okCall then
+        print(('[phone][tow] 离线退款调用失败 cid=%s reason=%s'):format(
+            tostring(citizenid), tostring(reason)))
+        return false, 'offline_failed'
+    end
+    return true, 'offline'
+end
+
+---在玩家周围挑一圈候选车位；custom-vehicles 的服务端模块会做占用检测与实体复验。
+---@param coords vector3
+---@return table spots
+local function towCandidateSpots(coords)
+    local spots = {}
+    for index = 1, 8 do
+        local angle = (index - 1) * (math.pi / 4)
+        spots[index] = {
+            x = coords.x + math.cos(angle) * 10.0,
+            y = coords.y + math.sin(angle) * 10.0,
+            z = coords.z,
+            h = math.deg(angle) + 180.0,
+        }
+    end
+    return spots
+end
+
+---把派发交给 custom-vehicles 的唯一生成模块。同步返回是否受理；
+---实体复验失败会通过 onFailure 回调（可能同步、也可能异步）。
+---@param source number
+---@param citizenid string
+---@param onFailure fun(reason: string)
+---@return boolean accepted
+---@return string|nil reason
+local function dispatchAiTow(source, citizenid, onFailure)
+    if type(source) ~= 'number' or source <= 0 then return false, 'no_player' end
+    local ped = GetPlayerPed(source)
+    if not ped or ped == 0 then return false, 'no_player' end
+    local okCoords, coords = pcall(GetEntityCoords, ped)
+    if not okCoords or not coords then return false, 'no_coords' end
+
+    local okCall, accepted, reason = pcall(function()
+        return exports['custom-vehicles']:SpawnAtSpots('flatbed', towCandidateSpots(coords), {
+            source = source,
+            citizenid = citizenid,
+            platePrefix = TOW_PLATE_PREFIX,
+            -- 复用手机已有的服务端→客户端通道，不新增 net event。
+            requestEvent = 'phone:client:towSpawn',
+            phase = 'tow',
+            cleanupPhase = 'tow_cleanup',
+            radius = 3.5,
+            verifyRadius = 12.0,
+            timeoutMs = 15000,
+            verifyTimeoutMs = 15000,
+        }, function(ok, reasonOrPlate)
+            if ok ~= true then
+                onFailure(tostring(reasonOrPlate or 'spawn_failed'))
+            end
+        end)
+    end)
+    if not okCall then return false, 'dispatch_error' end
+    if accepted ~= true then return false, tostring(reason or 'dispatch_rejected') end
+    return true, nil
+end
+
+local function releaseTowLock(key)
+    pcall(function()
+        exports['core-framework']:RateLimitReset(key)
+    end)
+end
+
+QBCore.Functions.CreateCallback('phone:server:requestAiTow', function(source, cb)
+    local Player = QBCore.Functions.GetPlayer(source)
+    if not Player or type(Player.PlayerData) ~= 'table' then
+        return cb({ success = false, code = 'system_unavailable',
+            message = '系统未响应：角色尚未加载，未扣款。请稍后重试。' })
+    end
+
+    local citizenid = Player.PlayerData.citizenid
+    if type(citizenid) ~= 'string' or citizenid == '' then
+        return cb({ success = false, code = 'system_unavailable',
+            message = '系统未响应：账号信息不完整，未扣款。请稍后重试。' })
+    end
+    -- 本 build 的 Functions.* 是可调用表，禁止用 type() == 'function' 判（闸门
+    -- test_qbcore_callable_table_guards 会红）；只判 nil。
+    if type(Player.Functions) ~= 'table' or not Player.Functions.RemoveMoney
+        or not Player.Functions.AddMoney then
+        return cb({ success = false, code = 'system_unavailable',
+            message = '系统未响应：银行接口暂时不可用，未扣款。请稍后重试。' })
+    end
+
+    local balance = playerBankBalance(Player)
+    if not balance then
+        return cb({ success = false, code = 'system_unavailable',
+            message = '系统未响应：银行余额暂时读不到，未扣款。请稍后重试。' })
+    end
+
+    -- 幂等/防连点：同一玩家一个窗口内只受理一次。失败时释放，成功后保留到窗口结束。
+    local lockKey = ('phone:tow:%s'):format(citizenid)
+    local okLimit, allowed = pcall(function()
+        return exports['core-framework']:RateLimitWindow(lockKey, 1, TOW_LOCK_MS)
+    end)
+    if not okLimit then
+        return cb({ success = false, code = 'system_unavailable',
+            message = '系统未响应：银行直扣暂时不可用，未扣款。请稍后重试。' })
+    end
+    if allowed ~= true then
+        return cb({ success = false, code = 'duplicate',
+            message = '拖车已在派发途中，请勿重复下单。本次未扣款。' })
+    end
+
+    if balance < TOW_FEE then
+        releaseTowLock(lockKey)
+        return cb({ success = false, code = 'insufficient_funds',
+            message = ('余额不足：拖车费 $%s，当前银行余额 $%s。未扣款，拖车未派发。'):format(
+                PhoneMoney(TOW_FEE), PhoneMoney(balance)) })
+    end
+
+    local requestId = nextTowRequestId()
+    local debitReason = ('phone ai tow fee %s'):format(requestId)
+    local okDebit, removed = pcall(Player.Functions.RemoveMoney, 'bank', TOW_FEE, debitReason)
+
+    local afterDebit = playerBankBalance(Player)
+    if not okDebit or removed ~= true then
+        -- 兜底：万一底层先动了钱再报错，把差额补回去，绝不吞钱。
+        if afterDebit and afterDebit < balance then
+            pcall(Player.Functions.AddMoney, 'bank', balance - afterDebit, TOW_REFUND_REASON)
+        end
+        releaseTowLock(lockKey)
+        -- 余额够却被拒绝 → 账户冻结/资金锁定（QBCore 无独立 frozen 字段）。
+        if okDebit and removed ~= true and afterDebit == balance then
+            towAudit('手机拖车费拒绝', ('账户冻结：%s (%s) 余额 $%s，银行直扣被拒'):format(
+                tostring(GetPlayerName(source)), citizenid, PhoneMoney(balance)), 16711680)
+            return cb({ success = false, code = 'account_frozen',
+                message = '账户冻结：银行拒绝本次直扣。未扣款，拖车未派发。请联系银行柜台处理。' })
+        end
+        return cb({ success = false, code = 'system_unavailable',
+            message = '系统未响应：银行直扣失败，未扣款。请稍后重试。' })
+    end
+
+    local newBalance = afterDebit or (balance - TOW_FEE)
+    local refunded = false
+
+    local function rollbackTowDebit(reason)
+        if refunded then return end
+        refunded = true
+        local okRefund, via = refundTowFee(source, citizenid, reason)
+        releaseTowLock(lockKey)
+        towAudit('手机拖车费回滚', ('%s (%s) 派发失败（%s），退款 $%s（%s）'):format(
+            tostring(GetPlayerName(source)), citizenid, tostring(reason),
+            PhoneMoney(TOW_FEE), okRefund and via or 'failed'), 16711680)
+        if okRefund then
+            PhoneNotify(source, {
+                title = '🚚 拖车派发失败',
+                content = ('拖车费 $%s 已退回银行。'):format(PhoneMoney(TOW_FEE)),
+            })
+        end
+    end
+
+    -- 客户端生成回报（phone:server:towSpawnResult）与 custom-vehicles 自己的
+    -- 实体复验回调都收敛到同一个 settle：失败只退一次；成功保留记录等复验结束。
+    local pending = { source = source, citizenid = citizenid }
+    pending.settle = function(ok, reason)
+        if towPending[citizenid] ~= pending then return end
+        -- 成功不立刻清记录：实体复验（custom-vehicles 的异步回调）可能稍后才判失败。
+        if ok == true then return end
+        towPending[citizenid] = nil
+        rollbackTowDebit(tostring(reason or 'dispatch_failed'))
+    end
+    towPending[citizenid] = pending
+
+    local accepted, dispatchReason = dispatchAiTow(source, citizenid, pending.settle)
+    if not accepted then
+        towPending[citizenid] = nil
+        rollbackTowDebit(tostring(dispatchReason or 'dispatch_failed'))
+        return cb({ success = false, code = 'system_unavailable',
+            message = ('系统未响应：拖车派发失败，拖车费 $%s 已原路退回。请稍后重试。'):format(
+                PhoneMoney(TOW_FEE)) })
+    end
+
+    -- 兜底清理：客户端与生成模块都没回报时，别让 pending 表无限增长。
+    SetTimeout(30000, function()
+        if towPending[citizenid] == pending then towPending[citizenid] = nil end
+    end)
+
+    towAudit('手机拖车费', ('%s (%s) 银行直扣 $%s，工单 %s'):format(
+        tostring(GetPlayerName(source)), citizenid, PhoneMoney(TOW_FEE), requestId), 65535)
+    return cb({
+        success = true,
+        code = 'ok',
+        request_id = requestId,
+        new_balance = newBalance,
+        message = ('拖车已派发，工单 %s。已从银行扣除拖车费 $%s，当前余额 $%s。'):format(
+            requestId, PhoneMoney(TOW_FEE), PhoneMoney(newBalance)),
+    })
+end)
+
+-- 客户端生成回报 → 转发给 custom-vehicles 的服务端复验；失败走同一个退款出口。
+-- 只信 source 解析出的 citizenid：requestId 必须属于该玩家自己的 pending 请求，
+-- 所以伪造别人的 requestId 既退不了自己的款，也影响不到别人。
+QBCore.Functions.CreateCallback('phone:server:towSpawnResult', function(source, cb, requestId, spawnOk, netId, reason)
+    cb({ success = true })
+
+    if type(requestId) ~= 'string' or requestId == '' then return end
+    local Player = QBCore.Functions.GetPlayer(source)
+    local citizenid = Player and Player.PlayerData and Player.PlayerData.citizenid
+    if type(citizenid) ~= 'string' or citizenid == '' then return end
+
+    local pending = towPending[citizenid]
+    if pending then
+        pending.settle(spawnOk == true, tostring(reason or 'client_spawn_failed'))
+    end
+
+    pcall(function()
+        exports['custom-vehicles']:HandleSpawnResult(
+            source, citizenid, requestId, spawnOk == true,
+            tonumber(netId) or 0, tostring(reason or ''))
+    end)
+end)

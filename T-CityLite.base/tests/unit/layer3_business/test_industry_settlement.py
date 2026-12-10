@@ -928,6 +928,166 @@ def test_restart_does_not_settle_the_same_quarter_twice():
 
 
 # ══════════════════════════════════════════════════════════════════
+# P1 #424：起跑金发放条件与津贴封顶
+# ══════════════════════════════════════════════════════════════════
+#
+# 起跑金只发给「本季度有销售额」或「结算前有设施行」的组织；无经营组织扣发并
+# 写 `starter_withheld` 审计。津贴部分 = min(stipend × prestige, cap)，cap 默认
+# 等于 base（默认配置下起跑金 ≤ 400,000 = 2 × 200,000）。
+
+STARTER_CONVARS = {
+    "industry_prestige_k": "500",
+    "industry_quarter_starter": "200000",
+    "industry_quarter_stipend": "10000",
+}
+
+QUARTER_BOUNDARY = """
+    __reset()
+    __seedTwoClock({
+        cycle_no = 13, quarter_no = 1, season = 'winter', season_no = 4,
+        season_started_epoch = 900, season_ends_epoch = 1000,
+        quarter_started_epoch = 0, quarter_ends_epoch = 1000,
+    })
+"""
+
+
+def test_starter_grant_is_withheld_without_revenue_or_facility():
+    """无销售额 + 无设施行：起跑金 0，且审计里必须有一条 starter_withheld。"""
+    out = run(TWO_CLOCK_HARNESS + QUARTER_BOUNDARY + """
+        __seedTreasury('mining_co', 500, 0)
+
+        local ok, err, summary = IndustrySettlement.SettleQuarter(1, { trigger = 'test' })
+        local payload = __lastAuditPayload('starter_withheld') or ''
+
+        __emit('OK', tostring(ok) .. ':' .. tostring(err or 'nil'))
+        __emit('STARTER', tostring(summary and summary.starter_granted))
+        __emit('BALANCE', tostring(__treasury('mining_co').balance))
+        __emit('STARTER_LEDGER', tostring(__ledgerRow('quarter-starter:1') ~= nil))
+        __emit('WITHHELD', tostring(__auditCount('starter_withheld')))
+        __emit('PAYLOAD', payload)
+        __emit('RESULTS', tostring(__resultCount(1)))
+        __emit('APPLIED', tostring(__result('mining_co', 1).applied))
+        __emit('REVENUE', tostring(__result('mining_co', 1).revenue))
+    """, convars=STARTER_CONVARS)
+
+    assert out["OK"] == "true:nil", f"季度结算失败：{out}"
+    assert out["STARTER"] == "0", "无销售额且无设施的组织拿到了起跑金"
+    assert out["BALANCE"] == "0", "起跑金扣发后金库不应有余额"
+    assert out["STARTER_LEDGER"] == "false", "扣发却写了 quarter-starter 流水"
+    assert out["WITHHELD"] == "1", "扣发必须恰好写一条 starter_withheld 审计"
+    assert '"quarter_no":1' in out["PAYLOAD"], f"扣发审计缺季度号：{out['PAYLOAD']}"
+    assert '"revenue":0' in out["PAYLOAD"], f"扣发审计缺销售额：{out['PAYLOAD']}"
+    assert '"reason":"no_revenue_no_facility"' in out["PAYLOAD"], (
+        f"扣发审计缺原因：{out['PAYLOAD']}"
+    )
+    assert out["RESULTS"] == "1", "扣发不能阻止结果行落库"
+    assert out["APPLIED"] == "1"
+    assert out["REVENUE"] == "0"
+
+
+def test_starter_grant_is_paid_when_facility_exists_even_without_revenue():
+    """上季 revenue = 0，但结算前有设施行：起跑金照发（只看行是否存在）。"""
+    out = run(TWO_CLOCK_HARNESS + QUARTER_BOUNDARY + """
+        __seedTreasury('mining_co', 500, 0)
+        __seedFacility('mining_co', { stock = 0, workstations = 1, produced_units = 0 })
+
+        local ok, err, summary = IndustrySettlement.SettleQuarter(1, { trigger = 'test' })
+        local ledger = __ledgerRow('quarter-starter:1')
+
+        __emit('OK', tostring(ok) .. ':' .. tostring(err or 'nil'))
+        __emit('STARTER', tostring(summary and summary.starter_granted))
+        __emit('BALANCE', tostring(__treasury('mining_co').balance))
+        __emit('LEDGER_DELTA', tostring(ledger and ledger.delta))
+        __emit('WITHHELD', tostring(__auditCount('starter_withheld')))
+        __emit('FACILITY_ROWS', tostring(__facilityCount()))
+        __emit('REVENUE', tostring(__result('mining_co', 1).revenue))
+    """, convars=STARTER_CONVARS)
+
+    assert out["OK"] == "true:nil", f"季度结算失败：{out}"
+    assert out["REVENUE"] == "0"
+    assert out["STARTER"] == "200000", "有设施行的组织应拿到 base 起跑金"
+    assert out["BALANCE"] == "200000"
+    assert out["LEDGER_DELTA"] == "200000", "起跑金没有写流水"
+    assert out["WITHHELD"] == "0", "有设施却走了扣发审计"
+    assert out["FACILITY_ROWS"] == "0", "设施行仍应被季度结算清掉"
+
+
+def test_starter_grant_is_paid_on_revenue_even_without_facility():
+    """上季 revenue > 0、无设施：起跑金照发（销售额是另一半条件）。"""
+    out = run(TWO_CLOCK_HARNESS + QUARTER_BOUNDARY + """
+        __seedTreasury('mining_co', 100, 0)
+        __seedSale('mining_co', 13, 'iron_ore', 1000, 50, 50000)
+
+        local ok, err, summary = IndustrySettlement.SettleQuarter(1, { trigger = 'test' })
+        local ledger = __ledgerRow('quarter-starter:1')
+
+        __emit('OK', tostring(ok) .. ':' .. tostring(err or 'nil'))
+        __emit('STARTER', tostring(summary and summary.starter_granted))
+        __emit('BALANCE', tostring(__treasury('mining_co').balance))
+        __emit('LEDGER_DELTA', tostring(ledger and ledger.delta))
+        __emit('WITHHELD', tostring(__auditCount('starter_withheld')))
+        __emit('REVENUE', tostring(__result('mining_co', 1).revenue))
+        __emit('PRESTIGE', tostring(__treasury('mining_co').prestige))
+    """, convars=STARTER_CONVARS)
+
+    assert out["OK"] == "true:nil", f"季度结算失败：{out}"
+    assert out["REVENUE"] == "50000"
+    assert out["PRESTIGE"] == "10"
+    assert out["STARTER"] == "300000", "有销售额时应发 200,000 + 10 × 10,000"
+    assert out["BALANCE"] == "300000"
+    assert out["LEDGER_DELTA"] == "300000", "起跑金没有写流水"
+    assert out["WITHHELD"] == "0", "有销售额却走了扣发审计"
+
+
+def test_starter_stipend_is_capped_at_the_configured_cap():
+    """prestige = 100：津贴 1,000,000 被 cap 200,000 截断，总额 400,000。"""
+    out = run(TWO_CLOCK_HARNESS + QUARTER_BOUNDARY + """
+        __seedTreasury('mining_co', 500, 90)
+        __seedSale('mining_co', 13, 'iron_ore', 1000, 50, 50000)
+
+        local ok, err, summary = IndustrySettlement.SettleQuarter(1, { trigger = 'test' })
+        local ledger = __ledgerRow('quarter-starter:1')
+
+        __emit('OK', tostring(ok) .. ':' .. tostring(err or 'nil'))
+        __emit('CAP', tostring(Config.Industry.Cycle.QuarterPrestigeStipendCap))
+        __emit('PRESTIGE', tostring(__treasury('mining_co').prestige))
+        __emit('STARTER', tostring(summary and summary.starter_granted))
+        __emit('BALANCE', tostring(__treasury('mining_co').balance))
+        __emit('LEDGER_DELTA', tostring(ledger and ledger.delta))
+    """, convars=STARTER_CONVARS)
+
+    assert out["OK"] == "true:nil", f"季度结算失败：{out}"
+    assert out["CAP"] == "200000", "cap 默认值必须等于 QuarterStarterGrant"
+    assert out["PRESTIGE"] == "100"
+    assert out["STARTER"] == "400000", "津贴没有被 cap 截断（未封顶值是 1,200,000）"
+    assert out["BALANCE"] == "400000"
+    assert out["LEDGER_DELTA"] == "400000"
+
+
+def test_starter_stipend_cap_convar_overrides_the_default():
+    """`industry_quarter_stipend_cap` 是真实配置点，不是硬编码的 2×base。"""
+    convars = dict(STARTER_CONVARS)
+    convars["industry_quarter_stipend_cap"] = "150000"
+
+    out = run(TWO_CLOCK_HARNESS + QUARTER_BOUNDARY + """
+        __seedTreasury('mining_co', 0, 90)
+        __seedSale('mining_co', 13, 'iron_ore', 1000, 50, 50000)
+
+        local ok, err, summary = IndustrySettlement.SettleQuarter(1, { trigger = 'test' })
+
+        __emit('OK', tostring(ok) .. ':' .. tostring(err or 'nil'))
+        __emit('CAP', tostring(Config.Industry.Cycle.QuarterPrestigeStipendCap))
+        __emit('STARTER', tostring(summary and summary.starter_granted))
+        __emit('BALANCE', tostring(__treasury('mining_co').balance))
+    """, convars=convars)
+
+    assert out["OK"] == "true:nil", f"季度结算失败：{out}"
+    assert out["CAP"] == "150000"
+    assert out["STARTER"] == "350000", "显式 cap 没有生效（200,000 + 150,000）"
+    assert out["BALANCE"] == "350000"
+
+
+# ══════════════════════════════════════════════════════════════════
 # P2 季度分配（#410）：Boss 40% / 非 Boss 成员平分
 # ══════════════════════════════════════════════════════════════════
 #
