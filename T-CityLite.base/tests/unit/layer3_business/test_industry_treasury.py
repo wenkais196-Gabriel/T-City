@@ -105,6 +105,9 @@ end
 
 __bank = 0
 __payoutOk = true
+-- #430：存款用例需要「个人银行真的能扣」；提现用例从不走 RemoveMoney，
+-- 所以默认关着（保持它原来的恒 false 语义，避免影响既有断言）。
+__debitOk = false
 local boss = {
     PlayerData = {
         citizenid = 'cid-boss',
@@ -119,9 +122,18 @@ local boss = {
             __bank = __bank + amount
             return true
         end,
-        RemoveMoney = function() return false end,
+        RemoveMoney = function(kind, amount, reason)
+            if kind ~= 'bank' then
+                error('RemoveMoney moneytype 必须是 bank，实际 ' .. tostring(kind))
+            end
+            if __debitOk ~= true then return false end
+            if __bank < amount then return false end
+            __bank = __bank - amount
+            return true
+        end,
     },
 }
+__boss = boss
 local coreObject = {
     Commands = {
         Add = function(name, help, args, required, handler)
@@ -440,9 +452,8 @@ def test_positive_control_second_distinct_ref_still_succeeds():
         __emit('BAL', tostring(__balance('mining_co')))
         __emit('LEDGER', tostring(__ledgerCount()))
     """)
-    assert out["OK1"] == "true" and out["OK2"] == "true", (
-        f"不同 ref 的第二次入账被误伤：{out}"
-    )
+    assert out["OK1"] == "true", f"第一次入账失败：{out}"
+    assert out["OK2"] == "true", f"不同 ref 的第二次入账被误伤：{out}"
     assert out["BAL"] == "2000", "两笔合法入账应累计到 2000"
     assert out["LEDGER"] == "2", "两笔合法入账应有两行流水"
 
@@ -609,7 +620,8 @@ def test_ensure_account_creates_missing_row_and_keeps_existing_balance():
     assert out["OK2"] == "true", "已存在的账户上再 Ensure 不应报错"
     assert out["CREATED2"] == "false", "已存在的账户被误报成新建 → 会重复写 fund.open"
     assert out["BAL2"] == "500", "EnsureAccount 不许重置已有余额"
-    assert out["OK3"] == "false" and out["ERR3"] == "bad_org", f"非法 orgId 必须 bad_org：{out}"
+    assert out["OK3"] == "false", f"非法 orgId 居然入账成功：{out}"
+    assert out["ERR3"] == "bad_org", f"非法 orgId 必须 bad_org：{out}"
 
 
 def test_orgfundgrant_opens_account_before_first_deposit():
@@ -711,3 +723,144 @@ def test_migration_and_fixture_declare_tables_and_idempotency_key():
         "迁移缺少 UNIQUE(org_id, ref) —— 幂等就会退化成调用方自觉"
     )
     assert UNIQUE_KEY.search(fixture), "测试 fixture 与迁移不一致：缺少 uniq_org_ref"
+
+
+# ══════════════════════════════════════════════════════════════════
+# #430：存款（DepositForPlayer）—— 手机 App 与 /orgfunddeposit 共用
+# ══════════════════════════════════════════════════════════════════
+
+#: 存款用例的公共装置：每个用例只声明「起手状态」，五个读数与结果统一 emit。
+#: 抽出来不只是为了短——SonarCloud 按「新增代码重复率」判门（≤3%），六段几乎一样的
+#: `__reset(); __bank=…; __emit(…)` 会被算成重复块。
+DEPOSIT_HELPER = WITHDRAW_PRELUDE + r"""
+--- 跑一次 DepositForPlayer，按 prefix 前缀 emit 标准读数。
+---@return boolean ok, string|nil err, table|nil info
+function __depositCase(prefix, opts)
+    opts = opts or {}
+    __reset()
+    __bank = opts.bank or 0
+    __debitOk = opts.debitOk ~= false
+    if opts.failLedgerInsert then __failLedgerInsert = true end
+    local orgId = opts.orgId or 'mining_co'
+    local ok, err, info = Treasury.DepositForPlayer(opts.player or __boss, orgId, opts.amount)
+    __emit(prefix .. 'OK', tostring(ok))
+    __emit(prefix .. 'ERR', tostring(err or 'nil'))
+    __emit(prefix .. 'BANK', tostring(__bank))
+    __emit(prefix .. 'BAL', tostring(__balance(orgId) or 0))
+    __emit(prefix .. 'LEDGER', tostring(__ledgerCount()))
+    return ok, err, info
+end
+"""
+
+
+def run_deposit(body: str) -> dict[str, str]:
+    """存款用例复用提现那套模块与假 DB：只要个人银行能扣钱就够了。"""
+    return run_withdraw(DEPOSIT_HELPER + body)
+
+
+def test_deposit_debits_bank_credits_treasury_and_writes_one_row():
+    out = run_deposit(r"""
+        local ok, err, info = __depositCase('A', { bank = 20000, amount = 10000 })
+        __emit('DELTA', tostring(__ledger[1] and __ledger[1].delta))
+        __emit('REASON', tostring(__ledger[1] and __ledger[1].reason))
+        -- 假 DB 不落 actor 列，所以从 SQL 文本验契约：流水 INSERT 必须带 actor_cid 列。
+        local actorSql = false
+        for _, line in ipairs(__sqlLog or {}) do
+            if line:find('org_ledger', 1, true) and line:find('actor_cid', 1, true) then actorSql = true end
+        end
+        __emit('ACTOR_SQL', tostring(actorSql))
+        __emit('INFO_BAL', tostring(info and info.balance))
+        __emit('CREATED', tostring(info and info.created))
+        __emit('REF_OK', tostring(info and type(info.ref) == 'string' and #info.ref > 0))
+    """)
+
+    assert out["AOK"] == "true", f"存款失败：{out}"
+    assert out["AERR"] == "nil", out
+    assert out["ABANK"] == "10000", f"个人银行没有被扣：{out}"
+    assert out["ABAL"] == "10000", f"金库没有入账：{out}"
+    assert out["ALEDGER"] == "1", f"存款应恰好一条流水：{out}"
+    assert out["DELTA"] == "10000", f"流水 delta 必须是全额：{out}"
+    assert out["REASON"] == "deposit", f"流水 reason 必须是 deposit：{out}"
+    assert out["ACTOR_SQL"] == "true", f"流水 INSERT 没带 actor_cid：{out}"
+    assert out["INFO_BAL"] == "10000", f"返回的余额不对：{out}"
+    assert out["CREATED"] == "true", f"首次存款应自动开户（created=true）：{out}"
+    assert out["REF_OK"] == "true", "流水 ref 是幂等键，不能为空"
+
+
+def test_deposit_without_account_creates_it_first():
+    """新组织没有 org_treasury 行时，第一次存款必须能自助开户，而不是 'no_account'。"""
+    out = run_deposit(r"""
+        __reset()
+        __emit('BEFORE_BAL', tostring(__balance('mining_co') or 0))
+        local _, _, info = __depositCase('A', { bank = 5000, amount = 5000 })
+        __emit('CREATED', tostring(info and info.created))
+    """)
+
+    assert out["BEFORE_BAL"] == "0", f"前提不成立：组织本来就有账户：{out}"
+    assert out["AOK"] == "true", f"无账户时存款失败：{out}"
+    assert out["ABAL"] == "5000", f"开户后没有入账：{out}"
+    assert out["CREATED"] == "true", f"created 标记缺失：{out}"
+
+
+def test_deposit_from_member_is_rejected_by_the_server():
+    """非 Boss 调存款 → not_boss，且个人银行与金库都不动（NUI 隐藏 ≠ 权限）。"""
+    out = run_deposit(r"""
+        local member = {
+            PlayerData = { citizenid = 'cid-member', job = { name = 'miner', grade = { level = 1 } } },
+            Functions = __boss.Functions,
+        }
+        __depositCase('A', { bank = 20000, amount = 10000, player = member })
+    """)
+
+    assert out["AOK"] == "false", f"非 Boss 居然存款成功：{out}"
+    assert out["AERR"] == "not_boss", out
+    assert out["ABANK"] == "20000", f"非 Boss 的存款动了个人银行：{out}"
+    assert out["ABAL"] == "0", f"非 Boss 的存款动了金库：{out}"
+    assert out["ALEDGER"] == "0", f"被拒的存款写了流水：{out}"
+
+
+def test_deposit_without_enough_money_does_not_touch_treasury():
+    out = run_deposit(r"""
+        __depositCase('A', { bank = 3000, amount = 10000 })
+    """)
+
+    assert out["AOK"] == "false", f"余额不足却存款成功：{out}"
+    assert out["AERR"] == "insufficient_funds", out
+    assert out["ABANK"] == "3000", f"余额不足还扣了钱：{out}"
+    assert out["ABAL"] == "0", f"余额不足却给金库入账：{out}"
+    assert out["ALEDGER"] == "0", f"失败的存款写了流水：{out}"
+
+
+def test_deposit_rolls_back_bank_when_treasury_write_fails():
+    """扣了个人银行但金库没写成：必须全额退回，返回 deposit_failed_refunded。"""
+    out = run_deposit(r"""
+        __depositCase('A', { bank = 20000, amount = 10000, failLedgerInsert = true })
+    """)
+
+    assert out["AOK"] == "false", f"金库写失败却报成功：{out}"
+    assert out["AERR"] == "deposit_failed_refunded", out
+    assert out["ABANK"] == "20000", f"退款没做，钱少了：{out}"
+    assert out["ABAL"] == "0", f"金库不该有余额：{out}"
+    assert out["ALEDGER"] == "0", f"失败的入账不该留流水：{out}"
+
+
+def test_deposit_rejects_bad_amounts_before_touching_money():
+    out = run_deposit(r"""
+        __reset()
+        __bank = 20000
+        __debitOk = true
+        local results = {}
+        for _, value in ipairs({ 0, -1, 1.5, 'abc' }) do
+            local ok, err = Treasury.DepositForPlayer(__boss, 'mining_co', value)
+            results[#results + 1] = tostring(ok) .. ':' .. tostring(err)
+        end
+        __emit('RESULTS', table.concat(results, ','))
+        __emit('BANK', tostring(__bank))
+        __emit('LEDGER', tostring(__ledgerCount()))
+    """)
+
+    assert out["RESULTS"] == "false:bad_amount,false:bad_amount,false:bad_amount,false:bad_amount", (
+        f"非法金额没有被 bad_amount 拦住：{out['RESULTS']}"
+    )
+    assert out["BANK"] == "20000", f"非法金额动了个人银行：{out}"
+    assert out["LEDGER"] == "0", f"非法金额写了流水：{out}"

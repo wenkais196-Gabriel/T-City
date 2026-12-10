@@ -66,8 +66,16 @@
     purchasable: boolean;
   };
   type Quarter = { no: number; endsAt: number; weeksPerQuarter: number };
+  // #430：金库流水的只读行（服务端已裁好字段，前端只渲染）。
+  type LedgerRow = { delta: number; balanceAfter: number; reason: string; at: string };
   // 服务端快照的只读展示字段：额度/已提/税率都不参与前端判定（服务端复验）。
-  type Treasury = { weeklyQuota: number; withdrawnThisWeek: number; taxRate: number };
+  type Treasury = {
+    weeklyQuota: number;
+    withdrawnThisWeek: number;
+    taxRate: number;
+    hasAccount?: boolean;
+    ledger?: LedgerRow[];
+  };
   type Snapshot = {
     orgId: string;
     orgLabel: string;
@@ -103,6 +111,7 @@
   type HireResult = { cost?: number; workstations?: number };
   type StockUpgradeResult = { cost?: number; stock_level?: number; stock_cap?: number };
   type WithdrawResult = { amount?: number; net?: number; tax?: number };
+  type DepositResult = { amount?: number; balance?: number; created?: boolean };
   type BuildResult = { cost?: number };
 
   // 未建厂快照不携带设施类型（设施还不存在）；当前配置只有 mine 一种。
@@ -161,6 +170,8 @@
   let upgrading = $state(false);
   let withdrawAmount = $state(1000);
   let withdrawing = $state(false);
+  let depositAmount = $state(1000);
+  let depositing = $state(false);
 
   const facility = $derived(snapshot?.facility ?? null);
   const demand = $derived(snapshot?.demand ?? null);
@@ -193,6 +204,21 @@
   );
 
   const treasury = $derived(snapshot?.treasury ?? null);
+  const ledgerRows = $derived(treasury?.ledger ?? []);
+  // 金库流水的 reason 是服务端枚举；未知值原样显示，不要静默吞掉（便于发现新来源）。
+  const LEDGER_TEXT: Record<string, string> = {
+    deposit: '存入',
+    withdraw: '提取',
+    'withdraw-rollback': '提取失败回滚',
+    sale: '销售入账',
+    'quarter-starter': '季度起跑金',
+    'settlement-clear': '季度结算清零',
+    distribute: '结算分配合计',
+    grant: '运营补录',
+  };
+  function ledgerReasonText(reason: string): string {
+    return LEDGER_TEXT[reason] ?? reason;
+  }
   const withdrawRemaining = $derived(
     Math.max(0, (treasury?.weeklyQuota ?? 0) - (treasury?.withdrawnThisWeek ?? 0)),
   );
@@ -206,6 +232,16 @@
     if (amount > withdrawRemaining) return `超过本周剩余额度 ${money(withdrawRemaining)}`;
     return '';
   });
+  // #430：存款没有税额也没有额度，唯一的客户端校验是「正整数」——其余全在服务端。
+  const depositBlocked = $derived.by(() => {
+    if (!isBoss) return '只有 Boss 能存款';
+    if (!snapshot) return '快照未就绪';
+    const amount = Math.floor(Number(depositAmount));
+    if (!Number.isFinite(amount) || amount < 1) return '金额必须是正整数';
+    return '';
+  });
+  const canDeposit = $derived(depositBlocked === '' && !depositing);
+
   // 与服务端 Treasury.TaxFor 同一取整：floor(amount × rate + 1e-9)，仅作预估。
   const withdrawNet = $derived.by(() => {
     const amount = Math.floor(Number(withdrawAmount));
@@ -338,6 +374,31 @@
     hiring = false;
   }
 
+  function onDepositInput(event: Event) {
+    const value = Number((event.currentTarget as HTMLInputElement).value);
+    depositAmount = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+  }
+
+  async function depositFunds() {
+    if (!isBoss || !snapshot || !canDeposit) return;
+    const amount = Math.floor(Number(depositAmount));
+    depositing = true;
+    feedback = '';
+    // 只发 orgId + amount：Boss 判定、自助开户、扣款与失败退款都在服务端。
+    const res = await appAction('industry', 'deposit', { orgId: snapshot.orgId, amount });
+    if (res.success) {
+      const result = res.data as DepositResult;
+      feedback = result.created
+        ? `已存入 ${money(amount)}，金库账户已开立`
+        : `已存入 ${money(amount)}`;
+      // 余额与流水都从服务端快照回读，不在本地累加。
+      await load();
+    } else {
+      feedback = `存款失败：${blockText(res.error)}`;
+    }
+    depositing = false;
+  }
+
   function onWithdrawInput(event: Event) {
     const value = Number((event.currentTarget as HTMLInputElement).value);
     withdrawAmount = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
@@ -444,6 +505,49 @@
           <span>阶段</span>
           <b>{phase.label} · 生产 ×{phase.productionMultiplier} · 售价 ×{phase.priceMultiplier}</b>
         </div>
+      {/if}
+    </section>
+
+    <section class="card action-card deposit-card">
+      <h3>金库</h3>
+      {#if !isBoss}
+        <p class="note">只有 Boss 可以向金库存入。</p>
+      {:else}
+        <p class="note">
+          {treasury && treasury.hasAccount === false
+            ? '账户尚未开立，首次存入会自动开户。'
+            : '从个人银行转入，立即到账。'}
+        </p>
+        <div class="deposit-row">
+          <input
+            id="industry-deposit-amount"
+            type="number"
+            min="1"
+            step="1"
+            aria-label="存入金额"
+            value={depositAmount}
+            oninput={onDepositInput}
+            disabled={depositing}
+          />
+          <button class="primary deposit-btn" onclick={depositFunds} disabled={!canDeposit}>
+            {depositing ? '存入中…' : '存入'}
+          </button>
+        </div>
+        {#if depositBlocked}<p class="note">{depositBlocked}</p>{/if}
+      {/if}
+      {#if ledgerRows.length > 0}
+        <h4 class="ledger-title">最近流水</h4>
+        <ul class="ledger">
+          {#each ledgerRows as row}
+            <li class="ledger-row">
+              <span class="ledger-reason">{ledgerReasonText(row.reason)}</span>
+              <b class:negative={row.delta < 0} class:positive={row.delta > 0}>
+                {row.delta > 0 ? '+' : ''}{money(row.delta)}
+              </b>
+              <span class="ledger-balance">余 {money(row.balanceAfter)}</span>
+            </li>
+          {/each}
+        </ul>
       {/if}
     </section>
 
@@ -644,6 +748,16 @@
   .sell-row label, .withdraw-row label { font-size: 12px; opacity: 0.75; }
   .sell-row input, .withdraw-row input { width: 72px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(0, 0, 0, 0.25); color: inherit; padding: 7px 8px; font-size: 12px; }
   .withdraw-row .withdraw-btn { margin-left: auto; }
+  .deposit-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+  .deposit-row input { flex: 1; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(0, 0, 0, 0.25); color: inherit; padding: 7px 8px; font-size: 12px; }
+  .ledger-title { font-size: 12px; font-weight: 600; margin: 12px 0 6px; opacity: 0.8; }
+  .ledger { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .ledger-row { display: flex; align-items: baseline; gap: 8px; font-size: 11px; }
+  .ledger-reason { opacity: 0.7; min-width: 88px; }
+  .ledger-row b { font-variant-numeric: tabular-nums; }
+  .ledger-row b.positive { color: #86efac; }
+  .ledger-row b.negative { color: #fca5a5; }
+  .ledger-balance { margin-left: auto; opacity: 0.55; font-variant-numeric: tabular-nums; }
   .withdraw-net { margin-top: 6px; }
   .hint { font-size: 11px; opacity: 0.55; }
   .estimate { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.08); }

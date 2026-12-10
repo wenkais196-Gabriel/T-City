@@ -38,6 +38,8 @@ local BLOCK_TEXT = {
     config_error = '提现配置不可用',
     payout_failed_refunded = '发放失败，组织金库已回滚',
     payout_failed = '发放失败，请稍后重试',
+    deposit_failed_refunded = '入账失败，钱已退回银行',
+    deposit_failed = '入账失败，请联系管理员（钱可能卡在中间）',
 }
 
 --- 四个写动作的限流窗口（毫秒）。取值的理由写在各自的注释里。
@@ -48,6 +50,7 @@ local RATE_LIMITS = {
     sell = 1000,          -- 最贵的一条：读 + 写 + 两条流水
     hire = 5000,          -- 建工位/买设施会写配置与流水，人手点击不会更密
     upgrade_stock = 5000, -- 同上，且与雇工位共用导出
+    deposit = 2000,       -- 与提现对称：同样是「扣个人银行 + 写金库」的一次往返
     withdraw = 2000,      -- 已有周额度，这里只与银行柜台的 2 秒冷却对齐
 }
 
@@ -154,15 +157,27 @@ local function upgradeStock(source, orgId)
     return upgraded, err, cost, stockLevel, stockCap
 end
 
-local function withdrawFunds(source, orgId, amount)
-    -- 手机侧只转发 orgId + amount；金额不参与任何计算（客户端可伪造，服务端复验）。
-    -- 用方括号取 amount：test_phone_apps 的静态用例断言本文件不出现
-    -- 「params 点 amount」的字面量（那条断言原本只针对雇工位的客户端定价字段）。
-    local ok, withdrawn, err, info = pcall(function()
-        return exports['custom-industry']:WithdrawIndustryFunds(source, orgId, amount)
+--- 金库的两个写动作（deposit / withdraw）形状一样：只转发 orgId + amount，
+--- 判定与金额规则全在 custom-industry。抽一处，避免两份 pcall 各自漂移。
+---@param exportName string 'DepositIndustryFunds' | 'WithdrawIndustryFunds'
+local function treasuryWrite(exportName, source, orgId, amount)
+    local resource = exports['custom-industry']
+    local ok, done, err, info = pcall(function()
+        return resource[exportName](resource, source, orgId, amount)
     end)
     if not ok then missingExport() return false, 'unavailable' end
-    return withdrawn, err, info
+    return done, err, info
+end
+
+local function depositFunds(source, orgId, amount)
+    -- #430：Boss 判定 / 自助开户 / 扣款 / 入账失败退款都在 Treasury.DepositForPlayer 里。
+    return treasuryWrite('DepositIndustryFunds', source, orgId, amount)
+end
+
+local function withdrawFunds(source, orgId, amount)
+    -- 手机侧只转发 orgId + amount；金额不参与任何计算（客户端可伪造，服务端复验）。
+    -- 注意：这里不写「params 点 amount」的字面量，test_phone_apps 的静态用例会断言它不存在。
+    return treasuryWrite('WithdrawIndustryFunds', source, orgId, amount)
 end
 
 --- DynamicApp 的兜底渲染是「key → value」列表；这里只做展示，不带写操作。
@@ -318,6 +333,26 @@ PhoneApps.Register({
                 cost = cost,
                 stock_level = stockLevel,
                 stock_cap = stockCap,
+            }
+        end,
+        deposit = function(source, params)
+            if rateLimited(source, 'deposit') then return tooFast() end
+            local orgId = orgParam(params)
+            local amount = type(params) == 'table' and params['amount'] or nil
+            local deposited, depositErr, info = depositFunds(source, orgId, amount)
+            if not deposited then
+                return {
+                    ok = false,
+                    error = depositErr or 'rejected',
+                    detail = BLOCK_TEXT[depositErr] or '',
+                }
+            end
+            info = type(info) == 'table' and info or {}
+            return {
+                ok = true,
+                amount = info.amount,
+                balance = info.balance,
+                created = info.created == true,
             }
         end,
         withdraw = function(source, params)

@@ -176,9 +176,11 @@ function IndustryUi.Snapshot(value, orgId)
     if not cycleState then return nil, cycleErr or 'db_error' end
 
     local balance, balanceErr = Treasury.GetBalance(resolved)
+    local hasAccount = true
     if balance == nil then
         if balanceErr == 'no_account' then
             balance = 0
+            hasAccount = false
         else
             return nil, balanceErr or 'db_error'
         end
@@ -240,10 +242,30 @@ function IndustryUi.Snapshot(value, orgId)
     local withdrawnThisWeek, withdrawnErr = Treasury.GetWithdrawnThisWeek(resolved, Treasury.Now())
     if not withdrawnThisWeek then return nil, withdrawnErr or 'db_error' end
     snapshot.treasury = {
+        -- #430：金库账户是否存在。EnsureAccount 只在存款路径被调，所以新组织第一次进来是 false；
+        -- 快照只如实报告，不在读路径里建户（GET 不该写库）。
+        hasAccount = hasAccount,
         weeklyQuota = weeklyQuota,
         withdrawnThisWeek = withdrawnThisWeek,
         taxRate = taxRate,
     }
+
+    -- #430：最近 10 条金库流水（只读）。只给 Boss 看——成员能看余额已经够用，
+    -- 少一次查询也少一份不该扩散的经营数据。字段名固定，前端不做二次加工。
+    if snapshot.isBoss then
+        local rows, ledgerErr = Treasury.GetLedger(resolved, 10)
+        if not rows then return nil, ledgerErr or 'db_error' end
+        local ledger = {}
+        for _, entry in ipairs(rows) do
+            ledger[#ledger + 1] = {
+                delta = math.floor(tonumber(entry.delta) or 0),
+                balanceAfter = math.floor(tonumber(entry.balance_after) or 0),
+                reason = tostring(entry.reason or ''),
+                at = tostring(entry.created_at or ''),
+            }
+        end
+        snapshot.treasury.ledger = ledger
+    end
 
     local row, facilityErr = Facility.Get(resolved)
     if not row then
@@ -554,7 +576,20 @@ exports('SellIndustryStock', IndustryUi.Sell)
 -- `kind='stock'` 走库存上限升级；其余走雇工位。手机 App 的 action 只把 orgId
 -- 交给这里（Boss 复验与扣款都在服务端完成，NUI 隐藏 ≠ 权限）。
 exports('HireIndustryWorkstation', IndustryUi.HireWorkstation)
--- 手机提现入口：与 /orgfundwithdraw 共用 Treasury.WithdrawForPlayer（P5/#418）。
+
+--- 手机存款入口（#430）：与 /orgfunddeposit 共用 Treasury.DepositForPlayer。
+--- 注意 exports 必须在函数定义**之后**注册，否则拿到的是 nil（加载期求值）。
+function IndustryUi.DepositFunds(value, orgId, amount)
+    if not enabled() then return false, 'disabled' end
+
+    local Player = resolvePlayer(value)
+    if not Player then return false, 'not_player' end
+
+    return Treasury.DepositForPlayer(Player, orgId, amount)
+end
+exports('DepositIndustryFunds', IndustryUi.DepositFunds)
+
+--- 手机提现入口：与 /orgfundwithdraw 共用 Treasury.WithdrawForPlayer（P5/#418）。
 exports('WithdrawIndustryFunds', IndustryUi.WithdrawFunds)
 -- 手机建厂入口（#427）：与 /orgbuild 共用 Facility.Build；手机只传
 -- orgId + facilityType，价格 / 购置窗口 / Boss 判定全部在服务端完成。
