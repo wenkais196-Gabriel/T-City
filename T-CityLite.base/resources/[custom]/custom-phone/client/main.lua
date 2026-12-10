@@ -805,6 +805,45 @@ RegisterNUICallback('queryAutomatedIvr', function(data, cb)
     end, data.actionType)
 end)
 
+-- #643 / D-ux-4：拖车费走独立银行直扣出口。余额判定、扣款、派发与回执文案
+-- 全部在服务端（phone:server:requestAiTow）；这里只转发结果，不读余额、不决定派发。
+PhoneBridge.RegisterNui('requestAiTow', function(_, cb)
+    QBCore.Functions.TriggerCallback('phone:server:requestAiTow', function(res)
+        cb(res or {
+            success = false,
+            code = 'system_unavailable',
+            message = '系统未响应：拖车服务暂时不可用，请稍后重试。',
+        })
+    end)
+end)
+
+-- 服务端派发（custom-vehicles:SpawnAtSpots）→ 客户端在服务端选定的车位生成 flatbed。
+-- 车是客户端网络实体；生成结果必须回报服务端，否则扣款无法在失败时回滚。
+RegisterNetEvent('phone:client:towSpawn', function(request)
+    if type(request) ~= 'table' then return end
+    local requestId = tostring(request.request_id or '')
+    if request.visible == false then
+        pcall(function()
+            exports['custom-vehicles']:DespawnSpawned(request.plate, requestId)
+        end)
+        return
+    end
+    local function report(spawned, netId, reason)
+        if requestId == '' then return end
+        QBCore.Functions.TriggerCallback('phone:server:towSpawnResult', function() end,
+            requestId, spawned == true, tonumber(netId) or 0, reason)
+    end
+    local ok, sent, sendReason = pcall(function()
+        return exports['custom-vehicles']:SpawnAtSpots(request, function(_, spawned, netId, reason)
+            report(spawned, netId, reason)
+        end)
+    end)
+    if not ok or sent == false then
+        report(false, 0, ok and sendReason or 'spawn_module_unavailable')
+        QBCore.Functions.Notify('拖车生成失败，费用将自动退回。', 'error', 5000)
+    end
+end)
+
 -- Job Board Callbacks
 RegisterNUICallback('acceptJobBoardTask', function(data, cb)
     QBCore.Functions.TriggerCallback('phone:server:acceptJob', function(res)

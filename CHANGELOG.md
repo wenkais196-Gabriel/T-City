@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     换任一维度立刻重开；payload 只有这四个排查字段。
   - `production.lua` 心跳把 `SettleAll` 也包 pcall，异常不再打死线程。
   - `commands_cycle.lua` 新增 `/orgcycle`（restricted + source==0 双闸），9 个字段读自 `IndustryCycle.Current()`。
+- test(phone): 拖车费直扣出口离线用例（#643）
+- fix(industry): 起跑金只发给本季度有销售额或结算前有设施的 org，津贴按 `industry_quarter_stipend_cap` 封顶（#424）
 - feat(identity): S9b 航校考试闭环 + HUD（#653，PR #657）
   - 新资源 `T-CityLite.base/resources/[custom]/custom-flight-school`：`/flighttest` 报名/收费/教练机/独立 bucket/服务端 1s 采样/通过发照/失败清理。
   - core-identity Bus 增加 ExamStart/ExamCheckpoint/ExamAbort/ExamGet；客户端只画检查点/降落圈/HUD，不判定。
@@ -83,8 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `.hermes/reports/`；本机实测整轮 5 分 37 秒（309.2s / 10.8s / 16.8s，全绿）。
   - 新增 `docs/engineering/templates/multi-agent-task.md`：Writer 任务书模板（范围/文件集/契约/验收/禁止）。
   - 补充 §8 会话规程：一个切片走完的八步（起片→任务书→冲突检查→起 Writer→读 stream→冷审→
-    独立复跑+反向注入→PR/merge/清理）、五条会话卫生规则、四种必须请示的情况；§3 管时间、§8 管会话，冲突以 §8 为准。
-- fix(identity): S5 日配额在到达上限后仍返回成功（真机/真库探针发现）
+    独立复跑+反向注入→PR/merge/清理）、五条会话卫生规则、四种必须请示的情况；§3 管时间、§8 管会话，冲突以 §8 为准。- fix(identity): S5 日配额在到达上限后仍返回成功（真机/真库探针发现）
   - `identity_skill_usage` 的 `ON DUPLICATE KEY UPDATE` 在 no-op 时驱动可能返回
     affectedRows=1（CLIENT_FOUND_ROWS），`Consume` 把超限误判成成功。
   - 改为「条件 UPDATE → INSERT IGNORE → 再试一次 UPDATE」，只有真正改了 units 才成功；

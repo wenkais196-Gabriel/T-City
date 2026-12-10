@@ -15,8 +15,10 @@
 --   永久层 → prestige + 起跑金
 --     prestige = floor(sqrt(季度累计销售额 / K))，累积到 org_treasury.prestige；
 --     industry_cycle_results 保留每季度快照（键 = quarter_no）。
---     季度软重置后给每个组织发一笔起跑金（base + prestige × stipend），
+--     季度软重置后给**本季度有销售额或结算前有设施**的组织发一笔起跑金
+--     （base + min(prestige × stipend, QuarterPrestigeStipendCap)）；
 --     流水 ref = quarter-starter:<quarter>，唯一键保证重试不重复发。
+--     两个条件都不满足时扣发并写一条 `starter_withheld` 审计（无 PII）。
 --
 -- 幂等 / 崩溃恢复：
 --   * UNIQUE(org_id, quarter_no) 是数据库事实；重复结算被它挡住。
@@ -34,8 +36,6 @@
 IndustrySettlement = {}
 
 local MAX_CYCLE = 1000000
--- 与 Treasury 的 MAX_AMOUNT 对齐：超过它的起跑金会被 Deposit 拒绝，结算永远卡住。
-local MAX_GRANT = 1000000000000000
 
 local function cycleConfig()
     return Config.Industry.Cycle or {}
@@ -63,18 +63,24 @@ function IndustrySettlement.PrestigeFor(revenue)
     return math.floor(math.sqrt(total / k) + 1e-9)
 end
 
---- 季度起跑金 = base + 结算后 prestige × stipend（demo 口径）。
+--- 季度起跑金 = base + min(结算后 prestige × stipend, cap)（demo 口径）。
+--- 上限完全由配置决定：base + QuarterPrestigeStipendCap（默认 cap = base），
+--- 不再保留 1e15 那种「等于没有上限」的假边界。
 ---@param result table|nil
 ---@return number
 local function starterGrantFor(result)
-    local base = math.floor(tonumber(cycleConfig().QuarterStarterGrant) or 0)
-    local stipend = math.floor(tonumber(cycleConfig().QuarterPrestigeStipend) or 0)
+    local config = cycleConfig()
+    local base = math.floor(tonumber(config.QuarterStarterGrant) or 0)
+    local stipend = math.floor(tonumber(config.QuarterPrestigeStipend) or 0)
+    -- 老配置没有 Cap 字段时回落成 base，行为与「默认 = 起跑金 base」一致。
+    local cap = math.floor(tonumber(config.QuarterPrestigeStipendCap) or base)
     if base < 0 then base = 0 end
     if stipend < 0 then stipend = 0 end
+    if cap < 0 then cap = 0 end
     local prestige = nonNegative(result and result.prestige_after)
-    local amount = base + stipend * prestige
-    if amount > MAX_GRANT then amount = MAX_GRANT end
-    return amount
+    local stipendPart = stipend * prestige
+    if stipendPart > cap then stipendPart = cap end
+    return base + stipendPart
 end
 
 -- ── 季度分配（P2 #410）──────────────────────────────────────────────
@@ -486,6 +492,18 @@ local function settleOrg(orgId, periodNo, opts)
     end
 
     -- ② 产业层删除：显式两张表；个人层不在本文件的任何 SQL 里。
+    -- 起跑金发放条件必须在这里取：设施行删掉之后「结算前有设施」恒为假。
+    -- 条件 = 本季度有销售额（result.revenue > 0）或结算前存在设施行。
+    local starterEligible = false
+    if not legacy and not starterDone then
+        starterEligible = nonNegative(result.revenue) > 0
+        if not starterEligible then
+            starterEligible = scalarCount(
+                'SELECT COUNT(*) AS n FROM industry_facility WHERE org_id = ? LIMIT 1',
+                { orgId }) > 0
+        end
+    end
+
     local facilityDeleted, facilityErr = Db.Update(
         'DELETE FROM industry_facility WHERE org_id = ?', { orgId })
     if facilityErr then return false, 'db_error' end
@@ -503,18 +521,26 @@ local function settleOrg(orgId, periodNo, opts)
     if salesErr then return false, 'db_error' end
 
     -- ③ 季度起跑金（旧单时钟不发，避免改变历史结算口径）。
+    -- 无销售额且结算前无设施 = 本季度没有实际经营：扣发，并留一条无 PII 的审计，
+    -- 否则账本上「本该有起跑金却没有」无法解释。
     local starterGranted = 0
     if not legacy and not starterDone then
-        starterGranted = starterGrantFor(result)
-        if starterGranted > 0 then
-            local paid, payErr = Treasury.Deposit(orgId, starterGranted, 'quarter-starter', {
-                ref = starterRef,
-                cycleNo = cycleNoForLedger,
-            })
-            -- duplicate_ref = 上一轮已经发过（崩溃恢复），不是失败。
-            if not paid and payErr ~= 'duplicate_ref' then
-                return false, payErr or 'db_error'
+        if starterEligible then
+            starterGranted = starterGrantFor(result)
+            if starterGranted > 0 then
+                local paid, payErr = Treasury.Deposit(orgId, starterGranted, 'quarter-starter', {
+                    ref = starterRef,
+                    cycleNo = cycleNoForLedger,
+                })
+                -- duplicate_ref = 上一轮已经发过（崩溃恢复），不是失败。
+                if not paid and payErr ~= 'duplicate_ref' then
+                    return false, payErr or 'db_error'
+                end
             end
+        elseif IndustryAudit and IndustryAudit.Write then
+            IndustryAudit.Write(orgId, nil, 'starter_withheld',
+                ('{"quarter_no":%d,"revenue":%d,"reason":"no_revenue_no_facility"}'):format(
+                    periodNo, nonNegative(result.revenue)))
         end
     end
 
