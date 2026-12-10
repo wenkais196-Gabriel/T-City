@@ -212,8 +212,24 @@ end
 
 RegisterNetEvent('justice:server:startTrial', function(caseId)
     local src = source
+    caseId = caseId and tostring(caseId) or ''
     local Judge = QBCore.Functions.GetPlayer(src)
-    if not Judge or Judge.PlayerData.job.name ~= 'judge' then
+    local legacyAllowed = Judge ~= nil and type(Judge.PlayerData) == 'table'
+        and type(Judge.PlayerData.job) == 'table'
+        and Judge.PlayerData.job.name == 'judge'
+    -- S2 影子探针：旧 job 判定只做对照；失败静默，不改变结果。
+    pcall(function()
+        exports['core-identity']:service_identity_Shadow(
+            src, 'justice.sentence', legacyAllowed,
+            legacyAllowed and nil or 'not_judge', nil, nil)
+    end)
+    -- S7：授权真相是 Can('justice.sentence')。state 法院辖区；法官不打卡。
+    local allowed, reason = JusticeIdentity.Can(
+        src, 'justice.sentence', { region = 'state' })
+    if not allowed then
+        JusticeIdentity.Audit(src, 'justice.sentence', 'deny', reason, {
+            target_type = 'justice_case', target_id = caseId,
+        })
         notify(src, 'justice_judge_only', 'error')
         return
     end
@@ -228,6 +244,10 @@ RegisterNetEvent('justice:server:startTrial', function(caseId)
         return
     end
 
+    JusticeIdentity.Audit(src, 'justice.sentence', 'allow', 'sentenced', {
+        target_type = 'justice_case', target_id = caseId,
+        from = 'pending', to = 'sentenced',
+    })
     announceTrialVerdict(caseId, verdict, src)
 end)
 
@@ -239,13 +259,29 @@ QBCore.Commands.Add('trial', '开庭审判案件 (法官)', {
     { name = 'caseId', help = '案件ID' },
 }, true, function(source, args)
     local src = source
+    local caseId = args and args[1] and tostring(args[1]) or ''
     local Judge = QBCore.Functions.GetPlayer(src)
-    if not Judge or Judge.PlayerData.job.name ~= 'judge' then
+    -- 控制台 source=0 / 玩家本帧掉线时 GetPlayer 为 nil：先判空再读 PlayerData。
+    if not Judge or type(Judge.PlayerData) ~= 'table' then return end
+    local legacyAllowed = type(Judge.PlayerData.job) == 'table'
+        and Judge.PlayerData.job.name == 'judge'
+    -- S2 影子探针：旧 job 判定只做对照；失败静默，不改变结果。
+    pcall(function()
+        exports['core-identity']:service_identity_Shadow(
+            src, 'justice.sentence', legacyAllowed,
+            legacyAllowed and nil or 'not_judge', nil, nil)
+    end)
+    -- S7：授权真相是 Can('justice.sentence')。
+    local allowed, reason = JusticeIdentity.Can(
+        src, 'justice.sentence', { region = 'state' })
+    if not allowed then
+        JusticeIdentity.Audit(src, 'justice.sentence', 'deny', reason, {
+            target_type = 'justice_case', target_id = caseId,
+        })
         notify(src, 'justice_judge_only', 'error')
         return
     end
 
-    local caseId = args and args[1] and tostring(args[1]) or ''
     local verdict, err = JusticeService.ResolveCase(caseId, {
         mode = 'trial',
         actorSrc = src,
@@ -256,6 +292,10 @@ QBCore.Commands.Add('trial', '开庭审判案件 (法官)', {
         return
     end
 
+    JusticeIdentity.Audit(src, 'justice.sentence', 'allow', 'sentenced', {
+        target_type = 'justice_case', target_id = caseId,
+        from = 'pending', to = 'sentenced',
+    })
     announceTrialVerdict(caseId, verdict, src)
 end, 'user')
 

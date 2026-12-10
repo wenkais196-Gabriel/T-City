@@ -81,6 +81,906 @@ end
 -- [quest-logistics-binding-store] end
 
 -- ==============================================================
+-- S6a: 货单 manifest（服务端事实源）+ 三层验收 + 押金账本
+-- ==============================================================
+-- 关键约束（#584）：
+--   * 货单在 bind 步生成并挂到 quest 记录（binding + QuestCache 活动项 + quest_event_log），
+--     客户端只渲染，不参与件数/品质/时限判定；
+--   * 押金在 bind 步真的从银行扣（`euro-rental-deposit`），完成/失败/放弃全额退回；
+--     同一 questId 只扣一次、只退一次（记录带 charged/refunded 状态）；
+--   * 不新增表：manifest 与押金状态都是 citizenid → questId 的内存账本，
+--     审计复用既有 quest_event_log（manifest / deposit_charge / deposit_refund）。
+
+---@class LogisticsManifest
+---@field cargo string
+---@field units number
+---@field weight_kg number
+---@field max_weight_kg number|nil
+---@field class_limits table|nil  车型 class → 载重上限（kg）
+---@field hazard number
+---@field temp_c number|nil
+---@field quality number
+---@field par_min number
+---@field hard_limit_min number
+---@field consignee string
+---@field insured boolean|nil
+
+QuestLogistics = QuestLogistics or {}
+
+-- [quest-logistics-manifest-store] begin
+-- citizenid → questId → LogisticsManifestRecord
+local ManifestRecords = {}
+-- citizenid → questId → { amount, account, charged, refunded, refundAmount, ... }
+local DepositRecords = {}
+-- S6c: citizenid → questId → true（接单时勾选的保险；bind 时写进 manifest.insured）
+local InsuranceChoices = {}
+
+-- v0.8a 的货物损伤记录（声明提前到货单账本旁边：结算函数要用它兜底读最新损伤）。
+-- citizenid → questId → CargoDamageRecord
+local CargoDamageRecords = {}
+
+local function maskCitizenid(citizenid)
+    local text = tostring(citizenid or '')
+    if #text <= 4 then return '**' .. text end
+    return '**' .. text:sub(-4)
+end
+
+local function clampNumber(value, lo, hi)
+    local num = tonumber(value) or lo
+    if num < lo then return lo end
+    if num > hi then return hi end
+    return num
+end
+
+local function questTemplate(citizenid, questId)
+    if type(QuestManager) == 'table' and type(QuestManager._resolvedTemplates) == 'table' then
+        local resolved = QuestManager._resolvedTemplates[tostring(citizenid) .. '_' .. tostring(questId)]
+        if resolved then return resolved end
+    end
+    if type(QuestRegistry) == 'table' and type(QuestRegistry.GetTemplate) == 'function' then
+        return QuestRegistry.GetTemplate(questId)
+    end
+    return nil
+end
+
+--- 步骤间直线距离（米）：模板既没有 manifest.par_min 也没有 logistics_ext 时用来估算。
+local function routeDistanceM(template)
+    if type(template) ~= 'table' or type(template.steps) ~= 'table' then return 0 end
+    local points = {}
+    for _, step in ipairs(template.steps) do
+        local data = type(step) == 'table' and step.data or nil
+        local point = data and data.destCoords or data and data.coords
+        if type(point) == 'table' and tonumber(point.x) and tonumber(point.y) then
+            points[#points + 1] = { x = tonumber(point.x), y = tonumber(point.y) }
+        end
+    end
+    local distance = 0
+    for index = 2, #points do
+        local dx = points[index].x - points[index - 1].x
+        local dy = points[index].y - points[index - 1].y
+        distance = distance + math.sqrt(dx * dx + dy * dy)
+    end
+    return distance
+end
+
+--- 模板没写 par_min 时：优先 logistics_ext.time_limit_min，再按里程/交互时长估算。
+local function deriveParMinutes(template)
+    if type(template) ~= 'table' then return 0 end
+    local ext = type(template.logistics_ext) == 'table' and template.logistics_ext or {}
+    local explicit = tonumber(ext.time_limit_min)
+    if explicit and explicit > 0 then return explicit end
+    local distance = routeDistanceM(template)
+    if distance <= 0 then return 0 end
+    local interactSec = 0
+    for _, step in ipairs(template.steps or {}) do
+        local data = type(step) == 'table' and step.data or nil
+        interactSec = interactSec + (tonumber(data and data.duration) or 0) / 1000
+    end
+    -- 与 quest_econ 的默认口径一致：直线 × 1.4 绕路 / 15 m/s + 交互 + 25s 固定开销。
+    local minutes = (distance * 1.4 / 15.0 + interactSec + 25.0) / 60.0
+    return math.max(1, math.ceil(minutes))
+end
+
+--- 从模板生成货单。模板写了 logistics_manifest 就用它（缺字段补默认），
+--- 没写就按现有 logistics_ext / 里程推算。
+---@param template table|nil
+---@param questId string
+---@param citizenid string|nil 传了就按接单快照写运费系数（S6d）；省略 = ×1.00
+---@return LogisticsManifest
+function QuestLogistics.BuildManifest(template, questId, citizenid)
+    local cfg = type(template) == 'table' and type(template.logistics_manifest) == 'table'
+        and template.logistics_manifest or {}
+    local ext = type(template) == 'table' and type(template.logistics_ext) == 'table'
+        and template.logistics_ext or {}
+    -- S6c：载重上限表按货种写在 manifest 里（class → kg）；复制一份避免记录改动配置表。
+    local classLimits = nil
+    if type(cfg.class_limits) == 'table' then
+        classLimits = {}
+        for classId, limit in pairs(cfg.class_limits) do
+            local key = tonumber(classId) or classId
+            local value = tonumber(limit)
+            if value and value > 0 then classLimits[key] = value end
+        end
+    end
+    local par = tonumber(cfg.par_min)
+    if not par or par < 0 then
+        -- 只有「声明了货单」或「原本就有 logistics_ext 时限」的模板才推算时长。
+        -- 航空等只借用了物流校验器的模板没有这两者：par/hard 留 0 = 时效层不启用，
+        -- 否则按地面 15 m/s 推出来的几分钟会把正常航班误判成超硬上限。
+        if type(template) == 'table' and type(template.logistics_manifest) == 'table' then
+            par = deriveParMinutes(template)
+        elseif ext.time_limit_min then
+            par = deriveParMinutes(template)
+        else
+            par = 0
+        end
+    end
+    par = math.max(0, par)
+    local hard = tonumber(cfg.hard_limit_min)
+    if not hard or hard < 0 then
+        -- 12 → 20、15 → 25、18 → 30：5/3 是计划里 par/hard 的默认比例。
+        hard = par > 0 and math.max(par + 1, math.ceil(par * 5 / 3)) or 0
+    end
+    local temp = tonumber(cfg.temp_c)
+    if temp == nil then temp = tonumber(ext.temp_c) end
+
+    -- S6d：运费系数取接单时快照（TriggerQuest 写入），bind 只负责落进 manifest。
+    -- 没有快照（重启后续跑 / 探针直接 bind）时由 tiers 模块按当前 rep 补一份。
+    local freight = nil
+    if type(template) == 'table' and type(template.logistics_manifest) == 'table'
+        and type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.FreightFields) == 'function' then
+        local ok, fields = pcall(QuestLogisticsTiers.FreightFields, citizenid, questId)
+        if ok and type(fields) == 'table' then freight = fields end
+    end
+
+    return {
+        cargo = cfg.cargo or ext.cargo or tostring(questId),
+        units = math.max(0, math.floor(tonumber(cfg.units) or 1)),
+        weight_kg = math.max(0, tonumber(cfg.weight_kg) or 0),
+        max_weight_kg = math.max(0, tonumber(cfg.max_weight_kg) or 0),
+        class_limits = classLimits,
+        hazard = math.max(0, math.floor(tonumber(cfg.hazard) or 0)),
+        temp_c = temp,
+        quality = clampNumber(cfg.quality or 100, 0, 100),
+        par_min = par,
+        hard_limit_min = math.max(par, hard),
+        consignee = cfg.consignee or 'market',
+        insured = cfg.insured == true,
+        freight_multiplier = freight and tonumber(freight.multiplier) or 1.0,
+        freight_tier = freight and freight.tier or nil,
+        freight_tier_label = freight and freight.tier_label or nil,
+        freight_rep = freight and freight.rep or nil,
+    }
+end
+
+--- 车型载重上限（kg）：先按实际绑定的车型 class 查 manifest.class_limits；
+--- 未登记的 class 取表内最大值（不拿未知车型开刀），最后回退 manifest.max_weight_kg。
+---@param manifest table|nil
+---@param vehicleClass number|string|nil
+---@return number
+function QuestLogistics.WeightLimitFor(manifest, vehicleClass)
+    manifest = type(manifest) == 'table' and manifest or {}
+    local limits = type(manifest.class_limits) == 'table' and manifest.class_limits or nil
+    local classId = tonumber(vehicleClass)
+    if limits and classId then
+        local exact = tonumber(limits[classId])
+        if exact and exact > 0 then return exact end
+    end
+    if limits then
+        local maxLimit = 0
+        for _, value in pairs(limits) do
+            local num = tonumber(value) or 0
+            if num > maxLimit then maxLimit = num end
+        end
+        if maxLimit > 0 then return maxLimit end
+    end
+    return math.max(0, tonumber(manifest.max_weight_kg) or 0)
+end
+
+--- 路线公里数（服务端估算）：直线距离 × 1.4 绕路系数，与 par_min 推算/quest_econ 同口径。
+--- bind 时地址池已解析，所以随机目的地的距离也能算进来。
+---@param template table|nil
+---@return number
+function QuestLogistics.EstimateRouteKm(template)
+    local meters = routeDistanceM(template)
+    if meters <= 0 then return 0 end
+    return meters * 1.4 / 1000.0
+end
+
+--- S6c：接单时的保险勾选（内存态，真正落点是 bind 生成的 manifest.insured）。
+---@param citizenid string
+---@param questId string
+---@param insured boolean
+---@return boolean
+function SetLogisticsInsurance(citizenid, questId, insured)
+    if type(citizenid) ~= 'string' or citizenid == ''
+        or type(questId) ~= 'string' or questId == '' then
+        return false
+    end
+    InsuranceChoices[citizenid] = InsuranceChoices[citizenid] or {}
+    InsuranceChoices[citizenid][questId] = insured == true or nil
+    return true
+end
+
+---@param citizenid string
+---@param questId string
+---@return boolean
+function GetLogisticsInsurance(citizenid, questId)
+    local row = InsuranceChoices[citizenid]
+    return row ~= nil and row[questId] == true
+end
+
+local function getManifestRecord(citizenid, questId)
+    return ManifestRecords[citizenid] and ManifestRecords[citizenid][questId] or nil
+end
+
+local function setManifestRecord(citizenid, questId, record)
+    ManifestRecords[citizenid] = ManifestRecords[citizenid] or {}
+    ManifestRecords[citizenid][questId] = record
+end
+
+--- 货单也挂一份到 quest 记录（活动任务缓存项）并写审计；客户端只读。
+local function publishManifestToQuestRecord(citizenid, questId, manifest)
+    if type(QuestCache) == 'table' and type(QuestCache.GetActiveQuests) == 'function' then
+        local quests = QuestCache.GetActiveQuests(citizenid)
+        if type(quests) == 'table' then
+            for _, quest in ipairs(quests) do
+                if type(quest) == 'table' and quest.quest_id == questId then
+                    quest.manifest = manifest
+                    quest.logistics_manifest = manifest
+                    break
+                end
+            end
+        end
+    end
+    if type(QuestDB) == 'table' and type(QuestDB.LogEvent) == 'function' then
+        pcall(QuestDB.LogEvent, citizenid, questId, 'manifest', nil, manifest)
+    end
+end
+
+local function getDepositRecord(citizenid, questId)
+    return DepositRecords[citizenid] and DepositRecords[citizenid][questId] or nil
+end
+
+local function setDepositRecord(citizenid, questId, record)
+    DepositRecords[citizenid] = DepositRecords[citizenid] or {}
+    DepositRecords[citizenid][questId] = record
+end
+
+local function findPlayer(source, citizenid)
+    if type(QBCore) ~= 'table' or type(QBCore.Functions) ~= 'table' then return nil end
+    if source then
+        local ok, Player = pcall(QBCore.Functions.GetPlayer, source)
+        if ok and Player then return Player end
+    end
+    if citizenid then
+        -- 本 build 的 Functions 是可调用表：只判 nil + pcall，不用 type(...) == 'function'。
+        local lookup = QBCore.Functions.GetPlayerByCitizenId
+        if lookup ~= nil then
+            local ok, Player = pcall(lookup, citizenid)
+            if ok and Player then return Player end
+        end
+    end
+    return nil
+end
+
+--- S6e：city 模块复用同一份玩家查找（不再复制第 4 份 findPlayer）。
+function QuestLogistics.FindPlayer(source, citizenid)
+    return findPlayer(source, citizenid)
+end
+
+--- 调 Player.Functions.*：本 build 的 Functions 可能是可调用表，只判 nil + pcall。
+local function callMoney(Player, method, ...)
+    if type(Player) ~= 'table' or Player.Functions == nil then return false, 'no_player' end
+    local ok, result = pcall(Player.Functions[method], ...)
+    if not ok then return false, tostring(result) end
+    return result == true, result
+end
+
+--- 扣押金（银行）。幂等：同一 questId 已 charged 且未 refunded 时不再扣。
+---@return boolean ok
+---@return number shortfall
+---@return string|nil reason
+local function chargeDeposit(citizenid, questId, amount, Player)
+    local value = math.max(0, math.floor(tonumber(amount) or 0))
+    if value <= 0 then
+        local existingZero = getDepositRecord(citizenid, questId)
+        if existingZero and existingZero.refunded then
+            setDepositRecord(citizenid, questId, nil)
+        end
+        return true, 0, nil
+    end
+    local existing = getDepositRecord(citizenid, questId)
+    if existing and existing.charged and not existing.refunded then
+        -- 同一趟重复校验/重进判定点：沿用已扣押金，绝不重复扣。
+        return true, 0, nil
+    end
+    Player = Player or findPlayer(nil, citizenid)
+    if not Player or type(Player.PlayerData) ~= 'table' then
+        return false, value, 'no_player'
+    end
+    local bank = tonumber(Player.PlayerData.money and Player.PlayerData.money.bank) or 0
+    local shortfall = math.max(0, value - bank)
+    if shortfall > 0 then
+        -- 押金不足：拒绝接单，给出差额；此时不写绑定、不扣钱。
+        return false, shortfall, 'deposit_missing'
+    end
+    local ok = callMoney(Player, 'RemoveMoney', 'bank', value, 'euro-rental-deposit')
+    if not ok then
+        local bankNow = tonumber(Player.PlayerData.money and Player.PlayerData.money.bank) or 0
+        return false, math.max(1, value - bankNow), 'deposit_missing'
+    end
+    setDepositRecord(citizenid, questId, {
+        amount = value,
+        account = 'bank',
+        charged = true,
+        refunded = false,
+        chargedAt = os.time(),
+        reason = 'euro-rental-deposit',
+    })
+    if type(QuestDB) == 'table' and type(QuestDB.LogEvent) == 'function' then
+        pcall(QuestDB.LogEvent, citizenid, questId, 'deposit_charge', nil, {
+            amount = value, account = 'bank', reason = 'euro-rental-deposit',
+        })
+    end
+    print(('[euro] 押金收取 cid=%s quest=%s 金额=$%.0f 银行余额=$%.0f'):format(
+        maskCitizenid(citizenid), tostring(questId), value,
+        tonumber(Player.PlayerData.money and Player.PlayerData.money.bank) or 0))
+    return true, 0, nil
+end
+
+--- 退押金（银行）。幂等：同一 questId 只退一次；未扣过则直接返回。
+--- 完成/失败/放弃都退全额（#584 的既有口径）。
+---@param citizenid string
+---@param questId string
+---@param reason string
+---@return boolean ok
+---@return number refunded
+function SettleLogisticsDeposit(citizenid, questId, reason)
+    local record = getDepositRecord(citizenid, questId)
+    if not record or not record.charged then return true, 0 end
+    if record.refunded then return true, 0 end
+
+    -- S6e 劫货：押金已被 ForfeitLogisticsDeposit 标成没收，FailQuest 的终结算路
+    -- 仍会调到这里 —— 必须退 0，且写审计说明是「没收」而不是「已退」。
+    if record.forfeited then
+        record.refunded = true
+        record.refundedAt = os.time()
+        record.refundReason = tostring(reason or 'forfeited')
+        record.refundAmount = 0
+        if type(QuestDB) == 'table' and type(QuestDB.LogEvent) == 'function' then
+            pcall(QuestDB.LogEvent, citizenid, questId, 'deposit_refund', nil, {
+                amount = 0, forfeited = true,
+                reason = tostring(record.forfeitReason or reason or 'forfeit'),
+            })
+        end
+        print(('[euro] 押金不退（已没收）cid=%s quest=%s 原因=%s'):format(
+            maskCitizenid(citizenid), tostring(questId),
+            tostring(record.forfeitReason or reason or 'forfeit')))
+        return true, 0
+    end
+
+    local amount = math.max(0, math.floor(tonumber(record.amount) or 0))
+    record.refunded = true
+    record.refundedAt = os.time()
+    record.refundReason = tostring(reason or 'terminal')
+    record.refundAmount = amount
+
+    if amount > 0 then
+        local Player = findPlayer(nil, citizenid)
+        local ok = Player ~= nil
+            and callMoney(Player, 'AddMoney', 'bank', amount, 'euro-rental-deposit-refund')
+        if not ok then
+            -- 退不了（玩家不在线/入账被拒）：保持 refunded=true，避免重复退；
+            -- 扣款与退款都写了审计，运维可按 cid+quest 人工补。
+            record.refundFailed = true
+            print(('[euro] 押金退回失败 cid=%s quest=%s 金额=$%.0f 原因=%s'):format(
+                maskCitizenid(citizenid), tostring(questId), amount, tostring(reason)))
+        else
+            print(('[euro] 押金退回 cid=%s quest=%s 金额=$%.0f 原因=%s'):format(
+                maskCitizenid(citizenid), tostring(questId), amount, tostring(reason)))
+            local src = Player.PlayerData and Player.PlayerData.source
+            if src then
+                TriggerClientEvent('QBCore:Notify', src,
+                    ('押金已退：$%s'):format(('%.0f'):format(amount)), 'success')
+            end
+        end
+    end
+
+    if type(QuestDB) == 'table' and type(QuestDB.LogEvent) == 'function' then
+        pcall(QuestDB.LogEvent, citizenid, questId, 'deposit_refund', nil, {
+            amount = amount, reason = tostring(reason or 'terminal'),
+            failed = record.refundFailed == true,
+        })
+    end
+    return true, amount
+end
+
+--- S6e 劫货：押金没收（不退）。标 forfeit 后，后续 SettleLogisticsDeposit 不会再退钱。
+--- 幂等：重复调用返回当前状态，不重复写审计。
+---@param citizenid string
+---@param questId string
+---@param reason string|nil
+---@return boolean ok
+---@return number forfeited
+function ForfeitLogisticsDeposit(citizenid, questId, reason)
+    local record = getDepositRecord(citizenid, questId)
+    if not record or not record.charged or record.refunded then return false, 0 end
+    if record.forfeited then
+        return true, math.max(0, math.floor(tonumber(record.amount) or 0))
+    end
+    record.forfeited = true
+    record.forfeitedAt = os.time()
+    record.forfeitReason = tostring(reason or 'forfeit')
+    local amount = math.max(0, math.floor(tonumber(record.amount) or 0))
+    if type(QuestDB) == 'table' and type(QuestDB.LogEvent) == 'function' then
+        pcall(QuestDB.LogEvent, citizenid, questId, 'deposit_forfeit', nil, {
+            amount = amount, reason = record.forfeitReason,
+        })
+    end
+    print(('[euro] 押金没收 cid=%s quest=%s 金额=$%.0f 原因=%s'):format(
+        maskCitizenid(citizenid), tostring(questId), amount, record.forfeitReason))
+    return true, amount
+end
+
+--- S6e 代运：从 B 的银行扣押金（复用 bind 步的同一套幂等账本）。
+---@param citizenid string
+---@param questId string
+---@param amount number
+---@param Player table|nil
+---@return boolean ok
+---@return number shortfall
+---@return string|nil reason
+function ChargeLogisticsDeposit(citizenid, questId, amount, Player)
+    return chargeDeposit(citizenid, questId, amount, Player)
+end
+
+--- S6e 代运：与服务端账本同名的只读入口（探针/其它模块读当前 run 记录）。
+---@param citizenid string
+---@param questId string
+---@return table|nil
+function GetLogisticsRecord(citizenid, questId)
+    return getManifestRecord(citizenid, questId)
+end
+
+function QuestLogistics.GetRunRecord(citizenid, questId)
+    return getManifestRecord(citizenid, questId)
+end
+
+--- S6e 代运：把货单记录从 A 移到 B，并应用转移补丁（计时/里程/次数）。
+--- 只动内存账本；审计/DB 由调用方负责。
+---@param fromCitizenid string
+---@param toCitizenid string
+---@param questId string
+---@param patch table|nil
+---@return table|nil record
+function QuestLogistics.MoveRunRecord(fromCitizenid, toCitizenid, questId, patch)
+    local record = getManifestRecord(fromCitizenid, questId)
+    if not record then return nil end
+    if type(patch) == 'table' then
+        for key, value in pairs(patch) do record[key] = value end
+    end
+    ManifestRecords[fromCitizenid][questId] = nil
+    setManifestRecord(toCitizenid, questId, record)
+
+    -- 货损累计跟着货走（B 接手的是同一车货，不能在这里清零）。
+    local damageRow = CargoDamageRecords[fromCitizenid]
+        and CargoDamageRecords[fromCitizenid][questId]
+    if damageRow then
+        CargoDamageRecords[toCitizenid] = CargoDamageRecords[toCitizenid] or {}
+        CargoDamageRecords[toCitizenid][questId] = damageRow
+        CargoDamageRecords[fromCitizenid][questId] = nil
+    end
+    InsuranceChoices[fromCitizenid] = InsuranceChoices[fromCitizenid] or {}
+    InsuranceChoices[fromCitizenid][questId] = nil
+    return record
+end
+
+--- S6e 代运：载具绑定（车牌/netId/车型/租车费率）跟着单走。
+---@param fromCitizenid string
+---@param toCitizenid string
+---@param questId string
+---@param patch table|nil
+---@return table|nil binding
+function QuestLogistics.MoveRunBinding(fromCitizenid, toCitizenid, questId, patch)
+    local binding = getBinding(fromCitizenid, questId)
+    if binding then
+        if type(patch) == 'table' then
+            for key, value in pairs(patch) do binding[key] = value end
+        end
+        setBinding(toCitizenid, questId, binding)
+        clearBinding(fromCitizenid, questId)
+    end
+    clearValidationAttempts(fromCitizenid, questId)
+    clearValidationAttempts(toCitizenid, questId)
+    return binding
+end
+
+--- 任务终结后清掉货单/押金账本（审计已在收取/退回时落库）。
+function ClearLogisticsManifest(citizenid, questId)
+    if ManifestRecords[citizenid] then ManifestRecords[citizenid][questId] = nil end
+    if DepositRecords[citizenid] then DepositRecords[citizenid][questId] = nil end
+    if InsuranceChoices[citizenid] then InsuranceChoices[citizenid][questId] = nil end
+    -- S6d：接单时的运费系数快照随货单一起清，下一趟重新按当时的 rep 快照。
+    if type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.ClearSnapshot) == 'function' then
+        pcall(QuestLogisticsTiers.ClearSnapshot, citizenid, questId)
+    end
+end
+-- [quest-logistics-manifest-store] end
+
+-- ==============================================================
+-- S6a: 三层验收（纯计算，探针直接断言）
+-- ==============================================================
+
+--- 货损+超时合计封顶 40%：只加扣减行，正常完成至少拿到 60% 运费（#584）。
+local MAX_CARGO_TIME_DEDUCTION = 0.40
+
+--- S6c 超载罚款：每超 1,000 kg 每公里 $3（按比例折算，最后取整到美元）。
+local OVERLOAD_FINE_PER_TONNE_KM = 3
+local OVERLOAD_FINE_TONNE_KG = 1000
+
+--- 纯计算：货单 + 服务端事实 → 验收结论。
+--- `facts.deliveredUnits` 必须由服务端自己算（挂车实体/注册表），绝不从客户端读。
+---@param manifest table
+---@param facts table { deliveredUnits, damagePct, elapsedMin }
+---@return table
+function QuestLogistics.ComputeAcceptance(manifest, facts)
+    manifest = type(manifest) == 'table' and manifest or {}
+    facts = type(facts) == 'table' and facts or {}
+
+    local units = math.max(0, math.floor(tonumber(manifest.units) or 0))
+    local delivered = math.floor(tonumber(facts.deliveredUnits) or 0)
+    if delivered < 0 then delivered = 0 end
+    if delivered > units then delivered = units end
+    local unitsRatio = units > 0 and ((units - delivered) / units) or 0
+
+    local baseQuality = clampNumber(manifest.quality or 100, 0, 100)
+    local damagePct = clampNumber(facts.damagePct or 0, 0, 100)
+    local quality = math.max(0, baseQuality - damagePct)
+
+    local rejected = nil
+    if quality < 30 then rejected = 'cargo_rejected' end
+
+    local cargoRatio = 0
+    if quality < 60 then cargoRatio = (60 - quality) / 60 end
+
+    local par = math.max(0, tonumber(manifest.par_min) or 0)
+    local hard = math.max(0, tonumber(manifest.hard_limit_min) or 0)
+    local elapsedMin = math.max(0, tonumber(facts.elapsedMin) or 0)
+    local overMin = 0
+    local timeRatio = 0
+    if par > 0 and elapsedMin > par then
+        overMin = elapsedMin - par
+        timeRatio = 0.02 * overMin
+        if hard > 0 and elapsedMin > hard then
+            rejected = rejected or 'delivery_overdue'
+        end
+    end
+
+    -- 货损 + 超时合计封顶 40%；缺件按比例单独计。叠加后总扣减不超过 100%。
+    local cargoTime = cargoRatio + timeRatio
+    if cargoTime > MAX_CARGO_TIME_DEDUCTION then
+        local scale = MAX_CARGO_TIME_DEDUCTION / cargoTime
+        cargoRatio = cargoRatio * scale
+        timeRatio = timeRatio * scale
+    end
+    local totalRatio = unitsRatio + cargoRatio + timeRatio
+    if totalRatio > 1 then
+        local scale = 1 / totalRatio
+        unitsRatio = unitsRatio * scale
+        cargoRatio = cargoRatio * scale
+        timeRatio = timeRatio * scale
+    end
+
+    -- S6c 超载：服务端按绑定车型的载重上限与本次路线公里数计罚。
+    -- distanceKm 由 bind 时用地址池解析后的模板估算（见 EstimateRouteKm）。
+    local weightKg = math.max(0, tonumber(manifest.weight_kg) or 0)
+    local vehicleClass = tonumber(facts.vehicleClass)
+    local limitKg = QuestLogistics.WeightLimitFor(manifest, vehicleClass)
+    local distanceKm = math.max(0, tonumber(facts.distanceKm) or 0)
+    local overloadKg = 0
+    local overloadTonnes = 0
+    local overloadFine = 0
+    if limitKg > 0 and weightKg > limitKg then
+        overloadKg = weightKg - limitKg
+        if distanceKm > 0 then
+            overloadTonnes = overloadKg / OVERLOAD_FINE_TONNE_KG
+            overloadFine = math.floor(
+                overloadTonnes * distanceKm * OVERLOAD_FINE_PER_TONNE_KM + 0.5)
+        end
+    end
+
+    return {
+        units = units,
+        deliveredUnits = delivered,
+        missingUnits = units - delivered,
+        unitsRatio = unitsRatio,
+        damagePct = damagePct,
+        quality = quality,
+        cargoRatio = cargoRatio,
+        elapsedMin = elapsedMin,
+        parMin = par,
+        hardLimitMin = hard,
+        overMin = overMin,
+        timeRatio = timeRatio,
+        totalRatio = unitsRatio + cargoRatio + timeRatio,
+        rejected = rejected,
+        weightKg = weightKg,
+        maxWeightKg = limitKg,
+        overloadKg = overloadKg,
+        overloadTonnes = overloadTonnes,
+        distanceKm = distanceKm,
+        overloadFine = overloadFine,
+    }
+end
+
+--- S6c 保费：运费的 8%；货损扣减（缺件 + 品质）减半。
+local INSURANCE_PREMIUM_RATE = 0.08
+
+--- 扣减合计不得超过运费：按「货损 → 超时 → 超载罚款 → 保险费」顺序吸收溢出，
+--- 保证净额不为负且账单行加总与净额一致。
+local function clampDeductions(base, units, cargo, time, overload, insurance)
+    local total = units + cargo + time + overload + insurance
+    if total <= base then
+        return units, cargo, time, overload, insurance
+    end
+    local overflow = total - base
+    local function absorb(value)
+        local take = math.min(value, overflow)
+        overflow = overflow - take
+        return value - take
+    end
+    units = absorb(units)
+    cargo = absorb(cargo)
+    time = absorb(time)
+    overload = absorb(overload)
+    insurance = absorb(insurance)
+    return units, cargo, time, overload, insurance
+end
+
+--- 纯计算：验收比例 → 金额账单（整数美元；行与 [euro] 结算日志一一对应）。
+---@param acceptance table
+---@param baseAmount number
+---@param deposit table|nil { charge, refund }
+---@param extras table|nil { insured = boolean, overloadFine = number }
+---@return table
+function QuestLogistics.ComputeSettlement(acceptance, baseAmount, deposit, extras)
+    acceptance = type(acceptance) == 'table' and acceptance or {}
+    extras = type(extras) == 'table' and extras or {}
+    local base = math.max(0, math.floor(tonumber(baseAmount) or 0))
+    local function amountOf(ratio)
+        local value = math.floor(base * (tonumber(ratio) or 0) + 0.5)
+        if value < 0 then return 0 end
+        return value
+    end
+
+    local insured = extras.insured == true
+    local unitsDeduction = amountOf(acceptance.unitsRatio)
+    local cargoDeduction = amountOf(acceptance.cargoRatio)
+    local timeDeduction = amountOf(acceptance.timeRatio)
+    -- 保险：货损扣减（缺件 + 品质）减半；保费按运费 8% 单独扣。
+    if insured then
+        unitsDeduction = math.floor(unitsDeduction / 2 + 0.5)
+        cargoDeduction = math.floor(cargoDeduction / 2 + 0.5)
+    end
+    -- 超载罚款默认取验收层算好的值（acceptance.overloadFine）；调用方显式传值则以调用方为准。
+    local overloadFine = extras.overloadFine
+    if overloadFine == nil then overloadFine = acceptance.overloadFine end
+    overloadFine = math.max(0, math.floor(tonumber(overloadFine) or 0))
+    local insurancePremium = insured
+        and math.floor(base * INSURANCE_PREMIUM_RATE + 0.5) or 0
+
+    local charge, refund = 0, 0
+    if type(deposit) == 'table' then
+        charge = math.max(0, math.floor(tonumber(deposit.charge) or 0))
+        refund = math.max(0, math.floor(tonumber(deposit.refund) or 0))
+    end
+
+    local rejection = acceptance.rejected
+    if rejection then
+        -- 拒收：运费全扣，押金仍按记录退（押金不参与运费净额）；
+        -- 运费为 0 时超载罚款与保费也没有可扣的基数。
+        unitsDeduction, cargoDeduction, timeDeduction = base, 0, 0
+        overloadFine, insurancePremium = 0, 0
+    end
+
+    unitsDeduction, cargoDeduction, timeDeduction, overloadFine, insurancePremium =
+        clampDeductions(base, unitsDeduction, cargoDeduction, timeDeduction,
+            overloadFine, insurancePremium)
+
+    local damageDeduction = unitsDeduction + cargoDeduction
+    local finalAmount = rejection and 0
+        or math.max(0, base - damageDeduction - timeDeduction
+            - overloadFine - insurancePremium)
+
+    return {
+        baseAmount = base,
+        unitsDeduction = unitsDeduction,
+        cargoDeduction = cargoDeduction,
+        damageDeduction = damageDeduction,
+        timeDeduction = timeDeduction,
+        overloadFine = overloadFine,
+        overloadKg = math.max(0, math.floor(tonumber(acceptance.overloadKg) or 0)),
+        overloadTonnes = math.max(0, math.floor(tonumber(acceptance.overloadTonnes) or 0)),
+        insurancePremium = insurancePremium,
+        insured = insured,
+        depositCharge = charge,
+        depositRefund = refund,
+        finalAmount = finalAmount,
+        rejected = rejection,
+        acceptance = acceptance,
+    }
+end
+
+local function moneyOrNone(value)
+    local amount = math.floor(tonumber(value) or 0)
+    if amount <= 0 then return 'none' end
+    return ('$%.0f'):format(amount)
+end
+
+--- 结算日志字段（#551 口径）：账单行与这里一一对应；金额 %.0f，未触发写 none。
+--- S6c 增加「超载罚款 / 保险费」两行；S6d 增加货运档位与运费系数（×1.00–1.15）。
+---@param settlement table
+---@return string
+function QuestLogistics.SettlementFields(settlement)
+    settlement = type(settlement) == 'table' and settlement or {}
+    return ('运费=$%.0f 档位=%s 系数=×%.2f 货损扣减=%s 超时扣减=%s 超载罚款=%s 保险费=%s '
+        .. '押金扣除=%s 押金退回=%s 净=$%.0f'):format(
+        math.floor(tonumber(settlement.baseAmount) or 0),
+        settlement.freightTierLabel or settlement.freightTier or 'none',
+        tonumber(settlement.freightMultiplier) or 1.0,
+        moneyOrNone(settlement.damageDeduction),
+        moneyOrNone(settlement.timeDeduction),
+        moneyOrNone(settlement.overloadFine),
+        moneyOrNone(settlement.insurancePremium),
+        moneyOrNone(settlement.depositCharge),
+        moneyOrNone(settlement.depositRefund),
+        math.floor(tonumber(settlement.finalAmount) or 0))
+end
+
+--- 没有交付步验收记录时的兜底：按服务端已知事实（缺省满件、损伤累计）算。
+local function acceptanceFor(citizenid, questId, record)
+    if type(record.acceptance) == 'table' then return record.acceptance end
+    local manifest = record.manifest or {}
+    local deliveredUnits = record.deliveredUnits
+    if deliveredUnits == nil then deliveredUnits = tonumber(manifest.units) or 0 end
+    local damagePct = record.damagePct or 0
+    local latest = CargoDamageRecords[citizenid] and CargoDamageRecords[citizenid][questId]
+    if latest and (tonumber(latest.damagePct) or 0) > damagePct then
+        damagePct = tonumber(latest.damagePct) or damagePct
+    end
+    local elapsedMin = 0
+    if record.deliveredAt and record.startedAt then
+        elapsedMin = math.max(0, (record.deliveredAt - record.startedAt) / 60)
+    end
+    return QuestLogistics.ComputeAcceptance(manifest, {
+        deliveredUnits = deliveredUnits,
+        damagePct = damagePct,
+        elapsedMin = elapsedMin,
+        -- S6c：超载按 bind 时记录的车型与路线公里数判定。
+        distanceKm = record.routeKm,
+        vehicleClass = record.vehicleClass,
+    })
+end
+
+--- 由奖励分发器调用：用真实随机运费算最终扣减，并记住这次结算供账单读取。
+---@param citizenid string
+---@param questId string
+---@param baseAmount number
+---@return table|nil settlement
+function BuildLogisticsSettlement(citizenid, questId, baseAmount)
+    local record = getManifestRecord(citizenid, questId)
+    if not record or type(record.manifest) ~= 'table' then return nil end
+    -- 未声明货单/物流时限的模板（航空等）不进入三层验收，仍走原奖励路径。
+    if record.enforced == false then return nil end
+
+    local acceptance = acceptanceFor(citizenid, questId, record)
+    record.acceptance = acceptance
+
+    -- S6d：运费系数在**接单时**快照并写进 manifest，这里只读 manifest。
+    -- 绝不按实时 rep 重算：接单后升档/掉档不能让这一趟的账单漂移。
+    local multiplier = tonumber(record.manifest.freight_multiplier) or 1.0
+    if multiplier < 0 then multiplier = 0 end
+    local rawBase = math.max(0, math.floor(tonumber(baseAmount) or 0))
+    local freightBase = math.floor(rawBase * multiplier + 0.5)
+
+    -- S6b：交付去向影响结算基数（police_seized 拿黑市价）。仓单/供给注入已在
+    -- 交付步由 QuestLogisticsCargo.SettleDelivery 完成，这里只算钱。
+    local outletBase = freightBase
+    local outlet = record.manifest.consignee or 'market'
+    if type(QuestLogisticsCargo) == 'table'
+        and type(QuestLogisticsCargo.OutletBaseAmount) == 'function' then
+        local ok, value = pcall(QuestLogisticsCargo.OutletBaseAmount, record.manifest, freightBase)
+        if ok and tonumber(value) then outletBase = math.max(0, math.floor(value)) end
+        if type(QuestLogisticsCargo.ConsigneeOf) == 'function' then
+            local okName, name = pcall(QuestLogisticsCargo.ConsigneeOf, record.manifest)
+            if okName and type(name) == 'string' then outlet = name end
+        end
+    end
+
+    local deposit = getDepositRecord(citizenid, questId)
+    local settled = QuestLogistics.ComputeSettlement(acceptance, outletBase, {
+        charge = deposit and deposit.charged and deposit.amount or 0,
+        refund = deposit and deposit.refunded and deposit.refundAmount or 0,
+    }, {
+        -- S6c：保险选择在 bind 时写进 manifest；超载罚款由验收层按路线算好。
+        insured = record.manifest.insured == true,
+        overloadFine = acceptance.overloadFine,
+    })
+    settled.manifest = record.manifest
+    settled.questId = questId
+    settled.citizenid = citizenid
+    settled.outlet = outlet
+    settled.marketBaseAmount = outletBase
+    -- S6d：账单/日志要能看出这趟按哪一档计算；blackMarketBonus 只算去向溢价。
+    settled.rawBaseAmount = rawBase
+    settled.freightMultiplier = multiplier
+    settled.freightTier = record.manifest.freight_tier
+    settled.freightTierLabel = record.manifest.freight_tier_label
+    settled.blackMarketBonus = math.max(0, outletBase - freightBase)
+
+    local detail = {}
+    if acceptance.missingUnits and acceptance.missingUnits > 0 then
+        detail[#detail + 1] = ('缺件 %d/%d'):format(acceptance.missingUnits, acceptance.units)
+    end
+    if acceptance.quality < 60 then
+        detail[#detail + 1] = ('品质 %d'):format(math.floor(acceptance.quality))
+    end
+    if #detail > 0 then settled.damageDetail = table.concat(detail, '，') end
+    if acceptance.overMin and acceptance.overMin > 0 then
+        settled.timeDetail = ('超 par %.1f 分钟'):format(acceptance.overMin)
+    end
+    if (settled.overloadFine or 0) > 0 then
+        settled.overloadDetail = ('超载 %.0f kg / %.1f km'):format(
+            math.floor(tonumber(acceptance.overloadKg) or 0),
+            tonumber(acceptance.distanceKm) or 0)
+    end
+    if (settled.insurancePremium or 0) > 0 then
+        settled.insuranceDetail = '运费 8%'
+    end
+    if (settled.freightMultiplier or 1.0) ~= 1.0 then
+        settled.freightDetail = ('%s档 ×%.2f'):format(
+            record.manifest.freight_tier_label or record.manifest.freight_tier or '货运',
+            settled.freightMultiplier)
+    end
+
+    record.settlement = settled
+    print(('[euro] 结算 cid=%s quest=%s %s'):format(
+        maskCitizenid(citizenid), tostring(questId), QuestLogistics.SettlementFields(settled)))
+    return settled
+end
+
+--- 读已算好的结算（账单用；不重新计算，保证账单与奖励是同一份数字）。
+function GetLogisticsSettlement(citizenid, questId)
+    local record = getManifestRecord(citizenid, questId)
+    return record and record.settlement or nil
+end
+
+function GetLogisticsManifest(citizenid, questId)
+    local record = getManifestRecord(citizenid, questId)
+    return record and record.manifest or nil
+end
+
+--- 已记录的交付验收（交付步写入；探针/账单只读）。
+function GetLogisticsAcceptance(citizenid, questId)
+    local record = getManifestRecord(citizenid, questId)
+    return record and record.acceptance or nil
+end
+
+--- 押金账本（探针断言扣/退状态；运维排查用）。
+function GetLogisticsDeposit(citizenid, questId)
+    return getDepositRecord(citizenid, questId)
+end
+
+--- 交付步记下的 deliveredAt；归还步不许写（S6a 时效口径）。
+function GetLogisticsDeliveryTime(citizenid, questId)
+    local record = getManifestRecord(citizenid, questId)
+    return record and record.deliveredAt or nil
+end
+
+-- ==============================================================
 -- 辅助函数: 安全获取玩家当前车辆信息
 -- ==============================================================
 
@@ -182,21 +1082,65 @@ local function validate_logistics_vehicle(src, stepData, questData)
         end
     end
 
-    -- 3. 验证通过 → 清除尝试计数 + 记录绑定
+    -- 3. 验证通过 → 清除尝试计数 + 真扣押金 + 生成货单 + 记录绑定
     clearValidationAttempts(citizenid, questId)
     local isOwned = playerOwnsVehicle(citizenid, vehInfo.plate)
     local rentalFeePct = tonumber(stepData.rental_fee_percent) or 20
-    -- 押金由租赁行在租车时收取，任务这边只**记录**（结算收据要显示它、将来 settle 节点要用）。
-    -- 这里曾经写死 0，导致配置里 300–2000 的押金在收据上永远是 $0（2026-11-14 修）。
     local rentalDeposit = tonumber(stepData.rental_deposit) or 0
+    rentalDeposit = isOwned and 0 or rentalDeposit
+    local depositAmount = math.max(0, math.floor(rentalDeposit))
+
+    -- B2（#584）：押金必须在 bind 步真的扣（银行账户），不足时拒绝接单并提示差额。
+    local charged, shortfall, chargeReason = chargeDeposit(citizenid, questId, depositAmount, Player)
+    if not charged then
+        if chargeReason == 'no_player' then
+            return false, '玩家数据不可用，无法收取押金'
+        end
+        local bank = tonumber(Player.PlayerData.money and Player.PlayerData.money.bank) or 0
+        -- 金额一律 $%s（整数用 %.0f）：$ 与 %d 同串会被 money_format 闸门判红
+        -- （%d 遇到小数金额直接抛错）。
+        return false, ('押金不足：需要 $%s，银行余额 $%s，还差 $%s'):format(
+            ('%.0f'):format(depositAmount), ('%.0f'):format(bank),
+            ('%.0f'):format(math.max(1, shortfall or 0)))
+    end
+
+    -- S6a：货单在 bind 步生成，挂到 quest 记录（服务端事实源；客户端只读渲染）。
+    local template = questTemplate(citizenid, questId)
+    local manifest = QuestLogistics.BuildManifest(template, questId, citizenid)
+    -- S6c：接单时勾选的保险写进 manifest（审计与账单都以这条记录为准）。
+    if GetLogisticsInsurance(citizenid, questId) then
+        manifest.insured = true
+    end
+    local record = {
+        manifest = manifest,
+        template = template,
+        -- 只有真的声明了货单/物流时限的模板才执行三层验收；航空等只借用校验器的
+        -- 模板仍按原奖励口径（manifest 只做展示，不参与扣款/拒收）。
+        enforced = type(template) == 'table'
+            and (type(template.logistics_manifest) == 'table'
+                or type(template.logistics_ext) == 'table'),
+        startedAt = os.time(),
+        damagePct = 0,
+        -- S6c：超载按绑定车型的载重上限判定；路线公里数在 bind 时由解析后的模板估算。
+        routeKm = QuestLogistics.EstimateRouteKm(template),
+        vehicleClass = vehInfo.class,
+    }
+    setManifestRecord(citizenid, questId, record)
+    -- 新一趟从 0 损伤开始：上一趟（尤其掉线/迟到包留下）的记录不能带进来。
+    if CargoDamageRecords[citizenid] then
+        CargoDamageRecords[citizenid][questId] = nil
+    end
+    publishManifestToQuestRecord(citizenid, questId, manifest)
 
     setBinding(citizenid, questId, {
         plate    = vehInfo.plate,
         netId    = vehInfo.netId,
         model    = vehInfo.model,
+        vehicleClass = vehInfo.class,
         isRental = not isOwned,
-        rentalDeposit = isOwned and 0 or rentalDeposit,
+        rentalDeposit = depositAmount,
         rentalFeePct  = isOwned and 0 or rentalFeePct,
+        manifest = manifest,
     })
 
     TriggerClientEvent('vehiclekeys:client:SetOwner', src, vehInfo.plate)
@@ -205,11 +1149,45 @@ local function validate_logistics_vehicle(src, stepData, questData)
         return true, ('✅ 已绑定私家车 [%s] — 享受 100%% 收益'):format(vehInfo.plate)
     else
         local msg = ('📋 已登记运输载具 [%s] — 收益抽成 %d%%'):format(vehInfo.plate, rentalFeePct)
-        if rentalDeposit > 0 then
-            msg = ('%s，押金 $%s（租赁行收取，归还全退）'):format(msg, QuestMoney and QuestMoney(rentalDeposit) or tostring(rentalDeposit))
+        if depositAmount > 0 then
+            msg = ('%s，押金 $%s 已从银行扣除（完成/失败/放弃全退）'):format(
+                msg, QuestMoney and QuestMoney(depositAmount) or tostring(depositAmount))
         end
         return true, msg
     end
+end
+
+-- ==============================================================
+-- S6a: 件数层 — 服务端事实（挂车注册表 / 实体存活 / 与当前挂接一致）
+-- ==============================================================
+-- 绝不读 questData.clientData：客户端只渲染，不参与件数判定（#584 反向用例）。
+local function serverDeliveredUnits(src, citizenid, questId, manifest, stepData)
+    local units = math.max(0, math.floor(tonumber(manifest and manifest.units) or 0))
+    if units <= 0 then return 0, false end
+
+    local template = questTemplate(citizenid, questId)
+    local expectsTrailer = (type(stepData) == 'table' and stepData.require_trailer == true)
+        or (type(template) == 'table' and type(template.entity_tracking) == 'table'
+            and type(template.entity_tracking.trailer) == 'table')
+    if not expectsTrailer then return units, false end
+
+    if type(QuestEntityRegistry) ~= 'table'
+        or type(QuestEntityRegistry.GetNetId) ~= 'function' then
+        return 0, true
+    end
+    if type(QuestEntityRegistry.IsRecycled) == 'function'
+        and QuestEntityRegistry.IsRecycled(citizenid, questId, 'trailer') then
+        return 0, true
+    end
+    local netId = QuestEntityRegistry.GetNetId(citizenid, questId, 'trailer')
+    if type(netId) ~= 'number' or netId <= 0 then return 0, true end
+    local entity = NetworkGetEntityFromNetworkId(netId)
+    if not entity or entity == 0 or not DoesEntityExist(entity) then return 0, true end
+
+    -- 挂车还在（实体存在且没被回收）就算扛着货。
+    -- 这里**不能**调 GetVehicleTrailerVehicle / GetVehiclePedIsIn：它们是客户端原生，
+    -- 服务端调用会抛 'attempt to call a nil value'，整条交付校验直接算失败（真机踩过）。
+    return units, false
 end
 
 -- ==============================================================
@@ -243,15 +1221,25 @@ local function validate_delivery_arrival(src, stepData, questData)
         end
     end
 
+    local manifestRecord = getManifestRecord(citizenid, questId)
     if stepData.require_trailer then
         local vehicleNetId = questData.vehicleNetId
         local vehInfo = getPlayerVehicle(src, vehicleNetId)
         if vehInfo then
-            local ped = GetPlayerPed(src)
-            local veh = GetVehiclePedIsIn(ped, false)
-            local trailer = GetVehicleTrailerVehicle(veh)
-            if not trailer or trailer == 0 then
-                return false, '拖车斗丢失！请重新挂接挂车后再交付'
+            -- 服务端没有 GetVehicleTrailerVehicle（客户端原生）：挂车是否存在只能问登记表。
+            -- 之前这里直调原生，交付步每次都抛 nil call，整条校验器算失败 → 永远交不了货。
+            local trailerNetId = QuestEntityRegistry.GetNetId(citizenid, questId, 'trailer')
+            local trailerEntity = 0
+            if type(trailerNetId) == 'number' and trailerNetId > 0 then
+                trailerEntity = NetworkGetEntityFromNetworkId(trailerNetId) or 0
+            end
+            local trailerAlive = trailerEntity ~= 0 and DoesEntityExist(trailerEntity) == true
+            if not trailerAlive then
+                if not manifestRecord then
+                    return false, '拖车斗丢失！请重新挂接挂车后再交付'
+                end
+                -- S6a：挂车没了不再软锁 —— 件数层按服务端事实记 0 件，按比例扣运费。
+                print(('[logistics-validator] DELIVERY: trailer missing, units=0 | quest=%s'):format(questId))
             end
         end
     end
@@ -267,7 +1255,110 @@ local function validate_delivery_arrival(src, stepData, questData)
         end
     end
 
-    return true, '已到达卸货点'
+    -- S6a 三层验收（交付步）：deliveredAt 只在这里记，归还步不计时。
+    local record = manifestRecord
+    if not record then
+        -- 兜底（重启后续跑等）：补建货单；没有开始时间 → 时效层不判定。
+        local template = questTemplate(citizenid, questId)
+        local fallbackManifest = QuestLogistics.BuildManifest(template, questId, citizenid)
+        if GetLogisticsInsurance(citizenid, questId) then
+            fallbackManifest.insured = true
+        end
+        record = {
+            manifest = fallbackManifest,
+            template = template,
+            enforced = type(template) == 'table'
+                and (type(template.logistics_manifest) == 'table'
+                    or type(template.logistics_ext) == 'table'),
+            startedAt = nil,
+            damagePct = 0,
+            -- 没有 bind 记录时车型未知：WeightLimitFor 取上限表最大值（不误罚）。
+            routeKm = QuestLogistics.EstimateRouteKm(template),
+        }
+        setManifestRecord(citizenid, questId, record)
+        publishManifestToQuestRecord(citizenid, questId, record.manifest)
+    end
+
+    -- S6e：交付点是路检的兜底采样。装货完成时 city 模块已经采过一次；
+    -- 频控/去重在同一处（同一玩家同一单最多 1 次 + 10 分钟冷却），
+    -- 这里重复调用不会重复派警，但能覆盖「装货事件漏了/重启后续跑」的情况。
+    if type(QuestLogisticsCity) == 'table'
+        and type(QuestLogisticsCity.MaybeRoadCheck) == 'function' then
+        local facts = {
+            vehicleClass = binding and binding.vehicleClass or record.vehicleClass,
+        }
+        if type(QuestLogisticsCity.HasLicense) == 'function' then
+            facts.hasHazmat = QuestLogisticsCity.HasLicense(src, 'hazmat')
+        end
+        local okRoad, roadErr = pcall(QuestLogisticsCity.MaybeRoadCheck,
+            src, citizenid, questId, record.manifest, facts)
+        if not okRoad then
+            print(('[logistics-validator] 路检采样失败 quest=%s: %s'):format(
+                questId, tostring(roadErr)))
+        end
+    end
+
+    local deliveryStepId = stepData.nodeId or stepData.stepId or nil
+    local deliveredUnits, unitsMissing = serverDeliveredUnits(
+        src, citizenid, questId, record.manifest, stepData)
+    local damageRecord = CargoDamageRecords[citizenid] and CargoDamageRecords[citizenid][questId]
+    local damagePct = math.max(tonumber(record.damagePct) or 0,
+        damageRecord and tonumber(damageRecord.damagePct) or 0)
+
+    record.deliveredAt = os.time()
+    record.deliveryStepId = deliveryStepId
+    record.deliveredUnits = deliveredUnits
+    record.damagePct = damagePct
+
+    local elapsedMin = 0
+    if record.startedAt then
+        elapsedMin = math.max(0, (record.deliveredAt - record.startedAt) / 60)
+    end
+    local acceptance = QuestLogistics.ComputeAcceptance(record.manifest, {
+        deliveredUnits = deliveredUnits,
+        damagePct = damagePct,
+        elapsedMin = elapsedMin,
+        distanceKm = record.routeKm,
+        vehicleClass = record.vehicleClass,
+    })
+    record.acceptance = acceptance
+
+    print(('[logistics-validator] ACCEPT: quest=%s units=%d/%d quality=%d elapsed=%.1f/%s reject=%s'):format(
+        questId, acceptance.deliveredUnits, acceptance.units, math.floor(acceptance.quality),
+        acceptance.elapsedMin, tostring(acceptance.hardLimitMin), tostring(acceptance.rejected)))
+
+    -- S6b：交付去向三分支（market / storage / police_seized）。幂等由货单记录保证；
+    -- 拒绝/无货单的模板（航空等）由 SettleDelivery 自己跳过。
+    if type(QuestLogisticsCargo) == 'table'
+        and type(QuestLogisticsCargo.SettleDelivery) == 'function' then
+        local okOutlet, outletOrErr = pcall(QuestLogisticsCargo.SettleDelivery,
+            citizenid, questId, record, acceptance)
+        if not okOutlet then
+            print(('[logistics-validator] 交付去向结算失败 quest=%s: %s'):format(
+                questId, tostring(outletOrErr)))
+        end
+    end
+
+    if record.enforced ~= false and acceptance.rejected == 'cargo_rejected' then
+        if type(QuestManager) == 'table' and type(QuestManager.FailQuest) == 'function' then
+            pcall(QuestManager.FailQuest, src, questId, 'cargo_rejected')
+        end
+        return false, ('收货方拒收：货物品质 %d 低于 30，押金已退'):format(
+            math.floor(acceptance.quality))
+    elseif record.enforced ~= false and acceptance.rejected == 'delivery_overdue' then
+        if type(QuestManager) == 'table' and type(QuestManager.FailQuest) == 'function' then
+            pcall(QuestManager.FailQuest, src, questId, 'delivery_overdue')
+        end
+        return false, ('收货方拒收：用时 %.1f 分钟超过硬上限 %.0f 分钟，押金已退'):format(
+            acceptance.elapsedMin, acceptance.hardLimitMin)
+    end
+
+    if unitsMissing then
+        return true, ('已到达卸货点（缺件 %d/%d，按比例扣运费）'):format(
+            acceptance.missingUnits, acceptance.units)
+    end
+    return true, ('已到达卸货点（品质 %d，用时 %.1f 分钟）'):format(
+        math.floor(acceptance.quality), acceptance.elapsedMin)
 end
 
 -- ==============================================================
@@ -378,6 +1469,8 @@ AddEventHandler('quest:server:onQuestCompleted', function(citizenid, questId)
     -- 载具归还是玩家自己的事，quest 系统不干预
     clearBinding(citizenid, questId)
     clearValidationAttempts(citizenid, questId)
+    -- 账单/奖励已经读过货单与押金记录，这里才清内存账本（审计已落 quest_event_log）。
+    ClearLogisticsManifest(citizenid, questId)
     TriggerEvent('quest:server:cleanupTrailers', citizenid)  -- v0.10: trailer cleanup
     local progress = logisticsProgressMap[questId]
     if progress then
@@ -389,6 +1482,13 @@ end)
 -- v0.7.2: 任务失败 → 赔付基础收益的 50%
 -- ==============================================================
 
+-- 收货方拒收（品质 <30 / 超硬上限）不是违约：运费已经归零，不再叠 50% 失败罚金。
+-- 押金仍由 manager 的 SettleLogisticsDeposit 全额退回。
+local NO_FAILURE_PENALTY = {
+    cargo_rejected = true,
+    delivery_overdue = true,
+}
+
 AddEventHandler('quest:server:onQuestFailed', function(citizenid, questId, reason)
     local binding = getBinding(citizenid, questId)
     if binding and binding.isRental and binding.netId then
@@ -399,9 +1499,10 @@ AddEventHandler('quest:server:onQuestFailed', function(citizenid, questId, reaso
     clearValidationAttempts(citizenid, questId)
     TriggerEvent('quest:server:cleanupTrailers', citizenid)  -- v0.9: trailer cleanup
 
-    -- 失败赔付: 扣除基础收益的 50%
+    -- 失败赔付: 扣除基础收益的 50%（拒收原因除外）
     local template = QuestRegistry.GetTemplate(questId)
-    if template and template.rewards and template.rewards.money then
+    if not NO_FAILURE_PENALTY[reason]
+        and template and template.rewards and template.rewards.money then
         local baseAvg = math.floor(((template.rewards.money.min or 0) + (template.rewards.money.max or 0)) / 2)
         local penalty = math.floor(baseAvg * 0.5)
         if penalty > 0 then
@@ -437,16 +1538,14 @@ end)
 ---@field bodyHealthDelta number
 ---@field engineHealthDelta number
 
--- citizenid → questId → CargoDamageRecord
-local CargoDamageRecords = {}
-
+-- citizenid → questId → CargoDamageRecord（表在文件顶部声明，货单结算要读它兜底）
 -- 客户端上报的货运损伤：只写**自己**的记录，但内容必须校验 ——
 -- `data` 为 nil 时 `data.questId` 会直接抛错；数值不夹取的话可以上报负数/天文数字影响结算评分。
 local MAX_COLLISIONS = 500
 local MAX_DAMAGE_PCT = 100
 local MAX_HEALTH_DELTA = 2000
 
-local function clampNumber(value, limit)
+local function clampLimit(value, limit)
     local number = tonumber(value)
     if not number then return 0 end
     if number < 0 then return 0 end
@@ -461,21 +1560,37 @@ RegisterNetEvent('quest:server:cargoDamageResult', function(data)
     if type(data) ~= 'table' or type(data.questId) ~= 'string' or #data.questId > 64 then return end
 
     local citizenid = Player.PlayerData.citizenid
+    -- 既有契约：这个事件只负责把损伤写进记录（管理闸门另有测试）。
+    -- 任务结束后迟到的回传最多留下一条记录；下一趟 bind 会把它清掉，
+    -- 且结算读的是 manifest 记录上的 damagePct，不会被迟到包改价。
+    local manifestRecord = getManifestRecord(citizenid, data.questId)
+
+    local previous = CargoDamageRecords[citizenid] and CargoDamageRecords[citizenid][data.questId]
+    -- 统一落成整数：下游 CalculateCargoDamagePenalty 还有 %d 文案，浮点会抛错。
+    local damagePct = math.floor(clampLimit(data.damagePct, MAX_DAMAGE_PCT))
+    local collisionCount = math.floor(clampLimit(data.collisionCount, MAX_COLLISIONS))
+    -- 损伤是**碰撞累计**，只能增不能减：修车/重连/客户端回滚都不能把品质修回来。
+    if previous then
+        damagePct = math.max(damagePct, tonumber(previous.damagePct) or 0)
+        collisionCount = math.max(collisionCount, tonumber(previous.collisionCount) or 0)
+    end
     if not CargoDamageRecords[citizenid] then
         CargoDamageRecords[citizenid] = {}
     end
     CargoDamageRecords[citizenid][data.questId] = {
         questId = data.questId,
-        collisionCount = clampNumber(data.collisionCount, MAX_COLLISIONS),
-        damagePct = clampNumber(data.damagePct, MAX_DAMAGE_PCT),
-        bodyHealthDelta = clampNumber(data.bodyHealthDelta, MAX_HEALTH_DELTA),
-        engineHealthDelta = clampNumber(data.engineHealthDelta, MAX_HEALTH_DELTA),
+        collisionCount = collisionCount,
+        damagePct = damagePct,
+        bodyHealthDelta = clampLimit(data.bodyHealthDelta, MAX_HEALTH_DELTA),
+        engineHealthDelta = clampLimit(data.engineHealthDelta, MAX_HEALTH_DELTA),
     }
+    if manifestRecord and damagePct > (tonumber(manifestRecord.damagePct) or 0) then
+        manifestRecord.damagePct = damagePct
+    end
 
-    print(('[logistics-damage] 📦 %s | 任务: %s | 碰撞: %d 次 | 损伤: %d%%'):format(
-        citizenid, data.questId,
-        CargoDamageRecords[citizenid][data.questId].collisionCount,
-        CargoDamageRecords[citizenid][data.questId].damagePct))
+    -- 金额/计数统一 %.0f：客户端可能上报小数，%d 遇到非整数会直接抛错。
+    print(('[logistics-damage] 📦 %s | 任务: %s | 碰撞: %.0f 次 | 损伤: %.0f%%'):format(
+        citizenid, data.questId, collisionCount, damagePct))
 end)
 
 -- ==============================================================
@@ -617,55 +1732,57 @@ end
 
 AddEventHandler('quest:server:onStepCompleted', function(citizenid, questId, stepId, nextStepId)
     local template = QuestRegistry.GetTemplate(questId)
-    if not template or not template.logistics_ext then return end
+    if not template then return end
+    local ext = type(template.logistics_ext) == 'table' and template.logistics_ext or nil
+    local manifestRecord = getManifestRecord(citizenid, questId)
+    if not ext and not manifestRecord then return end
 
-    local ext = template.logistics_ext
+    -- 只有第一步（bind）完成 = 真正开始运输。之前每一步都重发 HUD/损伤启动，
+    -- 会把计时和碰撞累计不断重置（#584 的交付步口径要求从 bind 起算）。
+    local firstStep = type(template.steps) == 'table' and template.steps[1] or nil
+    local startTransport = manifestRecord ~= nil and firstStep and firstStep.id == stepId
+        and not manifestRecord.transportStarted
+    if not startTransport then return end
+    manifestRecord.transportStarted = true
+    manifestRecord.startedAt = manifestRecord.startedAt or os.time()
 
-    -- 第一步完成 = 开始运输，启动时效追踪
-    if ext.time_limit_min then
+    -- 旧口径的 TimeTrackers 只为没有 manifest 的模板保留；manifest 任务走
+    -- startedAt/deliveredAt（交付步记时，归还步不计）。
+    if ext and ext.time_limit_min and not manifestRecord.manifest then
         TrackQuestStartTime(citizenid, questId, ext)
     end
 
-    -- 查找玩家 src（多处复用）
-    local function findSrc()
-        for _, pId in ipairs(GetPlayers()) do
-            local Player = QBCore.Functions.GetPlayer(tonumber(pId))
-            if Player and Player.PlayerData.citizenid == citizenid then
-                return tonumber(pId)
-            end
-        end
-        return nil
-    end
-
-    -- 激活客户端运输 HUD（有时限时）
-    if ext.time_limit_min then
-        local src = findSrc()
-        if src then
-            TriggerClientEvent('quest:client:transportHudActivate', src, {
-                questId = questId,
-                timeLimitMin = ext.time_limit_min,
-            })
+    local src = nil
+    for _, pId in ipairs(GetPlayers()) do
+        local Player = QBCore.Functions.GetPlayer(tonumber(pId))
+        if Player and Player.PlayerData.citizenid == citizenid then
+            src = tonumber(pId)
+            break
         end
     end
+    if not src then return end
 
-    -- 激活客户端疲劳追踪
-    local src = findSrc()
-    if src then
-        TriggerClientEvent('quest:client:fatigueActivate', src)
+    local limit = (manifestRecord.manifest and tonumber(manifestRecord.manifest.par_min))
+        or (ext and tonumber(ext.time_limit_min)) or 0
+    if limit > 0 then
+        TriggerClientEvent('quest:client:transportHudActivate', src, {
+            questId = questId,
+            timeLimitMin = limit,
+            manifest = manifestRecord.manifest or nil,
+        })
     end
 
-    -- 如果是脆弱货物，激活客户端损伤监控
-    if ext.cargo_fragile then
+    TriggerClientEvent('quest:client:fatigueActivate', src)
+
+    -- 有货单就开损伤监控（品质层对整单货物生效）；旧模板仍尊重 cargo_fragile。
+    if (manifestRecord.enforced ~= false and manifestRecord.manifest)
+        or (ext and ext.cargo_fragile) then
         local binding = getBinding(citizenid, questId)
-        if binding then
-            if src then
-                TriggerClientEvent('quest:client:cargoDamageStart', src, {
-                    questId = questId,
-                    plate = binding.plate,
-                    maxPenaltyPct = ext.damage_max_penalty_pct or 30,
-                })
-            end
-        end
+        TriggerClientEvent('quest:client:cargoDamageStart', src, {
+            questId = questId,
+            plate = binding and binding.plate or nil,
+            maxPenaltyPct = 100,
+        })
     end
 end)
 

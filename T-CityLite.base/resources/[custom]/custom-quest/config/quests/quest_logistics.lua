@@ -31,6 +31,13 @@
 --   - 非阻塞冷却 (cooldown=0，只防刷不阻碍)
 --   - 租赁载具仅记录、不影响 quest 生命周期，抽成在结算时自动扣除
 
+-- ── 欧卡公司总站（港口货运公司）────────────────────────────────
+-- 对标「出租车从出租车公司出发 / 公交从总站出发」：接单 + 验车 + 取车都在总站，
+-- 装货仍在各自货主的货场（货主地址见 step_load_* 的 coords）。
+-- 坐标经 GTA 车辆节点图核对：最近道路节点 (883.25,-3154.75,4.91)，距离 17.4 m。
+-- 车库见 qb-garages 的 porttruckdepot（同在总站院子内，可存放大车车头）。
+local TRUCK_DEPOT = { x = 900.0, y = -3150.0, z = 5.0 }
+
 return {
     -- ==========================================================
     -- 任务 1：C级/B级 — 工业钢材配送
@@ -53,17 +60,38 @@ return {
             rental_deposit = 500,
         },
         rewards = {
-            money = { type = 'bank', min = 100, max = 120 },
-            rep = { trucking = 50 },
+            -- S6f 重平衡：低技能带中位 2,100 $/h × 20.1 min ≈ $704（原 $100–120 是按兜底
+            -- 目的地估的 3.2 min，实际地址池单程 ≈9.7 km）。
+            money = { type = 'bank', min = 670, max = 738 },
+            rep = { trucker = 50 },
+        },
+        -- S6f 标定：sandy_shores_rural 7 个候选地址期望单程 9.72 km ÷ 30 km/h
+        -- + 交互 14 s + 开销 25 s ≈ 20.1 min。
+        travelMin = 20.1,
+        -- S6a 货单（服务端事实源）：接单绑定时生成，交付步按件数/品质/时限验收。
+        logistics_manifest = {
+            cargo = 'steel_coil',
+            units = 12,
+            weight_kg = 24000,
+            -- S6c 载重上限表（每货种一份；键 = 车型 class）：
+            -- 绑定步按实际车型 class 查表，超出部分按「每 1,000 kg / 公里 $3」结算罚款。
+            max_weight_kg = 32000,
+            class_limits = { [10] = 32000, [11] = 8000 },
+            hazard = 0,
+            quality = 100,
+            -- S6f：交付段 9.72 km ÷ 30 km/h + 装卸交互 ≈ 19.6 min → par 20；hard = par × 5/3。
+            par_min = 20,
+            hard_limit_min = 34,
+            consignee = 'market',
         },
         steps = {
             {
                 id = 'step_check_in',
                 title = '绑定货运卡车',
-                description = '开入码头装货圈，验证您的私家卡车，或在此处租车',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 900.0, y = -3150.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 20.0,
                     duration = 3000,
                     label = '验证货运载具',
@@ -155,8 +183,25 @@ return {
             rental_deposit = 1200,
         },
         rewards = {
-            money = { type = 'bank', min = 220, max = 260 },
-            rep = { trucking = 120 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 22.7 min ≈ $1,419。
+            money = { type = 'bank', min = 1350, max = 1488 },
+            rep = { trucker = 120 },
+        },
+        -- S6f 标定：paleto_bay_north 7 个候选地址期望单程 11.03 km ÷ 30 km/h
+        -- + 交互 10 s + 开销 25 s ≈ 22.7 min。
+        travelMin = 22.7,
+        logistics_manifest = {
+            cargo = 'bridge_girder',
+            units = 1,
+            weight_kg = 40000,
+            max_weight_kg = 44000,
+            class_limits = { [10] = 44000 },
+            hazard = 0,
+            quality = 100,
+            -- S6f：交付段 11.03 km ÷ 30 km/h + 交互 ≈ 22.1 min → par 23；hard = par × 5/3。
+            par_min = 23,
+            hard_limit_min = 39,
+            consignee = 'market',
         },
         -- v0.10: trailer 回收由 placement 节点 + QuestEntityRegistry (on_leave 延迟回收) 管理
         entity_tracking = {
@@ -175,10 +220,10 @@ return {
             {
                 id = 'step_check_in',
                 title = '绑定重型拖头',
-                description = '驾驶您的私家半挂拖车头进入验证区。或在此处租车。',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 900.0, y = -3150.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 20.0,
                     duration = 3000,
                     label = '验证重型拖头',
@@ -440,6 +485,17 @@ return {
 
     -- ══════════════════════════════════════════════════════════
     -- 🚛 欧卡扩展 — 第 1 批：7 个新运输任务 (v0.8a)
+    --
+    -- S6f 标定口径（#589）：模板顶层 `travelMin` = 整趟分钟数，quest_econ 直接取它，
+    -- 不再按「步骤间直线距离 ÷ 54 km/h」估算。计算口径统一如下：
+    --   路线 = 地址池候选地址的期望单程（直线距离均值）× 1.4 绕路系数；
+    --          固定目的地的模板用 destCoords 直线距离 × 1.4。
+    --   有效速度 = 设计速度 50 km/h × 实测折算系数 0.60 = 30 km/h（8.333 m/s）。
+    --   整趟分钟 = 路线 ÷ 30 km/h + 各步 duration 之和 + 25 s 接单/结算固定开销。
+    --   `par_min` 只算「绑定完成 → 最后一个交付校验」的交付段（不含返程），向上取整；
+    --   `hard_limit_min` = par × 5/3（BuildManifest 的既有默认比例）。
+    -- 地址池模板的 destCoords 只是兜底占位，运行时会被 address_pools 里的随机地址替换，
+    -- 所以标定必须按池内候选地址的期望值算，不能按兜底坐标算。
     -- ══════════════════════════════════════════════════════════
 
     -- ==========================================================
@@ -462,12 +518,29 @@ return {
             rental_deposit = 1500,
         },
         rewards = {
-            money = { type = 'bank', min = 260, max = 300 },
-            rep = { trucking = 180 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 22.1 min ≈ $1,381。
+            money = { type = 'bank', min = 1310, max = 1452 },
+            rep = { trucker = 180 },
         },
-        -- v0.8: 时效 + 货物损伤配置
+        -- S6f 标定：paleto_bay_north 7 个候选地址期望单程 10.68 km ÷ 30 km/h
+        -- + 交互 17 s + 开销 25 s ≈ 22.1 min。
+        travelMin = 22.1,
+        logistics_manifest = {
+            cargo = 'aviation_fuel',
+            units = 1,
+            weight_kg = 30000,
+            max_weight_kg = 34000,
+            class_limits = { [10] = 34000 },
+            hazard = 2,
+            quality = 100,
+            -- S6f：交付段 10.68 km ÷ 30 km/h + 交互 ≈ 21.5 min → par 22；hard = par × 5/3。
+            par_min = 22,
+            hard_limit_min = 37,
+            consignee = 'market',
+        },
+        -- v0.8: 时效 + 货物损伤配置（time_limit_min 与 manifest.par_min 保持同一口径）
         logistics_ext = {
-            time_limit_min = 20,
+            time_limit_min = 22,
             early_bonus_pct = 25,
             late_penalty_pct = 10,
             cargo_fragile = true,
@@ -490,10 +563,10 @@ return {
             {
                 id = 'step_bind_tanker',
                 title = '绑定油罐拖头',
-                description = '驾驶半挂拖头进入港口油库验证区。自有拖头享受 100% 收益。',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 700.0, y = -2900.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 25.0,
                     duration = 3000,
                     label = '验证油罐拖头',
@@ -593,11 +666,28 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 80, max = 100 },
-            rep = { trucking = 80 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 20.1 min ≈ $1,256。
+            money = { type = 'bank', min = 1195, max = 1317 },
+            rep = { trucker = 80 },
+        },
+        -- S6f 标定：sandy_shores_rural 7 个候选地址期望单程 9.73 km ÷ 30 km/h
+        -- + 交互 14 s + 开销 25 s ≈ 20.1 min。
+        travelMin = 20.1,
+        logistics_manifest = {
+            cargo = 'container_goods',
+            units = 1,
+            weight_kg = 24000,
+            max_weight_kg = 30000,
+            class_limits = { [10] = 30000 },
+            hazard = 0,
+            quality = 100,
+            -- S6f：交付段 9.73 km ÷ 30 km/h + 交互 ≈ 19.6 min → par 20；hard = par × 5/3。
+            par_min = 20,
+            hard_limit_min = 34,
+            consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 15,
+            time_limit_min = 20,
             early_bonus_pct = 15,
             late_penalty_pct = 8,
             cargo_fragile = false,
@@ -620,10 +710,10 @@ return {
             {
                 id = 'step_bind_container',
                 title = '绑定集装箱拖头',
-                description = '驾驶半挂拖头进入港口堆场验证区。',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 800.0, y = -3100.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 25.0,
                     duration = 3000,
                     label = '验证集装箱拖头',
@@ -723,11 +813,28 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 140, max = 160 },
-            rep = { trucking = 120 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 19.6 min ≈ $1,225。
+            money = { type = 'bank', min = 1165, max = 1285 },
+            rep = { trucker = 120 },
+        },
+        -- S6f 标定：paleto_bay_north 7 个候选地址期望单程 9.44 km ÷ 30 km/h
+        -- + 交互 16 s + 开销 25 s ≈ 19.6 min。
+        travelMin = 19.6,
+        logistics_manifest = {
+            cargo = 'vehicles',
+            units = 4,
+            weight_kg = 8000,
+            max_weight_kg = 12000,
+            class_limits = { [10] = 12000 },
+            hazard = 0,
+            quality = 100,
+            -- S6f：交付段 9.44 km ÷ 30 km/h + 交互 ≈ 19.0 min → par 20；hard = par × 5/3。
+            par_min = 20,
+            hard_limit_min = 34,
+            consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 18,
+            time_limit_min = 20,
             early_bonus_pct = 20,
             late_penalty_pct = 10,
             cargo_fragile = true,
@@ -853,11 +960,29 @@ return {
             min_license = 'driver',
         },
         rewards = {
-            money = { type = 'bank', min = 1500, max = 1700 },
-            rep = { trucking = 60 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 45.0 min ≈ $2,813。
+            money = { type = 'bank', min = 2670, max = 2956 },
+            rep = { trucker = 60 },
+        },
+        -- S6f 标定：单程 11.03 km（码头 → 葡萄籽镇）+ 返程 11.10 km，合计 22.13 km
+        -- ÷ 30 km/h + 交互 17 s + 开销 25 s ≈ 45.0 min。返程计入 $/h，不计入 par。
+        travelMin = 45.0,
+        logistics_manifest = {
+            cargo = 'fresh_produce',
+            units = 1,
+            weight_kg = 12000,
+            max_weight_kg = 16000,
+            class_limits = { [10] = 16000, [11] = 8000 },
+            hazard = 1,
+            temp_c = -18,
+            quality = 100,
+            -- S6f：交付段 11.03 km ÷ 30 km/h + 装卸 ≈ 22.2 min → par 23；hard = par × 5/3。
+            par_min = 23,
+            hard_limit_min = 39,
+            consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 15,
+            time_limit_min = 23,
             early_bonus_pct = 30,
             late_penalty_pct = 15,
             cargo_fragile = true,
@@ -867,10 +992,10 @@ return {
             {
                 id = 'step_bind_reefer',
                 title = '绑定冷藏箱货',
-                description = '驾驶冷藏箱货进入码头冷库验证区。',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
                 type = 'validator',
                 data = {
-                    coords = { x = 1000.0, y = -3000.0, z = 6.0 },
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
                     radius = 20.0,
                     duration = 3000,
                     label = '验证冷藏箱货',
@@ -966,11 +1091,33 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 160, max = 180 },
-            rep = { trucking = 250 },
+            -- S6f 重平衡：这趟天生超载 20 t，中位罚款 ≈ 20 t × 6.0 km × $3 ≈ $360（S6c）。
+            -- 毛收入按 4,850 $/h × 12.8 min ≈ $1,035；扣掉中位罚款后净额 ≈ 3,170 $/h，
+            -- 仍在中技能带内（毛 $/h 贴近带上沿是这条的已知代价，不是漏标定）。
+            money = { type = 'bank', min = 985, max = 1085 },
+            rep = { trucker = 250 },
+        },
+        -- S6f 标定：sandy_shores_rural 6 个满足 ≥3 km 的候选地址期望单程 6.04 km
+        -- ÷ 30 km/h + 交互 20 s + 开销 25 s ≈ 12.8 min。
+        travelMin = 12.8,
+        logistics_manifest = {
+            cargo = 'bridge_beam',
+            units = 1,
+            weight_kg = 80000,
+            -- 超大件：80 t 货对 60 t 法定载重 —— 这趟天生超载 20 t，罚款是已知成本。
+            max_weight_kg = 60000,
+            class_limits = { [10] = 60000 },
+            -- S6f 护栏豁免：设计内超载（罚款照扣），不是载重上限配错。
+            overload_allowed = true,
+            hazard = 0,
+            quality = 100,
+            -- S6f：交付段 6.04 km ÷ 30 km/h + 吊装交互 ≈ 12.3 min → par 13；hard = par × 5/3。
+            par_min = 13,
+            hard_limit_min = 22,
+            consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 25,
+            time_limit_min = 13,
             early_bonus_pct = 20,
             late_penalty_pct = 10,
             cargo_fragile = true,
@@ -1096,11 +1243,28 @@ return {
             min_license = 'heavy',
         },
         rewards = {
-            money = { type = 'bank', min = 70, max = 80 },
-            rep = { trucking = 70 },
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 22.4 min ≈ $1,400。
+            money = { type = 'bank', min = 1330, max = 1470 },
+            rep = { trucker = 70 },
+        },
+        -- S6f 标定：port_logistics 7 个候选地址期望单程 10.88 km ÷ 30 km/h
+        -- + 交互 14 s + 开销 25 s ≈ 22.4 min。
+        travelMin = 22.4,
+        logistics_manifest = {
+            cargo = 'timber',
+            units = 1,
+            weight_kg = 25000,
+            max_weight_kg = 30000,
+            class_limits = { [10] = 30000 },
+            hazard = 0,
+            quality = 100,
+            -- S6f：交付段 10.88 km ÷ 30 km/h + 交互 ≈ 21.9 min → par 22；hard = par × 5/3。
+            par_min = 22,
+            hard_limit_min = 37,
+            consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 18,
+            time_limit_min = 22,
             early_bonus_pct = 15,
             late_penalty_pct = 8,
             cargo_fragile = false,
@@ -1212,6 +1376,424 @@ return {
         },
     },
 
+    -- ══════════════════════════════════════════════════════════
+    -- 🚛 S6d 分档合同（epic #587）：身份（trucker 四档）解锁，不在存量 9 条上加门槛
+    --
+    --   阈值 = 已拍板 0/250/1000/2500 ÷ rep_gain.trucker 0.6：417 / 1,667 / 4,167
+    --   运费系数 ×1.05 / ×1.10 / ×1.15 在**接单时**快照进 manifest（server/quest_logistics_tiers.lua）。
+    --   三条都进 tools/dev/quest_econ.py 受闸，$/h 落在中技能带。
+    -- ══════════════════════════════════════════════════════════
+
+    -- ==========================================================
+    -- 任务 12：熟练档 — 冷链专线（医药温控）
+    -- ==========================================================
+    {
+        id = 'euro_v2_reefer',
+        title = '冷链专线 · 医药温控',
+        description = '熟练货运司机的温控专线：从码头冷库装运医药冷链，全程保持 -18°C 送往佩立托湾诊所。',
+        category = 'logistics',
+        level = 3,
+        logistics_tier = 'journeyman',
+        conditions = {
+            cooldown_hours = 0,
+            min_license = 'driver',
+        },
+        vehicle_requirement = {
+            allowed_classes = { 10, 11 },
+            fallback_model = 'benson',
+            rental_fee_percent = 18,
+            rental_deposit = 500,
+        },
+        rewards = {
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 26.4 min ≈ $1,650（熟练档 ×1.05 另乘）。
+            money = { type = 'bank', min = 1570, max = 1730 },
+            rep = { trucker = 90 },
+        },
+        -- S6f 标定：码头冷库 → 佩立托湾诊所 12.89 km ÷ 30 km/h
+        -- + 交互 14 s + 开销 25 s ≈ 26.4 min。
+        travelMin = 26.4,
+        logistics_manifest = {
+            cargo = 'frozen_goods',
+            units = 1,
+            weight_kg = 14000,
+            max_weight_kg = 18000,
+            class_limits = { [10] = 18000, [11] = 9000 },
+            hazard = 1,
+            temp_c = -18,
+            quality = 100,
+            -- S6f：交付段 12.89 km ÷ 30 km/h + 装卸 ≈ 25.9 min → par 26；hard = par × 5/3。
+            par_min = 26,
+            hard_limit_min = 44,
+            consignee = 'market',
+        },
+        steps = {
+            {
+                id = 'step_v2r_bind',
+                title = '绑定冷链箱货',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
+                type = 'validator',
+                data = {
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
+                    radius = 20.0,
+                    duration = 3000,
+                    label = '验证冷链箱货',
+                    in_vehicle = true,
+                    validator_id = 'validate_logistics_vehicle',
+                    validator_data = {
+                        allowed_classes = { 10, 11 },
+                        fallback_model = 'benson',
+                        rental_fee_percent = 18,
+                        rental_deposit = 500,
+                    },
+                },
+            },
+            {
+                id = 'step_v2r_load',
+                title = '装载医药冷链',
+                description = '在冷库装载区按 E 键装载温控医药，检查温控机组是否运转。',
+                type = 'interact',
+                data = {
+                    coords = { x = 1000.0, y = -3000.0, z = 6.0 },
+                    radius = 15.0,
+                    duration = 5000,
+                    label = '装载医药冷链...',
+                    in_vehicle = true,
+                    animDict = 'anim@amb@clubhouse@tutorial@bkr_tut_ig3@',
+                    animName = 'machinic_loop_mechandplayer',
+                },
+            },
+            {
+                id = 'step_v2r_deliver',
+                title = '温控运抵佩立托湾',
+                description = '保持 -18°C 驶往佩立托湾诊所。碰撞会破坏温控，收货方按品质扣款。',
+                type = 'validator',
+                data = {
+                    coords = { x = -400.0, y = 6100.0, z = 31.0 },
+                    radius = 12.0,
+                    duration = 2000,
+                    label = '冷链交付校验中...',
+                    in_vehicle = true,
+                    validator_id = 'validate_delivery_arrival',
+                    validator_data = {
+                        destCoords = { x = -400.0, y = 6100.0, z = 31.0 },
+                        use_bound_vehicle = true,
+                    },
+                },
+            },
+            {
+                id = 'step_v2r_unload',
+                title = '冷链签收',
+                description = '车内按 E 键完成温控交接与冷链签收单。',
+                type = 'interact',
+                data = {
+                    coords = { x = -400.0, y = 6100.0, z = 31.0 },
+                    radius = 10.0,
+                    duration = 4000,
+                    label = '冷链签收中...',
+                    in_vehicle = true,
+                    animDict = 'anim@amb@clubhouse@tutorial@bkr_tut_ig3@',
+                    animName = 'machinic_loop_mechandplayer',
+                },
+            },
+        },
+    },
+
+    -- ==========================================================
+    -- 任务 13：专家档 — 危险品专线（需 hazmat 许可）
+    -- ==========================================================
+    {
+        id = 'euro_v2_hazmat',
+        title = '危险品专线 · 化工槽罐',
+        description = '专家货运司机的危险品专线：挂接化工槽罐从港口油库运往桑迪海岸。必须持危险品运输许可。',
+        category = 'logistics',
+        level = 4,
+        logistics_tier = 'expert',
+        conditions = {
+            cooldown_hours = 0,
+            min_license = 'heavy',
+        },
+        vehicle_requirement = {
+            allowed_classes = { 10 },
+            fallback_model = 'phantom',
+            rental_fee_percent = 25,
+            rental_deposit = 1500,
+        },
+        rewards = {
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 18.1 min ≈ $1,131（专家档 ×1.10 另乘）。
+            money = { type = 'bank', min = 1075, max = 1187 },
+            rep = { trucker = 150 },
+        },
+        -- S6f 标定：港口油库 → 桑迪海岸 8.71 km ÷ 30 km/h
+        -- + 交互 18 s + 开销 25 s ≈ 18.1 min。
+        travelMin = 18.1,
+        logistics_manifest = {
+            cargo = 'hazmat_chemicals',
+            units = 1,
+            weight_kg = 28000,
+            max_weight_kg = 32000,
+            class_limits = { [10] = 32000 },
+            hazard = 2,
+            quality = 100,
+            -- S6f：交付段 8.71 km ÷ 30 km/h + 装卸 ≈ 17.6 min → par 18；hard = par × 5/3。
+            par_min = 18,
+            hard_limit_min = 30,
+            consignee = 'market',
+        },
+        entity_tracking = {
+            trailer = {
+                bind_step = 'step_v2h_hook',
+                release_step = 'step_v2h_unload',
+                detach_countdown_sec = 150,
+            },
+            truck = {
+                bind_step = 'step_v2h_bind',
+                require_in_steps = { 'step_v2h_deliver' },
+                exit_countdown_sec = 150,
+            },
+        },
+        steps = {
+            {
+                id = 'step_v2h_bind',
+                title = '绑定危险品拖头',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
+                type = 'validator',
+                data = {
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
+                    radius = 25.0,
+                    duration = 3000,
+                    label = '验证危险品拖头',
+                    in_vehicle = true,
+                    validator_id = 'validate_logistics_vehicle',
+                    validator_data = {
+                        allowed_classes = { 10 },
+                        fallback_model = 'phantom',
+                        rental_fee_percent = 25,
+                        rental_deposit = 1500,
+                    },
+                },
+            },
+            {
+                id = 'step_v2h_hook',
+                title = '挂接化工槽罐',
+                description = '化工槽罐已放置在油库空地。请开车前往并倒车挂接。',
+                type = 'custom_event',
+                data = {
+                    event_name = 'trailer_hooked',
+                    trailer_model = 'tanker2',
+                    spawn_coords = { x = 715.0, y = -2915.0, z = 6.0, heading = 135.0 },
+                    backup_coords = {
+                        { x = 730.0, y = -2915.0, z = 6.0, heading = 135.0 },
+                        { x = 715.0, y = -2930.0, z = 6.0, heading = 135.0 },
+                        { x = 700.0, y = -2915.0, z = 6.0, heading = 135.0 },
+                    },
+                },
+            },
+            {
+                id = 'step_v2h_load',
+                title = '装载危险化学品',
+                description = '保持挂车连接，在装载区按 E 键灌装危险化学品，确认接地与警示标志。',
+                type = 'interact',
+                data = {
+                    coords = { x = 700.0, y = -2900.0, z = 6.0 },
+                    radius = 18.0,
+                    duration = 6000,
+                    label = '灌装危险化学品...',
+                    in_vehicle = true,
+                    animDict = 'anim@amb@clubhouse@tutorial@bkr_tut_ig3@',
+                    animName = 'machinic_loop_mechandplayer',
+                },
+            },
+            {
+                id = 'step_v2h_deliver',
+                title = '运抵桑迪海岸',
+                description = '拖带化工槽罐驶往桑迪海岸。危险品运输碰撞会污染货物，务必平稳驾驶。',
+                type = 'validator',
+                data = {
+                    coords = { x = 1700.0, y = 3200.0, z = 40.0 },
+                    radius = 12.0,
+                    duration = 3000,
+                    label = '危险品交付校验中...',
+                    in_vehicle = true,
+                    validator_id = 'validate_delivery_arrival',
+                    validator_data = {
+                        destCoords = { x = 1700.0, y = 3200.0, z = 40.0 },
+                        use_bound_vehicle = true,
+                        require_trailer = true,
+                    },
+                },
+            },
+            {
+                id = 'step_v2h_unload',
+                title = '脱钩交接危化品',
+                description = '将槽罐驶入绿色卸货区，系统自动脱钩回收。槽罐将在你离开后消失。',
+                type = 'placement',
+                data = {
+                    dropzone = {
+                        relative_to_step = 'step_v2h_deliver',
+                        search_radius = { min = 15, max = 40 },
+                        zone_radius = 15.0,
+                    },
+                    action = 'detach_trailer',
+                    freeze_on_place = true,
+                    invincible_on_place = true,
+                    duration = 6000,
+                    label = '危化品交接中...',
+                    in_vehicle = true,
+                },
+            },
+        },
+    },
+
+    -- ==========================================================
+    -- 任务 14：资深档 — 黑市货源（罚没物资，consignee = police_seized）
+    -- ==========================================================
+    {
+        id = 'euro_v2_blackmarket',
+        title = '黑市货源 · 罚没物资转运',
+        description = '资深货运司机的黑市货源：把罚没物资从港口货场转运到城外仓库。按黑市价结算，但会进入路检关注名单。',
+        category = 'logistics',
+        level = 5,
+        logistics_tier = 'master',
+        -- S6e：只有黑市单允许被劫（另有 consignee=police_seized 的兜底判定）。
+        -- 存量 9 条 + euro_v2_reefer 等 PVE 单不写这个字段 = 默认 false。
+        hijackable = true,
+        conditions = {
+            cooldown_hours = 0,
+            min_license = 'heavy',
+        },
+        vehicle_requirement = {
+            allowed_classes = { 10 },
+            fallback_model = 'phantom',
+            rental_fee_percent = 25,
+            rental_deposit = 1500,
+        },
+        rewards = {
+            -- S6f 重平衡：中技能带中位 3,750 $/h × 23.4 min ≈ $1,463（资深档 ×1.15 另乘；
+            -- police_seized 的 1.5× 黑市价是风险溢价，不进受闸口径）。
+            money = { type = 'bank', min = 1390, max = 1536 },
+            rep = { trucker = 220 },
+        },
+        -- S6f 标定：港口货场 → 城外仓库 11.34 km ÷ 30 km/h
+        -- + 交互 18 s + 开销 25 s ≈ 23.4 min。
+        travelMin = 23.4,
+        logistics_manifest = {
+            cargo = 'seized_goods',
+            units = 1,
+            weight_kg = 18000,
+            max_weight_kg = 22000,
+            class_limits = { [10] = 22000 },
+            hazard = 0,
+            quality = 100,
+            -- S6f：交付段 11.34 km ÷ 30 km/h + 装卸 ≈ 22.8 min → par 23；hard = par × 5/3。
+            par_min = 23,
+            hard_limit_min = 39,
+            consignee = 'police_seized',
+        },
+        entity_tracking = {
+            trailer = {
+                bind_step = 'step_v2b_hook',
+                release_step = 'step_v2b_unload',
+                detach_countdown_sec = 150,
+            },
+            truck = {
+                bind_step = 'step_v2b_bind',
+                require_in_steps = { 'step_v2b_deliver' },
+                exit_countdown_sec = 150,
+            },
+        },
+        steps = {
+            {
+                id = 'step_v2b_bind',
+                title = '绑定黑市拖头',
+                description = '在港口货运总站签到并验证拖头（或在此处租车，取车点在总站车库）',
+                type = 'validator',
+                data = {
+                    coords = { x = TRUCK_DEPOT.x, y = TRUCK_DEPOT.y, z = TRUCK_DEPOT.z },
+                    radius = 25.0,
+                    duration = 3000,
+                    label = '验证黑市拖头',
+                    in_vehicle = true,
+                    validator_id = 'validate_logistics_vehicle',
+                    validator_data = {
+                        allowed_classes = { 10 },
+                        fallback_model = 'phantom',
+                        rental_fee_percent = 25,
+                        rental_deposit = 1500,
+                    },
+                },
+            },
+            {
+                id = 'step_v2b_hook',
+                title = '挂接罚没物资拖车',
+                description = '罚没物资拖车已放置在货场角落。请开车前往并倒车挂接。',
+                type = 'custom_event',
+                data = {
+                    event_name = 'trailer_hooked',
+                    trailer_model = 'trailers3',
+                    spawn_coords = { x = 820.0, y = -3115.0, z = 6.0, heading = 90.0 },
+                    backup_coords = {
+                        { x = 835.0, y = -3115.0, z = 6.0, heading = 90.0 },
+                        { x = 820.0, y = -3130.0, z = 6.0, heading = 90.0 },
+                        { x = 805.0, y = -3115.0, z = 6.0, heading = 90.0 },
+                    },
+                },
+            },
+            {
+                id = 'step_v2b_load',
+                title = '装载罚没物资',
+                description = '车内按 E 键完成罚没物资的铅封与清点，不要留下任何单据。',
+                type = 'interact',
+                data = {
+                    coords = { x = 800.0, y = -3100.0, z = 6.0 },
+                    radius = 15.0,
+                    duration = 6000,
+                    label = '铅封罚没物资...',
+                    in_vehicle = true,
+                    animDict = 'anim@amb@clubhouse@tutorial@bkr_tut_ig3@',
+                    animName = 'machinic_loop_mechandplayer',
+                },
+            },
+            {
+                id = 'step_v2b_deliver',
+                title = '运抵城外仓库',
+                description = '拖带罚没物资驶往城外仓库。小心路检——这批货的终点是警局证物仓。',
+                type = 'validator',
+                data = {
+                    coords = { x = 1700.0, y = 4900.0, z = 42.0 },
+                    radius = 12.0,
+                    duration = 3000,
+                    label = '黑市交付校验中...',
+                    in_vehicle = true,
+                    validator_id = 'validate_delivery_arrival',
+                    validator_data = {
+                        destCoords = { x = 1700.0, y = 4900.0, z = 42.0 },
+                        use_bound_vehicle = true,
+                        require_trailer = true,
+                    },
+                },
+            },
+            {
+                id = 'step_v2b_unload',
+                title = '脱钩交货',
+                description = '将拖车驶入绿色卸货区，系统自动脱钩回收。货会直接进警局证物仓。',
+                type = 'placement',
+                data = {
+                    dropzone = {
+                        relative_to_step = 'step_v2b_deliver',
+                        search_radius = { min = 15, max = 40 },
+                        zone_radius = 15.0,
+                    },
+                    action = 'detach_trailer',
+                    freeze_on_place = true,
+                    invincible_on_place = true,
+                    duration = 6000,
+                    label = '黑市交货中...',
+                    in_vehicle = true,
+                },
+            },
+        },
+    },
+
     -- ==========================================================
     -- 任务 11：多站经停快递 (Lv.1 — 新手入门)
     -- 坐标来源: qb-shops GO Postal HQ (69.09,127.68,79.21) + dream-postal 真实送件点
@@ -1234,11 +1816,28 @@ return {
             rental_deposit = 300,
         },
         rewards = {
-            money = { type = 'bank', min = 60, max = 90 },
-            rep = { trucking = 30 },
+            -- S6f 重平衡：低技能带中位 2,100 $/h × 3.3 min ≈ $116。
+            money = { type = 'bank', min = 110, max = 122 },
+            rep = { trucker = 30 },
+        },
+        -- S6f 标定：三站环线去程 0.64 km + 返程 0.59 km = 1.22 km ÷ 30 km/h
+        -- + 交互 25 s + 开销 25 s ≈ 3.3 min。返程计入 $/h，不计入 par。
+        travelMin = 3.3,
+        logistics_manifest = {
+            cargo = 'parcels',
+            units = 3,
+            weight_kg = 300,
+            max_weight_kg = 3000,
+            class_limits = { [10] = 3000, [11] = 3000 },
+            hazard = 0,
+            quality = 100,
+            -- S6f：交付段（绑定 → Mission Row 第三站）0.64 km ÷ 30 km/h + 三站交互 ≈ 1.6 min → par 2。
+            par_min = 2,
+            hard_limit_min = 4,
+            consignee = 'market',
         },
         logistics_ext = {
-            time_limit_min = 20,
+            time_limit_min = 2,
             early_bonus_pct = 10,
             late_penalty_pct = 5,
             cargo_fragile = false,

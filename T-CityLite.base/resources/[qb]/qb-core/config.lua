@@ -84,17 +84,17 @@ QBConfig.Player.PlayerDefaults = {
             hasRecord = false,
             date = nil
         },
+        -- S4b（#542）：新角色不再默认持有驾照——driver 初始 unclaimed，地面软执法；
+        -- 存量玩家由 core-identity 回填为 grandfathered active。business 幽灵键删除。
         licences = {
-            driver = true,
-            business = false,
+            driver = false,
             weapon = false,
             pilot = false,
             boat = false,
             heavy = false
         },
         cert_status = {
-            driver = 'held',
-            business = 'unclaimed',
+            driver = 'unclaimed',
             weapon = 'unclaimed',
             pilot = 'unclaimed',
             boat = 'unclaimed',

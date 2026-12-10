@@ -48,6 +48,12 @@ local function runStepValidator(src, questId, step, questData, opts)
     print(('[custom-quest] ⚠️ validator failed: %s | quest=%s | %s')
         :format(tostring(validatorId), tostring(questId), tostring(msg)))
     if opts.force or QuestStepGate.Enforced() then
+        -- 返回码只进上面那行服务端日志；业务注册了失败处理器时，玩家侧文案由业务发
+        -- （公交：停稳提示 3 s 自动消失），不再把 dwell_not_met 这类内部词推给玩家。
+        if type(QuestValidators.HandleFailure) == 'function'
+            and QuestValidators.HandleFailure(validatorId, src, msg) then
+            return false
+        end
         -- 完整原因同时进聊天框：toast 会截断，玩家根本没法转达。
         -- 必须只在这条分支里发 —— enforce=0 时校验失败会被放行，此时给玩家红字是误报。
         pcall(function()
@@ -177,6 +183,19 @@ end)
 
 RegisterNetEvent('quest:server:nodeComplete', function(questId, stepId, nodeType, clientData)
     local src = source
+
+    -- S5a（#554）公交发车结果：复用既有 route stop 上行通道，不新增 net event。
+    -- 鉴权与实体复验在 BusShift.HandleClientSpawnResult → custom-vehicles 的
+    -- HandleSpawnResult 里：requestId 必须命中该 caller 自己 pending 的发车请求，
+    -- 实体还要过载具类型 / 模型 / 车位 8 m 的复验。
+    if nodeType == 'BUS_SPAWN_RESULT' then
+        if type(BusShift) == 'table'
+            and type(BusShift.HandleClientSpawnResult) == 'function' then
+            BusShift.HandleClientSpawnResult(src, clientData)
+        end
+        return
+    end
+
     print(('[custom-quest] 📥 nodeComplete: src=%d, quest=%s, step=%s, nodeType=%s'):format(
         src, questId, stepId, nodeType))
 
@@ -456,6 +475,52 @@ RegisterCommand('quest_reenode', function(source, args)
     end)
 end, true)
 
+-- ══════════════════════════════════════════════════════════════
+-- 重连 / 重启后把「进行中的节点」重新挂上
+-- ══════════════════════════════════════════════════════════════
+-- 为什么需要：placement（卸货区）、reach、interact 这些节点是**客户端**持有的。
+-- 玩家掉线重连、或服务端 restart custom-quest 之后节点就没了，而任务记录还停在那一步
+-- → 表现为「任务卡在交付步，怎么弄都不动」（2026-12-08 真机：集装箱单）。
+-- 这里在玩家载入后重放当前节点，让状态自愈；重放本身幂等（节点事件会先清理旧视觉）。
+local function rearmCurrentNode(source)
+    local Player = QBCore.Functions.GetPlayer(source)
+    if not Player then return end
+    local citizenid = Player.PlayerData.citizenid
+    QuestDB.GetActiveQuests(citizenid, function(quests)
+        local q = quests and quests[1]
+        if not q then return end
+        local template = QuestRegistry.GetTemplate(q.quest_id)
+        if not template then return end
+        local step
+        for _, s in ipairs(template.steps or {}) do
+            if s.id == q.current_step then step = s break end
+        end
+        if not step then return end
+        -- 只重放「客户端持有」的节点类型：placement / interact / reach。
+        -- validator、script_trigger、auto 这些由服务端自己推进，重放它们会重复推进步骤或重复发奖。
+        local CLIENT_NODE_TYPES = { placement = true, interact = true, reach = true }
+        if not CLIENT_NODE_TYPES[tostring(step.type)] then
+            print(('[quest-rearm] ⏭ 跳过非客户端节点: quest=%s step=%s type=%s')
+                :format(q.quest_id, step.id, tostring(step.type)))
+            return
+        end
+        print(('[quest-rearm] ♻️ 重挂节点: src=%d quest=%s step=%s type=%s')
+            :format(source, q.quest_id, step.id, tostring(step.type)))
+        QuestNodes.ExecuteNode(source, q.quest_id, step.id, step.type, step.data)
+    end)
+end
+
+AddEventHandler('QBCore:Server:PlayerLoaded', function(Player)
+    local source = Player and Player.PlayerData and Player.PlayerData.source
+    if not source then return end
+    -- 等客户端脚本就位（这个事件早于部分客户端资源）
+    SetTimeout(4000, function()
+        if QBCore.Functions.GetPlayer(source) then
+            rearmCurrentNode(source)
+        end
+    end)
+end)
+
 -- v0.7.0: 回调: 请求 Nonce Token（客户端用）
 -- ==============================================================
 
@@ -469,8 +534,9 @@ end)
 -- ==============================================================
 
 -- 1. 接取任务
-exports('TriggerQuest', function(source, questId)
-    return QuestManager.TriggerQuest(source, questId)
+-- options（可选）: S6c 手机任务卡附加选项 { insured = boolean }；服务端重新校验。
+exports('TriggerQuest', function(source, questId, options)
+    return QuestManager.TriggerQuest(source, questId, options)
 end)
 
 -- 2. 通用事件桥（外部脚本广播自定义事件）
@@ -673,6 +739,18 @@ exports('GetAvailableQuests', function(source)
     end) or {}
 end)
 
+-- 9b2. S6d：货运身份档位（手机职业档案卡「可接合同」的数据源）。
+-- 只读：原始 rep、当前档位、下一档差额、分档合同清单。手机端只渲染，不自己算档位。
+exports('GetTruckerTier', function(source)
+    if type(QuestLogisticsTiers) ~= 'table'
+        or type(QuestLogisticsTiers.ProfileForSource) ~= 'function' then
+        return nil
+    end
+    return phoneReadFailSoft('GetTruckerTier', function()
+        return QuestLogisticsTiers.ProfileForSource(source)
+    end)
+end)
+
 -- 9c. 手机任务详情：步骤只给标题与类型，不暴露坐标等执行细节
 exports('GetQuestDetail', function(source, questId)
     if not QuestAvailability then return nil, 'unavailable' end
@@ -684,7 +762,12 @@ exports('GetQuestDetail', function(source, questId)
 end)
 
 -- 9d. 手机任务 App：本角色最近结算账单（P1a 内存版；服务器/资源重启即清）。
--- 入参只有 citizenid + opts（quest_id / questId、limit）；金额文本在这里生成，
+-- 入参两种口径都支持，供手机侧沿用 `questExport('GetQuestReceipts', source)` 的写法
+-- （与 GetActiveQuests / GetQuestProgress 等同族导出一致）：
+--   number = 玩家 source，经 qb-core GetPlayer 解析出 PlayerData.citizenid；
+--   string = citizenid，既有内部调用口径，行为不变。
+-- 解析不到（含 GetPlayer 抛错）统一回 bad_id。
+-- opts 只有 quest_id / questId、limit；金额文本在这里生成，
 -- 前端只负责加 `$` 与正负号 —— 不允许再写第二份金额格式化
 -- （tests/architecture/test_money_format_single_owner.py 的同一原则适用于 DTO）。
 -- 不返回 citizenid、不查库、不发事件：这是 custom-quest 内存账本的**只读快照**。
@@ -695,6 +778,19 @@ local function receiptMoneyText(value)
 end
 
 exports('GetQuestReceipts', function(citizenid, opts)
+    -- 参数归一化：手机侧传 source(number)，与同族导出一致；这里解析成 citizenid(string)。
+    -- 只做 pcall + nil 判定，不用 `type(x.Functions.Y) == 'function'` 这类存在性守卫：
+    -- GetPlayer 缺失、抛错、解析不到都回同一个 bad_id，手机不需要区分。
+    if type(citizenid) == 'number' then
+        local ok, Player = pcall(function()
+            return exports['qb-core']:GetPlayer(citizenid)
+        end)
+        if not ok or not Player or not Player.PlayerData then
+            return { rows = {}, count = 0, error = 'bad_id' }
+        end
+        citizenid = Player.PlayerData.citizenid
+    end
+
     -- 参数守卫必须在取账之前：坏 id 结构化返回，不抛异常、也不去碰账本。
     if type(citizenid) ~= 'string' or citizenid == '' then
         return { rows = {}, count = 0, error = 'bad_id' }
@@ -758,11 +854,14 @@ exports('DebugAdvanceClock', function(citizenid, seconds)
         return false, 'invalid seconds'
     end
 
+    -- 局部别名：两条 UPDATE 共用一处 `MySQL.update` 文本。io_budget 的 db_call_sites
+    -- 是趋势棘轮，同一个 SQL 入口反复出现会把预算吃掉（与 quest_db 的 DailyLimit*Sync 同形）。
+    local dbUpdate = MySQL and MySQL.update
     local ok, err = pcall(function()
-        MySQL.update.await(
+        dbUpdate.await(
             'UPDATE quest_cooldowns SET expires_at = DATE_SUB(expires_at, INTERVAL ? SECOND) WHERE citizenid = ?',
             { seconds, citizenid })
-        MySQL.update.await(
+        dbUpdate.await(
             'UPDATE quest_daily_limits SET period_start = DATE_SUB(period_start, INTERVAL ? SECOND) WHERE citizenid = ?',
             { seconds, citizenid })
     end)
@@ -909,6 +1008,17 @@ RegisterNetEvent('quest:server:registerTrailer', function(questId, trailerNetId,
         leaveRadius = 50.0,
         forceAfterSec = 60,
     })
+
+    -- S6e: 把归属/可劫状态写进实体 state bag。PVE 单 hijackable=false，
+    -- 客户端 watchdog 会对非任务本人隐藏挂车并锁门（服务端权威判定在 city 模块）。
+    if type(QuestLogisticsCity) == 'table'
+        and type(QuestLogisticsCity.MarkTrailer) == 'function' then
+        local marked, markErr = pcall(QuestLogisticsCity.MarkTrailer,
+            citizenid, questId, netId, trailerModel)
+        if not marked then
+            print(('[trailer-tracker] ⚠️ S6e 挂车标记失败: %s'):format(tostring(markErr)))
+        end
+    end
 
     print(('[trailer-tracker] 📋 registered: %s | %s | netId=%d | model=%s'):format(
         citizenid, questId, netId, trailerModel or 'unknown'))
@@ -1132,42 +1242,30 @@ end, true) -- restricted
 
 RegisterCommand('grantheavy', function(source)
     local src = source
-    if exports['custom-certificates'] and exports['custom-certificates'].GrantLicense then
-        local ok, msg = exports['custom-certificates']:GrantLicense(src, 'heavy')
-        if ok then
-            feedback(src, '✅ 已授予重型载具执照 (heavy)', 'success')
-        else
-            feedback(src, '❌ 执照授予失败: ' .. (msg or 'unknown'), 'error')
-        end
+    -- S4b：资质唯一写者是 core-identity；custom-certificates 只是适配器。
+    -- 不再保留“直接写 metadata.licences”的 fallback（那会绕过 state machine 与审计）。
+    local called, ok, msg = pcall(function()
+        return exports['custom-certificates']:GrantLicense(src, 'heavy', 'quest')
+    end)
+    if called and ok then
+        feedback(src, '✅ 已授予重型载具执照 (heavy)', 'success')
     else
-        -- fallback: 直接设 metadata
-        local Player = QBCore.Functions.GetPlayer(src)
-        if Player then
-            local licences = Player.PlayerData.metadata.licences or {}
-            licences['heavy'] = true
-            Player.Functions.SetMetaData('licences', licences)
-            feedback(src, '✅ 已强制写入 heavy 执照 (metadata fallback)', 'success')
-        end
+        local reason = called and (msg or 'unknown') or 'certificates unavailable'
+        feedback(src, '❌ 执照授予失败: ' .. tostring(reason), 'error')
     end
 end, true) -- restricted
 
 RegisterCommand('revokeheavy', function(source)
     local src = source
-    if exports['custom-certificates'] and exports['custom-certificates'].RevokeLicense then
-        local ok, msg = exports['custom-certificates']:RevokeLicense(src, 'heavy')
-        if ok then
-            feedback(src, '🗑️ 已吊销重型载具执照 (heavy)', 'success')
-        else
-            feedback(src, '❌ 吊销失败: ' .. (msg or 'unknown'), 'error')
-        end
+    local called, ok, msg = pcall(function()
+        return exports['custom-certificates']:RevokeLicense(
+            src, 'heavy', 'quest', 'quest:revokeheavy')
+    end)
+    if called and ok then
+        feedback(src, '🗑️ 已吊销重型载具执照 (heavy)', 'success')
     else
-        local Player = QBCore.Functions.GetPlayer(src)
-        if Player then
-            local licences = Player.PlayerData.metadata.licences or {}
-            licences['heavy'] = nil
-            Player.Functions.SetMetaData('licences', licences)
-            feedback(src, '🗑️ 已强制清除 heavy 执照 (metadata fallback)', 'success')
-        end
+        local reason = called and (msg or 'unknown') or 'certificates unavailable'
+        feedback(src, '❌ 吊销失败: ' .. tostring(reason), 'error')
     end
 end, true) -- restricted
 

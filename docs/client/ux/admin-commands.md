@@ -14,7 +14,7 @@ review_by: 2027-02-28
 
 # 管理员命令清单
 
-共 **358** 条命令。`权限` 列是扫描器从调用里读到的判定；`—` 表示没读到（**新命令默认不该是 `—`**）。
+共 **385** 条命令。`权限` 列是扫描器从调用里读到的判定；`—` 表示没读到（**新命令默认不该是 `—`**）。
 
 > 本表**只记身份**（命令名 + 所属资源 + API + 权限），不记 `文件:行号`：行号是派生数据，改一行注释就会漂移，而它一漂移闸门就红 —— 一天里为此多跑三次 CI。需要定位时用 `rg` 现场查。
 
@@ -26,11 +26,11 @@ review_by: 2027-02-28
 
 | 权限来源 | 命令数 |
 |---|---|
-| — | 162 |
-| QBCore | 107 |
-| restricted=true | 44 |
-| job/gang 判定 | 35 |
-| handler 内判定 | 10 |
+| — | 167 |
+| QBCore | 117 |
+| restricted=true | 56 |
+| job/gang 判定 | 33 |
+| handler 内判定 | 12 |
 
 ## 按资源分组
 
@@ -75,6 +75,30 @@ review_by: 2027-02-28
 | `testslide` | RegisterCommand | — |
 | `tpgates` | RegisterCommand | — |
 
+### core-identity
+
+| 命令 | API | 权限 |
+|---|---|---|
+| `citybudget` | QBCore.Commands.Add | QBCore: user |
+| `identity_backfill` | RegisterCommand | restricted=true |
+| `identity_office_appoint` | QBCore.Commands.Add | QBCore: admin |
+| `identity_office_list` | QBCore.Commands.Add | QBCore: admin |
+| `identity_office_reinstate` | QBCore.Commands.Add | QBCore: admin |
+| `identity_office_remove` | QBCore.Commands.Add | QBCore: admin |
+| `identity_office_suspend` | QBCore.Commands.Add | QBCore: admin |
+| `identity_org_add` | RegisterCommand | restricted=true |
+| `identity_org_list` | RegisterCommand | restricted=true |
+| `identity_org_remove` | RegisterCommand | restricted=true |
+| `identity_qual_grant` | RegisterCommand | restricted=true |
+| `identity_qual_list` | RegisterCommand | restricted=true |
+| `identity_qual_reinstate` | RegisterCommand | restricted=true |
+| `identity_qual_revoke` | RegisterCommand | restricted=true |
+| `identity_qual_suspend` | RegisterCommand | restricted=true |
+| `identity_skill_backfill` | RegisterCommand | restricted=true |
+| `identity_status` | RegisterCommand | restricted=true |
+| `setoffice` | QBCore.Commands.Add | QBCore: admin |
+| `treasury` | QBCore.Commands.Add | QBCore: user |
+
 ### custom-admin
 
 | 命令 | API | 权限 |
@@ -92,6 +116,7 @@ review_by: 2027-02-28
 | `revokemelicense` | QBCore.Commands.Add | QBCore: admin |
 | `suspendlicense` | QBCore.Commands.Add | handler 内判定: canUseLicenseTool |
 | `tccops` | QBCore.Commands.Add | QBCore: admin |
+| `tpwp` | QBCore.Commands.Add | QBCore: user |
 
 ### custom-agent-client
 
@@ -147,6 +172,12 @@ review_by: 2027-02-28
 |---|---|---|
 | `agentapprove` | RegisterCommand | handler 内判定: IsPlayerAceAllowed |
 
+### custom-flight-school
+
+| 命令 | API | 权限 |
+|---|---|---|
+| `flighttest` | QBCore.Commands.Add | QBCore: user |
+
 ### custom-industry
 
 | 命令 | API | 权限 |
@@ -155,6 +186,7 @@ review_by: 2027-02-28
 | `industry_setphase` | RegisterCommand | restricted=true |
 | `industry_settle` | RegisterCommand | restricted=true |
 | `orgbuild` | QBCore.Commands.Add | QBCore: user |
+| `orgcycle` | RegisterCommand | restricted=true |
 | `orgfacility` | QBCore.Commands.Add | handler 内判定: HasPermission |
 | `orgfund` | QBCore.Commands.Add | handler 内判定: HasPermission |
 | `orgfunddeposit` | QBCore.Commands.Add | QBCore: user |
@@ -242,12 +274,12 @@ review_by: 2027-02-28
 | `clearcasings` | QBCore.Commands.Add | job/gang 判定 |
 | `coroner` | RegisterCommand | — |
 | `cuff` | QBCore.Commands.Add | job/gang 判定 |
-| `depot` | QBCore.Commands.Add | job/gang 判定 |
+| `depot` | QBCore.Commands.Add | handler 内判定: PolicePolicy.Can |
 | `escort` | QBCore.Commands.Add | — |
 | `fine` | QBCore.Commands.Add | job/gang 判定 |
 | `flagplate` | QBCore.Commands.Add | job/gang 判定 |
 | `grantlicense` | QBCore.Commands.Add | job/gang 判定 |
-| `impound` | QBCore.Commands.Add | job/gang 判定 |
+| `impound` | QBCore.Commands.Add | handler 内判定: PolicePolicy.Can |
 | `impoundnear` | QBCore.Commands.Add | QBCore: admin |
 | `impoundplayer` | QBCore.Commands.Add | QBCore: admin |
 | `lockdown` | RegisterCommand | — |
@@ -292,9 +324,13 @@ review_by: 2027-02-28
 | 命令 | API | 权限 |
 |---|---|---|
 | `abandonquest` | RegisterCommand | restricted=true |
+| `bus_bay_here` | RegisterCommand | — |
 | `debugquest` | RegisterCommand | restricted=true |
+| `dockhere` | RegisterCommand | — |
+| `docklist` | RegisterCommand | — |
 | `getpos` | RegisterCommand | — |
 | `grantheavy` | RegisterCommand | restricted=true |
+| `hijackcargo` | RegisterCommand | — |
 | `listquests` | RegisterCommand | restricted=true |
 | `quest` | RegisterCommand | — |
 | `quest_client_test` | RegisterCommand | — |
@@ -312,6 +348,7 @@ review_by: 2027-02-28
 | `savepos` | RegisterCommand | — |
 | `startquest` | RegisterCommand | restricted=true |
 | `testplacement` | RegisterCommand | — |
+| `transfercargo` | RegisterCommand | — |
 
 ### custom-storage
 

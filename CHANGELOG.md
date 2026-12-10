@@ -4,7 +4,7 @@ type: meta
 status: active
 system: meta
 owner: hermes
-updated: 2026-12-05
+updated: 2026-12-09
 review_by: 2027-04-30
 ---
 
@@ -19,7 +19,424 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(tools): 产业仿真器跨季度重建设施（Q2 起不再恒零）+ 52 周回归用例（#425）
+  - `tools/dev/industry_sim/run_sim.py`：`ctx` 增加 `has_facility`（以 `Facility.Get` 为准）与
+    `facility_cost`；非 idle 策略在设施行被季度结算删掉后自动重建并补回首工位，
+    ref 带季度号（幂等 + 可复现）。
+  - 新增 `test_quarters_rebuild_and_keep_revenue`：52 周 × steady/max/hoard 每季度 revenue > 0，
+    idle 作对照允许 0。
+- fix(industry): 周期推进失败可见 —— 节流日志 + `cycle.tick_failed` 审计 + `/orgcycle`（#426）
+  - `cycle.lua` 新增 `recordTickFailure`：按 (reason, cycle_no, phase, season_no) 四元组 60 秒节流，
+    换任一维度立刻重开；payload 只有这四个排查字段。
+  - `production.lua` 心跳把 `SettleAll` 也包 pcall，异常不再打死线程。
+  - `commands_cycle.lua` 新增 `/orgcycle`（restricted + source==0 双闸），9 个字段读自 `IndustryCycle.Current()`。
+- **Added（#428）**：产业快照新增只读 `season` / `quarter`（两时钟状态；单时钟省略），手机产业 App 顶部季节条渲染季节名、距季末倒计时、产/价/配额倍率、季度进度与冬季提示。
+- fix(phone): 市政厅 App 查询失败时不再给「1 号窗口」错误引导（冷审 #644 P1）
+  - `CityHall.svelte`：`snapshot == null && error` 时只出错误条，不再同时渲染「暂未查到本人身份登记，请前往市政厅 1 号窗口核对」。
+  - NUI：harness 新增 `cityhallFail`（success=false 模拟 no_response/timeout），补一条失败态场景；`目录编号` 断言改为「编号必须与自己的标签同键」。
+- **手机产业 App 建设施入口（#427）**：未建厂快照返回 `facility={built=false,buildCost,buildBlocked}`，新增 `BuildIndustryFacility` 导出（薄包装 `Facility.Build`）；手机动作只发 `orgId`+`facilityType`，前端无设施态渲染建设卡片。
+- test(phone): 拖车费直扣出口离线用例（#643）
+- fix(industry): 起跑金只发给本季度有销售额或结算前有设施的 org，津贴按 `industry_quarter_stipend_cap` 封顶（#424）
+- feat(identity): S9b 航校考试闭环 + HUD（#653，PR #657）
+  - 新资源 `T-CityLite.base/resources/[custom]/custom-flight-school`：`/flighttest` 报名/收费/教练机/独立 bucket/服务端 1s 采样/通过发照/失败清理。
+  - core-identity Bus 增加 ExamStart/ExamCheckpoint/ExamAbort/ExamGet；客户端只画检查点/降落圈/HUD，不判定。
+  - `qb-cityhall` 在 `pilot_exam_required=1` 时对首次 pilot 扣费前拒绝并指向航校；默认 0 不变。
+- feat(phone): S8b 新身份投影显示（#546，PR #655）
+  - `PhoneIdentity` 增加 class/office/orgs/quals；`OFFICE_ROLE` 映射 security/legal/administration/treasury；JobBoard 市长发布改 office-first，MDT 显示 agency/rank。
+  - Web JobBoard/PoliceMDT 显示新字段；构建产物 `index-B6y546oy.js` / `index-cmrssnRw.css`；NUI 54 passed。
+- feat(identity): S9a 飞行员首次发照考试服务端基础（#653，PR #654）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/server/exam.lua` 与 `T-CityLite.base/resources/[system]/core-identity/config/exam.lua`：内存会话、检查点/时间窗/降落判定、审计。
+  - `pilot_exam_required` 默认 0；flag=1 时首次 `air.fixed` 要求 `exam:` evidence，补卡/恢复不拦，admin issuer 旁路。
+  - `/givemelicense` 显式 `admin:` issuer，避免闸门挡住管理员。
+- feat(identity): S7 法律 / 行政 / 财政分支（#545）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/config/legal.lua`（court 复用
+    `courthouse` job 组织、DA 新建 agency org）、
+    `T-CityLite.base/resources/[system]/core-identity/config/administration.lua`
+    （city job 组织 + `Config.Budget` 单笔 $50k / 日 $200k）、
+    `T-CityLite.base/resources/[system]/core-identity/config/treasury.lua`（treasury agency）；
+    `Config.QuaidCatalog` 增加 `bar=permit`。
+  - `Can()` 增加 `affiliation={org_id}` 规则与 `orgs` actor 视图；登记
+    `justice.charge` / `justice.warrant.issue` / `justice.bail` / `legal.defend` /
+    `city.budget.spend` / `treasury.audit` / `treasury.rate.set`（策略表 9 → 16 verb）。
+  - `T-CityLite.base/resources/[system]/core-identity/server/office.lua` 增加
+    `BackfillCivilOffices()`（`job=judge → court`、`job=mayor → city`，
+    ref `s7:backfill:<cid>`）与 court 任命的 `bar` 自动 suspend（Q5=A fail-closed）。
+  - `T-CityLite.base/resources/[custom]/custom-justice` 的 `/trial` 改用
+    `Can('justice.sentence')`、律师接案改用 `Can('legal.defend')`；法律动作经
+    `Bus.Identity.RecordLegalAction` 回 core-identity 写 `authority_audit`
+    （office 快照，无 PII）。
+  - 市长预算 `T-CityLite.base/resources/[system]/core-identity/server/administration.lua`
+    + `/citybudget`；qb-core 增加 `CityTreasurySpend` 转发（仍只调 `City.Spend`，
+    不新增余额写路径）；admin `/cityfund` 保持旁路，不占市长日额度。
+  - 财政 `T-CityLite.base/resources/[system]/core-identity/server/treasury.lua`
+    + `/treasury`：`audit` 只读；`rate` 只写
+    `world_state(region_id='state', state_key='treasury_rate')` + 审计，不写
+    `bank_accounts`；费率不自动改利息。
+  - 测试：`test_identity_legal.py` / `test_identity_administration.py` + 两个 Lua 探针；
+    S6 的 Can/office 探针同步到 16 verb 与 agency 种子 4。
+- feat(identity): S6 公职 office + 安全分支（#544，PR #648）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/config/agencies.lua`（LSPD/LSSD/FIB、rank ladder、RegionJurisdiction、FIB legal_basis）
+    与 `T-CityLite.base/resources/[system]/core-identity/server/office.lua`（appoint/suspend/reinstate/remove/expire、org 绑定、成员桥、duty 缓存）。
+  - `metadata.identity.office` 投影；`authority_audit` 记录 office 变更（无 PII）。
+  - `custom-police` 的 arrest/cite/search/impound/evidence 五个服务端 verb 迁到 `Can()`；
+    `not_policy` fail-closed，只有 identity 服务不可用才回退 legacy。
+  - `/setoffice` 与 `identity_office_*` 控制台命令；现有 `job=police` 启动回填 LSPD office（幂等）。
+  - 真机取证：22 methods、agency 种子 2、office 回填 2、状态机 suspend/reinstate/remove/reappoint、
+    duty 缓存、0 SCRIPT ERROR；测试 2252 passed / 19 skipped。
+- docs(agent): 多 agent 拓扑定稿（B 方案）+ 圣诞冲刺范围冻结
+  - 新增 `docs/engineering/multi-agent-topology.md`：1 编排 + 2 写 + 2 读 + 值守；五条硬规则
+    （契约先行 / 写者互斥 / 审查换上下文 / 证据即完成 / 真机单窗口）、每日节拍、四条业务线跑法。
+  - 新增 `docs/plan/2026-12-christmas-sprint.md`：目标 2026-12-25 开服；Must 12 条（逐条带现状证据）、
+    Nice/After、六阶段出口闸门、调研交叉核对与拍板记录。
+  - 新增 `.claude/agents/{reviewer,security-auditor,ops-auditor}.md`：冷启动审查者（只读 diff）、
+    七项安全审计、开服/备份/日志只读复核。
+  - 新增 `tools/dev/agent_run.sh`：起 Writer（从注册表修 `ANTHROPIC_*`、剥掉模型标签、worktree 隔离、
+    stream-json 落盘到 `.hermes/runs/`）。
+  - 新增 `tools/dev/nightly_audit.py`：夜间只读审计（架构闸门 + 交付检查 + 开服就绪），产出 md 报告到
+    `.hermes/reports/`；本机实测整轮 5 分 37 秒（309.2s / 10.8s / 16.8s，全绿）。
+  - 新增 `docs/engineering/templates/multi-agent-task.md`：Writer 任务书模板（范围/文件集/契约/验收/禁止）。
+  - 补充 §8 会话规程：一个切片走完的八步（起片→任务书→冲突检查→起 Writer→读 stream→冷审→
+    独立复跑+反向注入→PR/merge/清理）、五条会话卫生规则、四种必须请示的情况；§3 管时间、§8 管会话，冲突以 §8 为准。- fix(identity): S5 日配额在到达上限后仍返回成功（真机/真库探针发现）
+  - `identity_skill_usage` 的 `ON DUPLICATE KEY UPDATE` 在 no-op 时驱动可能返回
+    affectedRows=1（CLIENT_FOUND_ROWS），`Consume` 把超限误判成成功。
+  - 改为「条件 UPDATE → INSERT IGNORE → 再试一次 UPDATE」，只有真正改了 units 才成功；
+    超限返回 `daily_limit` 且 units 不增加。
+  - 探针与反向注入同步到新 SQL 形状。
+- feat(identity): S5 平民技能门禁 + 每日产出配额（#543，core）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/server/skill_gate.lua`：
+    `Check` 按 `IdentityQualification.Get` 判断 active（missing/suspended/revoked 拒绝）；
+    `Consume` 用 `identity_skill_usage` 的一条原子 UPSERT 扣当天配额，条件
+    `units + VALUES(units) <= limit` 写在 SQL 里，超限不增加（affectedRows=0 即
+    `daily_limit`）；`Usage` 读当天用量；`BackfillMiners` 给 `job.name='miner'`
+    且没有 mining 行的角色授予 `mining`（issuer `migration:s5` / evidence `s5:backfill`），
+    幂等、可重跑、审计只放计数。
+  - `Config.SkillDailyLimits`：采矿 300 单位/日、冶炼 150 单位/日（Q2=A），
+    convar `mining_daily_ore` / `mining_daily_bar` 可覆盖；配额由 DB 派生，跨重启不清零。
+  - 策略表新增 `skill.mining`；`Bus.Identity` 新增 `Can` / `SkillUsage` /
+    `SkillConsume`；控制台新增 `identity_skill_backfill`。
+  - 迁移 `T-CityLite.base/migrations/v4.13_identity_skill_usage.sql` 只建
+    `identity_skill_usage`（主键 citizenid + skill_id + day），fixture 与
+    `service_contracts.json` 同步。
+- feat(mining): S5 采矿/冶炼改技能门禁（#543，adapters）
+  - `custom-mining` 删除 `job.name == 'miner'` 硬门禁：采矿、冶炼与配方回调统一走
+    `exports['core-identity']:service_identity_Can(src, 'skill.mining', ...)`，
+    调用失败 fail closed；产出/冶炼前按单位扣 `mining.ore` / `mining.bar` 日配额，
+    超限不产出、不扣原料。
+  - `custom-industry` 的 `mining_co` 白名单改为 `kind='org'`：identity 明确回答
+    不是成员即拒绝，不回退 job；cartel 保留 gang 回退；identity 服务不可用时
+    保留 S3 的 outage 兼容（只认配置里显式登记的 legacy `name`）。
+  - 文案改为「需要采矿技能」，新增采矿/冶炼配额提示；探针
+    `test_identity_skill_gate.py` + 四条反向注入覆盖门禁、配额持久化、
+    上限条件与 industry 回退。
+- fix(identity): 在线玩家 metadata.identity 在启动/自动重连时为空（S4b 真机取证）
+  - `IdentityProjection.Apply` 不再只认 `type(SetMetaData) == 'function'`：qb-core 跨资源的
+    `Player.Functions.SetMetaData` 是带 `__call` 的代理表，旧守卫直接 `no_setmetadata`，
+    真机投影从未写入。改为接受 callable table。
+  - `ApplyOrgProjection` 不再读本地 `PlayerData` 快照二次写 `identity`：跨资源快照是旧的，
+    会把刚写入的 `version/quals/licences` 覆盖成只剩 `orgs`。现在资质 + 组织合并成一次写。
+  - core-identity 启动 3 秒后对在线玩家补跑 `EnsurePlayer`（客户端自动重连可能早于
+    `QBCore:Server:PlayerLoaded`；`onResourceStart` 对自身资源不可靠）。
+  - 探针新增 callable-table + 本地快照不更新的回归用例（4 条），静态闸门禁止
+    `AddEventHandler('onResourceStart')` 补偿路径。
+- fix(shops): 购买回包复验武器许可，关掉吊销后仍可购买的窗口
+  - `T-CityLite.base/resources/[qb]/qb-inventory/server/functions.lua` 的 `SetupShopItems`
+    把 `item.requiredLicense` 复制进 `RegisteredShops` 的商品条目，购买回包因此能拿到资质要求
+  - `T-CityLite.base/resources/[qb]/qb-inventory/server/main.lua` 的 `attemptPurchase`
+    在 slot/数量/CanAddItem 之后、扣钱之前复核：`metadata.identity.quals.weapon.status == 'active'`
+    才放行；无投影才回退 `cert_status.weapon == 'held'` 或 `licences.weapon == true`。
+    拒绝时通知 `Weapon license required`，不扣钱
+  - 探针 `tests/unit/layer3_business/test_inventory_guards.py` 新增购买回包用例
+    （unclaimed/suspended/revoked 拒绝，active/legacy held/无限制商品放行）与反向注入
+- feat(identity): S4b 资质生命周期统一（#542 剩余，core）
+  - 新增 `T-CityLite.base/resources/[system]/core-identity/server/qualification.lua`：
+    纯函数 `NormalizeRef` / `PlanTransition`（显式 `TRANSITIONS` 表）/
+    `EffectiveStatus` / `ProjectLegacyMetadata` + DB 服务 `Get` / `List` /
+    `Grant` / `Suspend` / `Revoke` / `Reinstate` / `ExpireDue`。`revoked → active`
+    只能 reinstate（新 ref + issuer + evidence）；grant 的 `ON DUPLICATE KEY
+    UPDATE` 不修改 ref；同一 ref 重复提交返回 `duplicate`，不同目标返回
+    `ref_conflict`
+  - 过期读时判定用 DB `NOW()`；每日 reconcile 把 `active/suspended` 到期行落
+    `expired`（`suspended + 过期` 按 `expired` 处理），审计只写一条计数汇总。
+    `metadata.identity` 投影同时派生 `licences` / `cert_status`
+  - `Bus.Identity` 增加 `GetQualification` / `ListQualifications` /
+    `GrantQualification` / `SuspendQualification` / `RevokeQualification` /
+    `ReinstateQualification`；控制台命令 `identity_qual_list/grant/suspend/
+    revoke/reinstate`；迁移 `v4.12_identity_qualification.sql` 只加
+    `(status, expires_at)` 索引（`CREATE INDEX IF NOT EXISTS`，可连跑两次）
+  - 闸门：`T-CityLite.base/tests/unit/layer3_business/test_identity_qualification.py`
+    + `T-CityLite.base/tests/unit/layer3_business/fixtures/identity_qualification_probe.lua`
+    （状态机全矩阵、ref 幂等/冲突、过期读时、投影等价、审计不含 citizenid）
+- refactor(identity): S4b 适配器 / 默认值 / 执行点（#542 剩余，adapters）
+  - `custom-certificates` 改成 identity 适配器：`SetLicenseStatus` 映射到
+    Grant/Suspend/Revoke；`ReinstateLicense` 生成新 ref 并带 issuer/evidence；
+    读路径先读 `metadata.identity.quals`，未投影才回退 legacy；不再写
+    `metadata.licences` / `cert_status`。`CanDriveVehicleClass` 航空改读
+    `air.fixed` / `air.rotary`
+  - `custom-career` 的 `AddPlayerCert` / `RemovePlayerCert` 改调 identity；
+    `GetPlayerIdentity` 用 `ListQualifications` 映射回 cert id；停止写
+    `players.certs` 与 `licences`；删除 pilot 隐式送 driver
+  - `custom-quest` 的 `/grantheavy`、`/revokeheavy` 删除 metadata fallback；
+    `custom-documents` 删除 `business` 查验/标签并改读 identity 投影
+  - 默认值：`QBShared.StarterItems` 删 `driver_license`；qb-core 默认
+    `driver=false` / `cert_status.driver='unclaimed'`，删除 `business` 两个键
+  - 执行点：qb-garages / qb-vehicleshop 地面软执法（unclaimed 放行，
+    suspended/revoked/expired 拒绝；航空要求 air.* active）；
+    qb-shops 武器购买要求 `weapon=active`
+  - 反向注入：revoked→active / 删 ref 重复检查 / 投影读 players.certs /
+    unclaimed 当拒绝 / 武器不检查 weapon，五条均实际跑红后还原
+
+- feat(org): S3 组织实体与多归属（#541）
+  - 新增 `identity_org` / `identity_org_member`（`v4.11_identity_org.sql`，只
+    `CREATE TABLE IF NOT EXISTS`，可连跑两次）：`job_name` / `gang_name` 各自 UNIQUE
+    作为 job/gang → org 的唯一映射；成员表用 `active_primary` 生成列 +
+    `UNIQUE(citizenid, active_primary)` 由 DB 兜底「一个玩家最多一个 active 主职」
+  - 组织种子放 `T-CityLite.base/resources/[system]/core-identity/config/orgs.lua`：2026-12-08 实测 19 个 job 组织
+    （覆盖 21 个 job 名，lscustoms 有 mechanic / mechanic2 / mechanic3）+ 6 个帮派
+    = 25 条；D12 正文的「21」是 job 名数，测试真读 custom-career 配置逐条防漂移
+  - 启动时幂等 upsert 组织种子 + 分页回填每个角色的 job/gang 成员行；qb-core 仍是
+    job/gang 唯一写者，identity 只监听 `QBCore:Server:OnJobUpdate` / `OnGangUpdate`
+    镜像成员（不改 qb-management）；重新入职换新 `ref`，`left` 不删行
+  - `Bus.Identity` 增加 `GetOrgMembership` / `ListMemberships` / `SyncMember`；
+    `metadata.identity.orgs` 投影主职在前；控制台 `identity_org_add` /
+    `identity_org_remove` / `identity_org_list`
+  - custom-storage / custom-industry 先调 `service_identity_GetOrgMembership`，
+    未命中/服务未就绪/调用失败回退原 config 判定（identity 的 deny 不是硬拒绝）
+  - 闸门：`tests/unit/layer3_business/test_identity_org.py`（纯函数探针、迁移契约、
+    种子漂移、读者命中/回退、四类反向注入）
+- fix(cert): 证书授予先扣费后授权 + 吊销不可自助买回（#542 S4a）
+  - `custom-certificates:GrantLicense`：`held` 返回 `already_held`；`suspended/revoked`
+    返回 `license_<status>_use_reinstate` 且不改状态（恢复只走 `ReinstateLicense`）；
+    `IssueCertificate` 的 `unclaimed → held` 写入失败不再返回成功
+  - `qb-cityhall:server:requestId`：证件申领改为「状态校验 → 扣费 → 发物 → 授权」；
+    revoked/suspended 在扣费前拒绝；AddItem 失败退款；GrantLicense 失败先 RemoveItem 退物再退款；
+    held 补办不再重复 GrantLicense（原来第二次必然 `already_held` 并打错误日志）
+  - 探针：新增 `T-CityLite.base/tests/unit/layer3_business/fixtures/cert_grant_probe.lua`，
+    扩展 `T-CityLite.base/tests/unit/layer3_business/fixtures/cityhall_probe.lua`；
+    用例 `T-CityLite.base/tests/unit/layer3_business/test_cert_grant_paths.py`
+  - 反向注入：扣费移回授权之后 / GrantLicense 放行 revoked / 去掉 AddItem 失败退款，三种改法均红
+
+- feat(identity): S1 统一身份真相与授权审计（#539）
+  - 新增 `[system]/core-identity`：建 `identity_office` / `identity_qualification` /
+    `authority_audit` 三张表（`v4.10_identity_core.sql` 只 `CREATE TABLE IF NOT EXISTS`，
+    可连跑两次；`ref` 全唯一，office 用 `active_branch` 生成列兜底「每分支最多一个 active」）
+  - 从 `metadata.cert_status` / `metadata.licences` 幂等回填资质（D9）：
+    `driver→drive.light`、`heavy→drive.heavy`、`pilot→air.fixed`、`boat/weapon/hazmat` 原键映射；
+    `held→active`、`unclaimed` 不建行、`suspended/revoked` 原样；`business` 幽灵键不回填；
+    `driver` 标 `grandfathered=1`。`identity_office` 建表但 0 行（D8）
+  - 登录/资源 restart 写 `metadata.identity` 投影；legacy 与新表的 qualification 差异写
+    `authority_audit`（D10，只记录不修正）；控制台 `identity_backfill` / `identity_status`
+  - 注册 `Bus.Identity`（`Get` / `Mode`，只读），S2 的 `Can()` 与后续切片从这里取身份；
+    `server.cfg.template` 同步 `exec configs/modules/identity.cfg`
+  - 行为不变：`identity_authority_mode` 默认 `off`，旧判定一个都不改
+  - 闸门：`tests/unit/layer3_business/test_identity_core.py`（纯函数探针 + 迁移/边界静态契约）、
+    FIT-02 owner 登记（core-identity → `identity_*` / `authority_audit`）
+
+- feat(quest): 欧卡接单/验车集中到「港口货运总站」+ 新建大车车库 `porttruckdepot`
+  - 8 条港口任务（钢材/重载/油罐/集装箱/冷藏/冷链 v2/危化/黑市）的首步改为引用常量
+    `TRUCK_DEPOT = (900, -3150, 5.0)`，对标「出租车从出租车公司出发 / 公交从总站出发」；
+    装货步仍是各货主货场坐标，不会出现「接完单开 9 km 去装货」
+  - 车行（运车）、伐木场（原木）、市区工场（超大件）、GO Postal（快递）保留各自场站 ——
+    它们本来就是不同公司
+  - 新增 qb-garages 车库 `porttruckdepot`：`type='public'`（**不是 `depot`** ——
+    qb-garages 的 `depot` 是扣押场，只列 `depotprice > 0` 的车）+ `category=rig` +
+    `requiredLicense='heavy'`，3 个车位沿 Buccaneer Way 西侧路肩（车头朝北），
+    取车点距签到场 12.5 m；坐标经车辆节点图核对（3.0–12.5 m、高差 ≤0.03 m）
+  - 护栏 `tests/architecture/test_euro_depot.py`：任务起点被写死 / 别的场站被一起搬走 /
+    车库缺 heavy 执照 / 车位离取车点超过 60 m，四种注入必红
+  - 文档 §14 记录口径与车库字段依据
+
+- fix(quest): 欧卡坐标全面审计（68 点）—— 每个卸货点都必须能回答「这里为什么能停半挂」
+  - 新增 `tools/dev/audit_euro_coords.py`：用 GTA V 车辆节点图（21.2 万节点）逐点核对
+    三条硬规则 —— 60 m 内有道路节点 / 最近节点不在水上 / 与路面高差 ≤ 18 m；
+    结果入库 `tests/architecture/fixtures/euro_coord_audit.json`（68 点全部 ✅）
+  - 修掉 3 个没有语义支撑的目的地：`Chumash 海滨仓库`(-3100,2800) 坐标在**海里**（最近节点
+    z=0）、`Zancudo River 仓库`(-1500,3800) 最近道路节点在 358 m 外、`Tongva Hills 水坝工地`
+    (1600,100,80) 在峡谷底部（最近路 75 m 外、高差 91 m）→ 换成 `Paleto 消防站后场`(-380,6045,30.5)
+  - 护栏 `tests/architecture/test_euro_coord_audit.py`：新增目的地没进审计表 / 泊位坐标与
+    审计表漂移 / 海里的坐标被加回地址池，三种注入必红
+
+- feat(admin): `/tpwp` —— 地图标点一键传送（管理员），带车、逐 25 m 下降找地面 ——
+  qb-core 自带的 `/tpm` 注册成 restricted 命令，本机没配 ACE principal 时**静默不存在**
+  （玩家只看到「命令没反应」），且只认标点、没有坐标入口、找不到地面时把人丢在原地不报错。
+  新的 `/tpwp [x y z]`：服务端判权（admin/god）+ 审计，客户端读 `GetFirstBlipInfoId(8)`，
+  逐 25 m 下降用 `GetGroundZFor_3dCoord` 找地面（找不到就**留在原地**并报错，不丢虚空），
+  车上传送冻结载具；返回「带车/步行 + 距离」。
+  护栏 `tests/unit/layer3_business/test_admin_tp_waypoint.py`：判权缺失 / 不找地面 /
+  客户端文件没进 manifest 三种注入必红。
+- feat(dev): `fivem_console.py` 发 `restart`/`stop` 后自动补回被连带停掉的依赖资源 ——
+  FiveM 的 `restart X` 不会把依赖 X 的资源拉起来，它们被停掉且不报错（真机两次：
+  `restart custom-quest` 之后在线 87 → 83，`story-engine` / `custom-vehicles` /
+  `custom-director` / `qb-mechanicjob` 全停在停态），玩家侧表现是「功能突然没了」而控制台干净。
+  现在工具在命令生效后按 `configs/boot.json` 顺序跑 `restart_sweep.py`，只 `start` 缺的并打印
+  补了哪几个；`start` 不触发（避免嵌套递归），环境变量 `TCITY_NO_AUTO_SWEEP` 是嵌套保险。
+- fix(euro): 交付校验不再调客户端原生 —— `validate_delivery_arrival` 的 `require_trailer`
+  分支直接调 `GetVehicleTrailerVehicle(veh)`，这是客户端原生，服务端恒为 nil，抛
+  `attempt to call a nil value` → 校验器整体算失败，**欧卡所有带挂车的单都交不了货**
+  （真机日志：`validator failed: validate_delivery_arrival | Validator error: …:1241`）。
+  改为查 `QuestEntityRegistry` 的挂车登记（实体存在且未回收即视为还在），并把
+  另一处靠 `type(GetVehicleTrailerVehicle) == 'function'` 空转的换柜检查删掉。
+  新增架构护栏 `tests/architecture/test_server_native_guard.py`：server 侧不许出现
+  客户端原生（GetVehicleTrailerVehicle / IsVehicleAttachedToTrailer），反向注入必红。
+  0 新 net event / 0 新表。
+- fix(license): 执照目录补齐 `hazmat` + 市政厅买证真正写元数据 —— S6c 的危险品货单查
+  `HasLicense(src, 'hazmat')`，但 `custom-certificates` 的发证白名单只有
+  driver/pilot/boat/heavy/weapon，`GrantLicense` 永远返回「invalid certificate type」，
+  危险品单在真机上必然接不了；同时 `qb-cityhall` 买证只发物品、不写 `licences.<type>`
+  （注释说由 GrantLicense 统一管理，调用在重构中丢了），玩家买了重型载具执照仍然
+  过不了欧卡 12 条模板的 `min_license = 'heavy'`。改动：证书类型加 `hazmat`
+  （物品 `hazmat_license`）+ 市政厅出售项与 info 分支 + 购买成功后调
+  `custom-certificates:GrantLicense` 并刷新客户端缓存 + `/givemelicense` 支持
+  `hazmat` + 手机任务需求把执照 key 翻译成中文（重型载具执照等）。新增架构护栏
+  `tests/architecture/test_license_catalog.py`：任务要求的执照必须在发证白名单里、
+  证件物品必须有定义、市政厅必须调发证导出（三条反向注入必红）。
+  0 新 net event / 0 新表。
+- feat(euro): S6f 标定与收口（#589）——12 条欧卡模板按「地址池期望单程 × 1.4 绕路
+  ÷（设计速度 50 km/h × 实测折算 0.60 = 30 km/h）+ 交互 + 25 s 开销」填 `travelMin`
+  （地址池模板不再按兜底 destCoords 估时），`par_min` 改为交付段标定值、
+  `hard_limit_min = par × 5/3`；三条 `euro_v2_*` 与存量 9 条按低/中技能带中位重定
+  money（超大件毛收入抬到带上沿以覆盖中位超载罚款，净额仍 ≥3,000 $/h）。
+  `quest_econ` 的 `--check` 23 条受闸全绿。新增架构护栏
+  `tests/architecture/test_euro_manifest_guard.py`：par < hard、units > 0、weight_kg
+  不超车型上限（超大件显式 `overload_allowed`），反向注入 hard < par / units=0 /
+  超重必须红。0 新 net event / 0 新表；S6a–S6f 实施记录与遗留项见
+  `docs/plan/jobs-content/20-euro-completeness.md` §9。
+- feat(euro): S6e 城市关系（#588）——路检复用 `custom-police` 既有
+  `police:server:autoAlert`（0 新 net event）：超载 / 危险品无证 / `consignee=police_seized`
+  触发，同一玩家同一单最多 1 次，命中后 10 分钟冷却；罚没交付把 `heat` 写进玩家 metadata
+  （0 新表），下次抽查概率从 0 提高到 50%。代运 `/transfercargo`：仅「装货后、交付前」，
+  B 必须同档位且持有所需执照（含 hazmat），押金 A 退/B 扣、计时与里程从转移点重新计，
+  每单最多 1 次。劫货 `/hijackcargo` + `HijackLogisticsCargo` export：只有黑市单
+  （`euro_v2_blackmarket` / `consignee=police_seized`）可劫，劫走后货单作废、押金没收不退；
+  存量 9 条 + `euro_v2_reefer` 等 PVE 挂车在 state bag 标 `hijackable=false`，客户端对
+  非任务本人隐藏并锁门。新增 S6e 探针 + 3 条反向用例。
+- feat(euro): S6d 身份（#587）——`custom-quest` 新增货运四档（学徒 0 / 熟练 417 /
+  专家 1,667 / 资深 4,167 原始 rep = 已拍板 0/250/1000/2500 ÷ `rep_gain.trucker` 0.6），
+  读取键 `trucker` 回退历史 `trucking`；运费系数 ×1.00/1.05/1.10/1.15 **在接单时快照**
+  写入 `manifest.freight_multiplier`，结算只读 manifest（不按实时 rep 重算）。
+  存量 9 条欧卡模板不加门槛（V6 3:0）；新增 3 条分档合同 `euro_v2_reefer`（熟练）、
+  `euro_v2_hazmat`（专家 + hazmat 许可）、`euro_v2_blackmarket`（资深，
+  `consignee=police_seized`），三条都进 `quest_econ` 受闸（23 条全绿）。手机 Quests
+  职业档案卡新增「可接合同」一行（已解锁合同名 + 下一档差额 rep），JobBoard 卡同步；
+  未达档位的合同在任务列表灰显并写明差额 rep（不隐藏）。0 新 net event / 0 新表。
+- feat(euro): S6c 风险与成本（#586）——超载罚款（manifest 载重上限表 → 每超 1,000 kg/公里 $3，
+  结算扣、账单新增「超载罚款」行）；危险品许可（`manifest.hazard >= 2` 接单时要求
+  `custom-certificates:HasLicense(source, 'hazmat')`，无证提示「需要危险品运输许可」；
+  许可由 `custom-career` 的 `hazmat_license ↔ licences.hazmat` 授予，
+  迁移/回滚见 `docs/plan/jobs-content/20-euro-s6c-hazmat-migration.md`）；
+  接单可选保险（手机任务卡开关，`manifest.insured=true`，保费 = 运费 8%、
+  货损扣减减半，账单新增「保险费」行）。
+- feat(euro): S6b 市场出口（#585）——`custom-market` 新增 `GetSupply` / `InjectSupply`
+  （单次 ±5% 钳制、同日正向 +15% 上限、只允许任务服务端调用）；交付去向三分支
+  market / storage / police_seized（前两者入 trucking_co 货场仓单，罚没入 lspd 仓并按
+  黑市价结算）；供给系数回馈买入/卖出价（±5%，冷链缺货再 +5% 溢价）。
+- fix(bus): NPC 乘客落地高度与生成时机（#581）——`GetGroundZFor_3dCoord` 返回 `(found, z)`，
+  旧代码把布尔当 z 用导致人从空中掉落；改为站点成为当前站即生成候车人，60 m 仅决定何时走向车门。
+- feat(bus): 停靠 HUD 移到左上角卡片（#580），与热狗 `#status`、出租车 `#taxi` 同锚点 26/26/340。
+
+### Fixed
+- **公交 $/h 估算按真机时长标定并重定价（#570）**：`tools/dev/quest_econ.py` 新增可选
+  模板字段 `travelMin`（整趟实测分钟数），有它就不再按「距离 ÷ 54 km/h」估算；`--list`
+  增加「口径」列（实测 / 距离）。2026-12-07 真机南环 10 站 ≈15 min（旧估算 5.9 min），
+  实际净 $372 ≈ 1,490 $/h，只有中技能带下限的一半。两条环线按实测 15 / 29 min 重定价：
+  起步 $30 → $40、站数票价 $21 → $75/站，净额 $883 / $1,812 → **3,532 / 3,749 $/h**；
+  西线 `max_minutes` 30 → 35（29 min 行程留交班余量）。新增反向用例：`travelMin = 1`
+  或删掉字段，闸门必须变红。只改两条公交线，其它 18 条受闸任务数字未动。
+- **公交到站判定在真机不成立（#564）**：服务端采样不再只认 `GetVehiclePedIsIn` / 句柄相等 ——
+  新增「班次车座位反查 → `GetPlayersLastVehicle` → 网络归属 + 贴车距离」多信号判定；
+  `record.entity` / `netId` 都失效时按车牌找回并回写；`GetEntitySpeed` 缺失时退回
+  `GetEntityVelocity` 模长、再退回相邻两拍位移/时间；采样链用 `pcall` 包住，单拍异常
+  不再静默断链；`DoesEntityExist` 同时接受 `true` / `1`。新增限频 2 s 的
+  `[bus] 到站采样 站=… 车=… 班次车=… 距离=… 速度=… 连续=… token=… 判据=…`，
+  失败判据常开、成功样本可用 `setr bus_arrival_log 0` 关闭。探针补 17 条断言
+  （跨句柄同车牌 / 三条「玩家在哪辆车」信号缺失 / 两种车速降级 / `DoesEntityExist`
+  的 `true` 与 `1` 两种形态 / 10.0 与 10.1 m、1.9 与 2.1 m/s、2.9 与 3.1 s 边界 /
+  诊断限频）+ 1 条反向注入（去掉车牌判定必须红）。
+
+### Added
+- **公交 NPC 乘客上下客 + 票款结算（#573）**：复用出租车四段 FSM（抽到
+  `T-CityLite.base/resources/[custom]/custom-quest/client/quest_npc_fsm.lua`，
+  出租车 / 公交共用同一套超时与重试口径）；站台按市中心
+  权重生成 0–3 名候车 NPC，停稳后每 ≥0.8 s 一人走向前门，到站随机下客并走离 2–3 m，
+  车走 / 任务结束 / 掉线清场。0 新 net event：服务端在 ArrivalTick 用
+  `GetVehicleMaxNumberOfPassengers` + `GetPedInVehicleSeat` 按座位取证，相邻两站差值
+  写 `乘客=+N/-M`；结算新增第 4 行「票款」= 上车总人数 × ($3 + $2 × 实测平均乘坐
+  站数)，账单 6 行 → 7 行。为把新增收入压回中技能带，`perStop` $75 → $45；南环 /
+  西线计划净额 $772 / $2,165（3,088 / 4,479 $/h），`quest_econ --check` 全绿。
+  探针新增 3 人上车 / 1 人下车 / 0 人票款 0，以及「改用客户端人数」「票款固定值」
+  两条反向用例。
+- **公交双环线 S5c（epic #473，承接 #568）**：`bus_v1_city` 换成南环 10 站闭环
+  （总站 Textile City Bus Depot `465.98,-632.11,28.5`），新增 `bus_v2_west` 西线 21 站；
+  站表带 `h`（行驶朝向，不是 prop 旋转）与 `side`（本向/对向），返程对向站按同路口
+  法线偏移 13 m 生成。服务端到站日志带 `线=南环 站=3/10`、结算日志带线路名与站数，
+  HUD 同步显示 `线=… 站 n/N · 站名`。单站票价 $40 → $21，两条环线估算 $/h
+  3,803 / 4,314（中技能带内），`quest_econ` 受闸总数 21 → 20；
+  `bus_v1_crosstown` / `bus_v1_full` 退场。站表/规则/与 M4、qb-busjob 的差异见
+  `docs/plan/jobs-content/19-bus-route-design.md`。
+- **公交班次 S5b（epic #473 / #555）**：服务端到站判定（车距 ≤10 m + 车速 <2 m/s 连续 ≥3 s，
+  500 ms `SetTimeout` 步进；2.5 s / 12 m / 3 m/s 都不推进）、准点率（目标 = 上一站 +
+  站距 × 1.4 / 15 m/s，±25%；提前 >40% 记 early 但仍算准点）、每站按权重 roll 1–4 乘客
+  与票价系数 `clamp(0.9, 1.1, 0.9 + 总载客/(站数×4)×0.2)`、6 行账单
+  （起步 $30 / 站数 $40×站数×系数 / 准点 $15×站 / 里程 $1/km / 抽成 10% / 税 0）、
+  rep 按准点率 ≥80% 全额否则减半。三条 `bus_v1_*` 登记进 `quest_econ` 中技能受闸清单；
+  0 新 net event / 0 新表，结算走 `Player.Functions.*`，`rewards.dynamic` 防止固定奖励重复发放。
+  测试：`tests/unit/layer3_business/test_bus_shift.py` + `bus_shift_probe.lua`
+  （到站/准点/乘客/账单/rep 共 25 条断言 + 6 条反向注入）。
+- **出租车班次 MVP（epic #473 / S4）**：NPC 乘客四段状态机（走位/上车/座位校验/下车各带超时重试）、
+  「车内有非玩家乘客才计费」门闩、押金 $200 与 20 分钟交班时限、四种结局的押金处置
+  （收班全退 / 放弃退半 / 超时没收 / 掉线全退）、双侧回收 + 重启孤儿清扫、
+  里程计费口径（期望时长封顶、绕路 >1.6 超出不计费、提前送达小费 ×1.25 上限 $150）。
+  订单面板移到左上角与热狗 HUD 同位置（`left:26px; top:26px; width:340px`）。真机证据见
+  `docs/plan/jobs-content/17-taxi-live-evidence.md`。
+- **可复用载具生成模块** `custom-vehicles`：`exports['custom-vehicles']:SpawnAtSpots(model, spots, opts, cb)`
+  —— 服务端逐点选空位（被占试下一个、全占返回 `all_spots_busy`）、客户端按
+  `QBCore.Functions.SpawnVehicle` 序列生成（关键是 `SetNetworkIdCanMigrate`）、
+  服务端按 netId ∪ 车牌 ∪ `DoesEntityExist` 三者并集复验、成功发临时钥匙并登记回收。
+  失败结构化（`all_spots_busy` / `create_failed` / `net_sync_timeout`）。出租车班次已改用它，
+  未来警车/急救/剧情/玩家载具同一入口。
+- **身份/公职/资质 L4 设计稿 + 选型报告 + 施工路线**：新增 `docs/server-design/14-identity-authority.md`
+  （身份只提供事实、权限由动词决定；`branch/agency/rank/jurisdiction` 四维公职；`skill/permit` 两轴资质；
+  五套存储收敛为单一权威）、`docs/research/2026-12-identity-refactor-vs-projection.md`
+  （大爆炸 2.75 / 纯投影 3.55 / 渐进重构 4.08，结论：目标重构、投影先行、逐 verb 切换）、
+  `docs/plan/identity-authority/01-plan.md` 与 `02-build-plan.md`（S1–S8、依赖树、验收与反例）。
+  对应 epic 与切片 issue 已按 Issue 标准建立，链头 S1 可开工，其余 `status:blocked`。
+- **冬季季氛围乐：default 池换成 WINTER SUITE 六首**：`late_night_kitchen_light`、
+  `midnight_window_light`、`snow_against_the_glass`、`the_cold_perimeter`、`the_thaw`、
+  `umbrella_for_one`，共 17MB，44.1kHz / 192kbps 立体声，与旧 5 首同一母带口径
+  （`volumedetect` 实测全部 mean −14.3dB / max 0.0dB，换曲不会跳音量）。
+  `trackDuration` 120 → 165（池内最长 `midnight_window_light` 158s；低于实际长度时，
+  静默间隔一旦调短就会叠曲、旧曲被客户端淡出砍断）。换季后 `city_lights_pulse`
+  在本资源内无人引用，已删文件（载入画面 `qb-loading` 另有自备拷贝，不受影响）。
+- **新增闸门** `T-CityLite.base/tests/architecture/test_atmosphere_track_assets.py`：
+  池里每个名字必须在 `assets/audio/` 下有同名 mp3，且不许孤儿素材 / 同场景重复 /
+  非 silent 空池，manifest 必须保留音频通配；五条规则都带反向校验
+  （喂 `ghost_track`、孤儿文件、重复名、空池、去通配，都必须红）。
+
+### Changed
+- **出租车班次车辆生命周期（#533）**：报到发车收 $200 现金押金，四种结局结算 ——
+  正常收班全额退、主动放弃退一半、20 分钟交班时限到点没收、掉线全额退
+  （资源停止时 onResourceStop 兜底退）。回收做成双侧：服务端删实体后，客户端
+  按车牌清掉本地创建的那辆（复用 taxi:client:state 的 spawn_taxi_cleanup），
+  统一日志 `[taxi] 回收 cid=**xxxx 原因=… 车牌=… netId=… 来源=registry|fallback`；
+  资源启动时按 TX 车牌前缀一次性清扫上一轮孤儿车。押金不足不发车并提示差额。
+- **出租车 NPC 单计费口径（#534）**：参考里程 = 上车点→目的地直线 × 1.35，
+  期望时长 45 + 参考里程/12；超过 ×1.5 时里程费按参考里程封顶（账单加「超时扣减」），
+  超过 ×3 按取消只收起步价、不给小费、不推进班次；绕路超过参考 ×1.6 的部分不计费
+  （账单「绕路扣减」，结算日志打绕路系数）；早于期望 ×0.7 且实际里程 ≤ 参考 ×1.1
+  时小费 ×1.25（封顶 $150）；等待来源区分 boarding/traffic；单趟 $400 上限会先打
+  告警再封顶。玩家乘客模式（mode=player）未改动。
+
 ### Verified
+- **热狗摊押金结算真机恢复（2026-12-05，13:25–13:28）**：`hotdog_shift` 跑完一整班
+  （DB `13:25:03 → 13:28:00`，`completion_count=1`），服务端出现
+  `🏁 rental closed (returned): refund=$226 rent=$24 3min` —— 226 + 24 = $250 押金，
+  `$8/min × 3min` 与配置一致；**这一行在修 #495 之前从未出现过**（`pcall` 只吃第一个返回值）。
+  同轮验证：摊位实体 `netId=27` 注册与 `ForceRecycleAll` 回收、完成原因 `completed`、
+  走位兜底 `顾客走位超时 → 已拉到摊位前` 两次均生效、手机侧不再出现 `AbandonQuest failed`。
+  **未证明**：成交（两侧均无卖出日志，见 #500）、制作（无 cook 日志）、账单 6 行（不落日志/DB）。
+  **玩家确认**：本轮成交两次（一接受一拒绝），`Y`/`N` 均有反应 —— 但服务端日志、
+  `quest_event_log.step_sell advance.data`、`player_quests.progress_data` 三处**全无痕迹**，
+  机器侧无法复核。`quest_event_log` 明细见该文档 §2.3。
+  证据表见 `docs/plan/jobs-content/16-hotdog-live-evidence.md`。
 - **经济层真机端到端（2026-11-29）**：一笔手机转账写**恰好 2 行**且两侧归属正确
   （`id 48 out 1 DXI50064 pair=48` / `id 49 in 1 SMOKE0001 pair=48`）；交易税两档都对 ——
   $100,000 → 税 5,000 = 市政 4,000 + 销毁 1,000，$210,150 → 税 10,507 = 市政 8,405 + 销毁 2,102；
@@ -50,7 +467,174 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   持平（$335,840 vs $336,000）、有效税率单调、休闲 < 20%、重度 > 30%。同批修正了 12/22/30/38
   少收 6% 的初版档位。
 
+### Fixed
+- **钥匙发放不推客户端缓存**：`GiveKeys` / `GiveTempKeys` 只写服务端 `KeyManager`，客户端 `keyCache`
+  仍是 false，上车被 `SetVehicleDoorsLocked(veh, 2)` 反锁（症状：日志 `钥匙=ok` 但车门打不开）。
+  两个 export 成功后都推 `custom-vehicles:client:keysUpdated`；载具生成模块改走 export 而非直调 KeyManager。
+- **`economy-dashboard` 金额格式化 `%d` 遇小数抛错**：押金/里程费进账后小时快照
+  `bad argument #2 to 'format' (number has no integer representation)`，四处金额改 `%.0f`，
+  债务基线同步删 4 条（59 → 55）。
+- **出租车班次车随机出现在附近：改为固定车位表 + 空位检测（#526 跟进）**：
+  taxi_shift 模板新增 cabSpawns（Downtown Cab Co. 三个带朝向的车位，沿用上游 qb-taxijob）；
+  生成请求经既有 `taxi:client:state` 把车位表单播给客户端，客户端按顺序挑第一个空的
+  （`GetClosestVehicle` 3 m 内无车，且 `IsPointClearOfEntity` 不挡），在该车位按 h 生成，
+  不再用 `GetNthClosestVehicleNode` 随机找路口。全占满回报 `no_clear_bay`，服务端打
+  `[taxi] 发车失败 原因=no_clear_bay` 并提示「车位都占满了」。服务端复验从「离车行
+  ≤150 m」收紧为「距任一车位 ≤ 8 m」，成功日志新增 `车位=<n>`。
+  新增 taxi_cab_bay_probe.lua 真跑客户端的车位选择（第 1 个被占 → 第 2 个、全占 →
+  `no_clear_bay`）；班次探针覆盖距车位 5 m 通过 / 12 m 拒绝。反向控制：空位判断改恒真、
+  `no_clear_bay` 改名、阈值改回 40 m、成功日志去掉车位序号，探针都必须红。
+  中文字符集已重跑字体子集。
+- **出租车四连：#526 —— 不发车 / 接客点在水里 / 里程费恒 0 / 车行位置**：
+  ① 报到 / 发车 / 收班交互点搬到 Downtown Cab Co.（902.8, -163.3, 74.0）；
+  ② 发车改为客户端生成 —— 下行复用既有 `taxi:client:state`（不新增下行 net event），
+  客户端在车行附近用道路节点找路边空位、`CreateVehicle` 后回报 netId；上行新增
+  `taxi:server:shiftSpawnResult`（已登记 allowlist；handler 只按 `source` 自作用域，
+  服务端只接受该玩家自己 pending 的 requestId，并复验实体存在 / 载具类型 / taxi 模型 /
+  离车行与司机 ≤150 m）。客户端回报失败或 10 s 无回报 → `[taxi] 发车失败 原因=…` +
+  玩家通知；重复报到不请求第二辆（pending 也算已发车）。
+  ③ 接客点 / 目的地改用 config/quests/address_pools.lua 的地面地址池
+  （新增 `QuestAddressResolver.GetAddresses` 只做池加载，排序/取样留在业务侧）：
+  上车点取距司机 100–300 m 的最近 5 个随机，全超范围取最近；目的地取距上车点
+  1.5–6 km 的最近 3 个随机，全超范围取最远；地址 `label` 进 HUD 与日志。
+  删除随机角度采样（不再有落水/海滩点）。
+  ④ 里程瞬移判据改为**隐含速度**（distance / delta > 80 m/s = 288 km/h），
+  不再用固定 50 m —— 5 s 采样下市区正常行驶就是 75–150 m；同时要求全程同一辆车
+  （`GetEntitySpeed` 取车辆速度，换车后的两段坐标不拼成里程）。
+  新增/更新出租车探针：75 m/5 s 计入、500 m/5 s 丢弃、0 m + 速度 0 计等待；
+  地址池 100–300 m 命中 / 全超范围取最近 / label 透传；客户端回报成功只登记 1 次、
+  回报失败与超时各有 `[taxi] 发车失败` 行。反向控制：把判据改回 `distance > 50`、
+  删掉发车失败日志、拆掉幂等判断、加回职业锁，探针都必须红。中文字符集已重跑字体子集。
+- **出租车班次接了没反应（#522）**：报到推进时服务端生成班次出租车（车行 8–20 m 环采样空位、
+  临时钥匙、`QuestEntityRegistry` 以 `on_quest_end` 登记），同一玩家重复推进不生成第二辆；
+  `IsDriverOnShift` 不再看 job.name / onduty，改为「活跃 taxi_shift + 已发车或人在车里」
+  （职业是 miner 也成立），真人叫车派单同步去掉职业预筛；`StartNpcShift` 重试 5 次耗尽时
+  打 `[taxi] 班次未启动 cid=**xxxx 原因=…` 并给玩家一条 QBCore:Notify。
+  发车改为 SetTimeout 非阻塞复核（每次 150 ms、最多 8 次，全文不再有 `Wait(`）：
+  实体迟迟不落地时打 `[taxi] 发车失败 原因=entity_not_ready` 并通知玩家。
+  新增 `T-CityLite.base/tests/unit/layer3_business/test_taxi_shift.py` 与同目录探针
+  （miner 回归用例 + 删日志 / 加回职业锁 / 拆幂等的反向控制都会变红）；
+  两个出租车探针的 state / native 桩 / 输出骨架统一上收到 `probe_lib.lua`，
+  单探针 302→196、350→196 行，消除 SonarCloud 新代码重复。
+  玩家单与 NPC 单对称的账单行/结算/阶段迁移/进度上报/采样收成 `buildFareRows`、
+  `settleOrder`、`applyOrderPhase`、`finishNpcFare`、`finishPlayerTrip` 等共享函数；
+  行为与 `[taxi]` 日志行格式不变（玩家 5 行账、NPC 6 行账）。
+- **启动时不再把已知限制报成字体加载失败（#492）**：本 build 的 RegisterFontFile 不生效
+  （FiveM 只回 unknown font file），中文一直由 NUI 渲染；热狗两个客户端里
+  「中文字体加载失败」的启动告警已删除，注释写清本 build 不支持、别指望 DrawText。
+  字体注册调用与字体文件保留（将来换 build 可直接生效；不新增/删除任何 NUI 渲染路径）。
+  新增 `T-CityLite.base/tests/unit/layer3_business/test_hotdog_font_notice.py`
+  静态断言两个客户端都不再出现该 print，把同一句 print 加回去的反向控制必须变红。
+- **热狗状态板读数不实：剩余时间改成「mm:ss / 已到期」，顾客到店不再报走位距离（#510）**：
+  状态板的剩余时间统一由 `expiresAtMs - serverNowMs` 得出，抽成纯函数 `FormatRentRemaining`：
+  ≤0 显示「已到期」（与服务端强制收摊同一口径），不足 1 秒也不会提前归零，拿不到租借会话则
+  显示 `--:--` 而不是编一个 0。顾客提示新增 `CustomerHint`：报价到位（顾客在等 Y/N）优先显示
+  「顾客在等您」，只有顾客在途且没有到店报价时才显示距离；距离提示超过 60 秒或 ped 被删即清空。
+  两个纯函数放在 `-- [quest-hotdog-readout]` 标记块里，新增
+  `T-CityLite.base/tests/unit/layer3_business/test_hotdog_readout.py` 真跑源码
+  （删除「有报价」分支的反向控制必须变红）。三个热狗探针（departure / vendor-keys / readout）
+  的公共骨架抽到 `T-CityLite.base/tests/unit/layer3_business/fixtures/probe_lib.lua`，
+  统一读源码 / 抽标记块 / 输出一行 JSON，消除 SonarCloud 新代码重复告警。
+- **手机「已结算」恒报 bad_id：GetQuestReceipts 只认 citizenid，手机传的是 source（#511）**：
+  `T-CityLite.base/resources/[custom]/custom-quest/server/main.lua` 的导出现在同时接受
+  number(source) 与 string(citizenid)：number 经 `exports['qb-core']:GetPlayer` 解析
+  `PlayerData.citizenid`，只做 `pcall` + nil 判定，解析不到仍回
+  `{ rows = {}, count = 0, error = 'bad_id' }`；字符串口径与守卫位置不变，坏 id 不碰内存账本。
+  新增 `T-CityLite.base/tests/unit/layer3_business/test_quest_receipts_export.py`
+  （真跑 custom-quest 的 server/main.lua，覆盖 number / string / 8 种非法输入 / opts 透传；短路 number
+  分支的反向控制必须变红）。`T-CityLite.base/resources/[custom]/custom-phone/web/src/apps/Quests.svelte`
+  的「已结算」空态补一句「账单仅保留本次服务器运行期间的最近 5 单」，同步重建
+  `T-CityLite.base/resources/[custom]/custom-phone/html/`；中文注释新增字形，重建
+  `T-CityLite.base/resources/[custom]/custom-quest/fonts/hotdog_ui.ttf` 子集。
+- **租赁到期没有任何收摊路径：到点强制失败并没收押金（#509）**：
+  `QuestRental.Open` 按 `max_minutes` 排一次性 `SetTimeout`（不新开轮询）；
+  到点 `QuestRental.HandleTimeout` 先重新校验会话仍在且 `questId + startedAt` 一致
+  （玩家已还车 / 放弃 / 换任务时什么都不做），再 `Close('timeout')` 把押金全额抵扣租金
+  （`refund = 0`、`rent = deposit`、`capped = true`），随后走 `FailQuest('rental_timeout')`
+  与既有 `CloseFor → RemoveBooth` 路径回收摊位/推车，并照常发 6 行账单。
+  客户端用 `vendorState.expiresAtMs` 算剩余，≤120 s 时 HUD 计时变红、每会话只提醒一次。
+  新增 `tests/unit/layer3_business/test_rental_timeout.py`（8 条不变量 + 删 timeout 分支 /
+  删 startedAt 校验两条反向控制）。
+- **热狗状态板压住左下系统通知区（#508）**：custom-quest 的 html/vendor.html 里 `#status`
+  从 `left:26px;bottom:210px` 移到 `left:26px;top:26px`（距上/左 26 px，
+  1280×720 下右边缘 366 px，不碰居中的顶部通知条，也不压小地图/血条），
+  并用 `max-width/max-height: calc(100vw|100vh - 52px)` 保证窄屏不出屏。
+  新增静态断言 `test_hotdog_status_position.py`（把 `top` 改回 `bottom`
+  或把左边距压到 8 px 都必须红）。custom-quest 是静态 NUI，`restart
+  custom-quest` 即生效，无构建步骤。
+- **热狗顾客成交后不走，摊前越挤越多（#507）**：
+  `quest_hotdog_vendor_client.lua` 新增顾客离场状态机（`[quest-hotdog-departure]`
+  纯表 + 纯函数）：成交播 ≤1.5 s 动作、拒绝播 ≤1 s 动作，随后沿来路走 25–40 m；
+  报价超时直接走；到达或 15 s 超时 `DeletePed`；收摊 / 任务结束 / 资源停止
+  一次性清掉本摊全部顾客。离场推进复用既有主循环（250 ms），不新开
+  `while true`，离场途中不 `SetEntityCoords`；离场记录与 `ActiveOffer` 分开，
+  不占下一位顾客的进店名额。新增
+  `tests/unit/layer3_business/test_hotdog_departure.py`（四条路径 + 两条反向控制：
+  删掉到达清理或收摊清场分支都必须红）。
+- **热狗钱路零日志：成交 / 拒单 / 制作 / 结算不可 grep（#500）**：
+  `quest_vendor_bridge.lua` 补四类可 grep 行 —— 成交成功
+  `[vendor] 售出 <item> ×<count> $<金额> 现金 <before>→<after> 成品 <stock>`、
+  成交失败 / 玩家拒单 `[vendor] 拒单 <offerId> 原因=<reason>`、制作
+  `[vendor] 成品 +1 <quality> → 成品 <n> / 原料 <raw>`、收摊
+  `[vendor] 结算 售出=<n> 拒单=<n> 收入=$<x> 剩余成品=<n>`（金额走 `QuestMoney`；
+  现金取 `PlayerData.money.cash`，拿不到就整段省略；报价 id 掩码到 citizenid 后 4 位）。
+  `QuestVendor` 会话新增 `rejects` 观测计数（玩家按 N 次数，不参与金额），`Close` 汇总带出。
+  **收摊的 `QuestManager.AdvanceStep` 第 4 参由 `{}` 改为固定键
+  `{ sold, revenue, rejects, stock_left }`** —— 这是 `quest_event_log.metadata.data`
+  与 `player_quests.progress_data` 一直为 `[]` 的原因：`CloseFor` 已算出
+  `sold/revenue`，调用点却只拿去发通知。新增
+  `tests/unit/layer3_business/fixtures/vendor_audit_log_probe.lua` 与 5 条用例
+  （含两条反向控制：删掉售出 print、把第 4 参改回 `{}` 都必须红）。
+- **启动/重启链路的三个假信号（#497）**：
+  ① `start-tcity.ps1` 拉起 FXServer 后只打印 PID 就走（`if (Test-Tcp …) { Wait-Ready }`），
+  进程 3 秒内退出（端口冲突 / licence 429 / cfg 写错）会**静默 exit 0** —— 2026-12-05 实测
+  Docker 引擎停掉后 FXServer 跟着退，半小时后才发现服没起。现在拉起后等 30 秒看端口，
+  进程已退则打印 `exit=N` + 日志尾 20 行并 `exit 1`。
+  ② `-Status` 原来只报「端口不开」，像端口冲突；现在单独报 FXServer 进程是否存在，
+  且引擎停时直接提示「引擎停 → 容器停 → FXServer 跟着退」（只数服务端本体：
+  FiveM 为崩溃转储派生的 `-parentpid:<父PID>` 子进程不算第二实例），
+  ③ `fivem_console.py` 把 MCP 的 5 秒 RCON 读超时当成失败（`restart custom-quest` 每次
+  都报 `timed out … is rcon_password set`，而资源其实起来了）；现在去控制台日志尾部找
+  `Started resource <res>` 复核（**先剥 ANSI 颜色码**，再比整行相等或 `] <marker>` 结尾），找到算成功，找不到才 `exit 5`，`--require-ack`
+  可强制要回执。新增 `tests/unit/test_console_effect_verify.py`（整行相等 → 子串的反向控制）。
+- **押金退款从未执行：`closeRentalFor` 只吃掉 pcall 的第一个返回值（#495）**：
+  `QuestRental.Close` 的契约是两返回值 `(true, receipt)`，而 `local ok, result = pcall(...)`
+  拿到的 `result` 是布尔 `true`，随后 `result.idempotent` 抛
+  `attempt to index a boolean value`。完成/失败/放弃三条路径都走这个 helper，租金结算与
+  押金退款一直静默中断。改为 `local ok, success, receipt`，分别处理幂等 / 正常结算 /
+  业务失败 / 真异常四种形状；正常结算恢复一行可 grep 的
+  `🏁 rental closed (reason): refund=$x rent=$y Nmin`。新增
+  `tests/unit/layer3_business/test_quest_rental_close_contract.py`（四种形状 + 两返回签名反向控制）。
+- **热狗报价面板打开时 Y/N/G 全部失效（#490）**：报价不再抢 `SetNuiFocus`（纯展示 + 键位提示），
+  Y/N/Esc 改由既有主循环的 `IsRawKeyDown` 边沿轮询驱动，购买菜单保留焦点但同样有原始按键兜底，
+  所有路径仍汇入 250 ms 去重；同时把 `ResolveOffer` 从无人监听的本地事件接到既有的
+  `quest:server:vendorAction`（accept/reject），否则按键恢复后也不会成交。新增
+  `tests/unit/layer3_business/test_hotdog_vendor_keys.py`（Y vk 改错 / 报价重新抢焦点两条反向控制）。
+
 ### Added
+- **出租车 NPC 乘客：单人可玩的系统付钱订单（#518）**：custom-quest 的 server/taxi_trip.lua 在 S4 玩家载客之上加
+  NPC 模式 —— 报告上班后默认自动派单（上车点距司机 100–300 m、目的地距上车点 1.5–6 km、同时最多 1 单、一单结束后
+  3 s 派下一单）。服务端只认自己的判定：司机车辆距上车点 ≤ 8 m 且速度 < 2 m/s 才开始计费，距目的地 ≤ 15 m 且
+  速度 < 2 m/s 才完成；3 分钟未到接客点则取消（不扣钱、taxi rep −5）。NPC 单结算 6 行（起步 $20 含首 500 m /
+  里程 $3.0/km / 等待 $0.3/s / 小费 $70–110 按里程比例 / 平台抽成 15% / 税 0），小费 100% 归司机、平台只抽车费；
+  司机拿净额、市政拿抽成，账单走 QuestSettle，班次进度复用 taxi_trip_completed。真人叫车优先：NPC 单还在
+  接客阶段时可以被真人乘客抢单（NPC 让出），司机正在跑 NPC 行程时不接真人派单；玩家载客的 S4 路径不变。
+  客户端在 client/quest_taxi_client.lua 里生成 2 个路边 NPC、走向车门、上后座、到达后下车走向来路 25–40 m 再删除，
+  订单取消/班次结束一次清空；推进用 SetTimeout 链，空闲不排下一拍。不新增 net event、不新增表/DB 列、DB 调用点
+  不变（467）。新增 tests/unit/layer3_business/test_taxi_npc.py 与探针（用共享 probe_lib；接客 7 m 通过 / 9 m 拒绝 /
+  3 m/s 拒绝、6 行账单自洽、quest_econ 口径 $/h 1,200–1,600、单订单、超时不扣钱；把 8 m 改成 80 m 或删掉小费行
+  的反向控制必须变红）。关键节点各打一行 `[taxi]` 日志（派单 / 接客+计费 / 到达 / 结算 / 取消，mode=player|npc，
+  cid 只留后 4 位，金额一律 tostring），真机跑单后可事后 grep 核对车费与分账。中文文案变了，已重跑
+  tools/dev/build_quest_font.py 更新字体子集与指纹。
+- **出租车玩家乘客 + 里程计价（S4 / #480）**：custom-quest 的 server/taxi_trip.lua 把 taxi_fare 旧壳换成真正的玩家载客 ——
+  乘客在手机任务页叫车，在班且有 taxi 职业的司机收到**单播**派单；状态机 requested → accepted → arrived → on_trip →
+  completed / cancelled，非法迁移返回 (false, code)。里程由服务端在 on_trip 每 5 s 采样司机车辆坐标：相邻 >50 m 视为瞬移、
+  速度 <2 m/s 视为堵车，两段都不计；起步 $12（含首 500 m）、$1.8/km、等待 $0.3/s（超过 60 s 起算）。结算 5 行明细 + 净额
+  （起步 / 里程 / 等待 / 平台抽成 15% / 税 0），司机 85% / 市政 15%（按分取整、差额进市政；市政走 qb-core 的 CityTreasuryDeposit，
+  复用既有审计与 ref 幂等，不新写 SQL）；重复 complete 只结算一次。新增 config/quests/taxi_shift.lua（20 分钟班次、3 趟、
+  职业 taxi）与手机任务页的出租车卡片（叫车 / 接单 / 取消）+ 行程 HUD（复用 custom-quest 的 html/vendor.html）。
+  taxi_fare 标 deprecated、不进 catalog，但保留模板供 quest_econ 受闸；新增 tests/unit/layer3_business/test_taxi_trip.py 与探针
+  （含瞬移分支删除、分账向上取整、重复结算三条反向控制）。
 - **职业完整度执行计划落库（epic #473 / #481）**：`docs/plan/jobs-content/15-career-completeness-plan.md` —— 7 条判据（入口/班次/产出物/结算/身份/风险/城市接口）、5 个已完成切片与其验收读数、3 条只差真机的未验证项、8 条明确不做、逐片回滚方式，以及施工中抓到并修掉的 6 类问题形状。
 - **环卫按件产出 + 废料变现（S2 / #477）**：
   - custom-market 的 config.lua 新增 `metalscrap`（basePrice 12 / minPrice 3 / maxPrice 40）与
@@ -227,6 +811,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   「生产改回常量 540」/「删掉 Boss 校验」都会让对应用例变红。
 
 ### Fixed
+- **任务完成后手机仍显示进行中 / 放弃报 "Quest is not active"（#491）**：
+  真机 `player_quests` 行是 `status=completed`，但 `QuestManager.GetActiveQuests` /
+  `IsQuestActive` 把 `MySQL.Async.fetchAll` 的回调当同步 fallback 用 —— 回调永远晚于
+  函数返回，活跃列表实际只来自进程内存：旧缓存不会被 DB 纠正，缓存冷时进行中的任务
+  又读不到（放弃被判 not active）。修法：`quest_db.lua` 新增 `MySQL.query.await` 同步读
+  （`GetActiveQuestsSync` / `GetLatestQuestStatusSync`），`GetActiveQuests` 只认
+  `status='in_progress'` 且读后回写缓存；完成回调在副作用之前先清缓存/事件索引，
+  `affected=0` 也清。`AbandonQuest` 四态返回 `(false, 可读原因, code)`，不再把异常抛给
+  手机；手机 app 把 `not_active` / `not_found` 结构化带回 UI，`Quests.svelte` 显示
+  「任务已结束」并刷新。反向用例把 status 写入关掉后完成列表必须仍列出该任务。
+  `QuestAvailability.List` 改为开头一次取活跃 id 集合，不再对目录每条任务各发一条同步
+  SQL（N+1：12 条目录桩计数由 12 次降到 1 次）；把逐条回退路径重新打开必须让用例变红。
 - **物流 9 条欧卡模板收益压回目标带（#474）**：`quest_logistics.lua` 的 9 条 `euro_*`
   实测 6,524–212,219 $/h，按 02-design §2.2 分档重定 `rewards.money` ——
   steel / multi_stop_courier 走低技能（1,400–2,800），其余 7 条走中技能（3,000–4,500）；

@@ -32,9 +32,19 @@ local EntityTracker = {
     countdownRemaining = 150,
     countdownTicking = false,
     countdownEverStarted = false,
-    lastNotifySec = 0,
+    warnedOneMinute = false,
     settleSec = 0,
 }
+
+--- 只读导出：左上角货运卡片（client/quest_logistics_hud.lua）与倒计时通知
+--- 共用 EntityTracker.countdownRemaining，避免 HUD 另起一套计时。
+exports('GetLogisticsCountdown', function()
+    return {
+        active = EntityTracker.active,
+        remainingSec = EntityTracker.countdownRemaining,
+        ticking = EntityTracker.countdownTicking,
+    }
+end)
 
 -- ==============================================================
 -- 飞行高度监控状态
@@ -166,6 +176,7 @@ end)
 -- 支持 in_vehicle 模式（不下车操作）
 -- ==============================================================
 
+-- [node-validator] begin
 RegisterNetEvent('quest:client:nodeValidator', function(data)
     if not data or not data.coords then return end
 
@@ -173,6 +184,11 @@ RegisterNetEvent('quest:client:nodeValidator', function(data)
     activeNode = { type = 'VALIDATOR', questId = data.questId, stepId = data.stepId, data = data }
 
     SetNewBlip(data.coords, data.label or 'Validate')
+
+    -- S5b：auto_advance 步骤（公交站点）由服务端到站监视器推进。
+    -- 客户端既不显示「按 E」，也不上报 —— 只保留 blip；停稳进度由
+    -- quest_bus_client.lua 消费服务端下发的 phase=bus_dwell 渲染。
+    if data.auto_advance == true then return end
 
     local radius = data.radius or 10.0
     local targetVec = vector3(data.coords.x, data.coords.y, data.coords.z)
@@ -272,6 +288,7 @@ RegisterNetEvent('quest:client:nodeValidator', function(data)
         if zone then activeZone = zone end
     end
 end)
+-- [node-validator] end
 
 -- ==============================================================
 -- 挂车物理检测 + 安全生成 (v0.9 — 多生成点 + NPC避让 + blip + 归属校验)
@@ -581,6 +598,69 @@ RegisterNetEvent('quest:client:cleanupTrailer', function()
     trailerMonitor.spawnedTrailerNetId = nil
 end)
 
+-- ==============================================================
+-- S6e: 挂车 PVE 隔离（只读服务端 state bag，不新增 net event）
+--   服务端 registerTrailer 写入 questMission / questOwner / questHijackable。
+--   PVE 单（hijackable=false）对**非任务本人**：本地隐藏 + 锁门，不能挂接/交互；
+--   可劫单（黑市/罚没）保持可见，交给既有犯罪流程处理。
+-- ==============================================================
+
+local function localCitizenId()
+    if type(QBCore) ~= 'table' or type(QBCore.Functions) ~= 'table' then return nil end
+    -- 本 build 的 Functions 是**可调用表**：只判 nil + pcall，不写 type(...) == 'function'。
+    local getPlayerData = QBCore.Functions.GetPlayerData
+    if getPlayerData == nil then return nil end
+    local ok, data = pcall(getPlayerData)
+    if ok and type(data) == 'table' then return data.citizenid end
+    return nil
+end
+
+local function enforceQuestTrailerIsolation()
+    local citizenid = localCitizenId()
+    if not citizenid then return end
+    local playerId = PlayerId()
+    local ped = PlayerPedId()
+    if not ped or ped == 0 then return end
+    local playerCoords = GetEntityCoords(ped)
+
+    for _, vehicle in ipairs(GetGamePool('CVehicle')) do
+        if DoesEntityExist(vehicle) then
+            -- 只看附近的任务挂车，避免每次扫描整张地图的车池。
+            local coords = GetEntityCoords(vehicle)
+            if #(coords - playerCoords) <= 300.0 then
+                local state = Entity(vehicle).state
+                if state.questMission == true then
+                    local owner = state.questOwner
+                    local hijackable = state.questHijackable == true
+                    local blocked = (not hijackable)
+                        and type(owner) == 'string' and owner ~= ''
+                        and owner ~= citizenid
+                    if blocked then
+                        pcall(NetworkSetEntityInvisibleToPlayer, vehicle, playerId, true)
+                        pcall(SetEntityLocallyInvisible, vehicle)
+                        pcall(SetVehicleDoorsLockedForPlayer, vehicle, playerId, true)
+                    else
+                        pcall(NetworkSetEntityInvisibleToPlayer, vehicle, playerId, false)
+                        pcall(SetEntityLocallyVisible, vehicle)
+                        pcall(SetVehicleDoorsLockedForPlayer, vehicle, playerId, false)
+                    end
+                end
+            end
+        end
+    end
+end
+
+Citizen.CreateThread(function()
+    while true do
+        Citizen.Wait(2000)
+        local ok, err = pcall(enforceQuestTrailerIsolation)
+        if not ok then
+            print(('[quest-logistics-client] 挂车隔离检查失败: %s'):format(tostring(err)))
+            Citizen.Wait(10000)
+        end
+    end
+end)
+
 print('[quest-logistics-client] 🚛 v0.9: 多生成点安全 + NPC避让 + blip + 归属校验 + cleanup 已就绪')
 
 --- 激活实体追踪
@@ -591,7 +671,7 @@ RegisterNetEvent('quest:client:entityTrackStart', function(data)
     EntityTracker.countdownTicking = false
     EntityTracker.countdownEverStarted = false
     EntityTracker.settleSec = 3     -- 3 秒宽限期，等待 GetVehicleTrailerVehicle 稳定
-    EntityTracker.lastNotifySec = 0
+    EntityTracker.warnedOneMinute = false
 
     if data.trailer then
         EntityTracker.trailer.enabled = true
@@ -629,6 +709,37 @@ RegisterNetEvent('quest:client:entityTrackStop', function()
     EntityTracker.heightEnabled = false
     EntityTracker.heightViolating = false
     EntityTracker.countdownTicking = false
+end)
+
+--- 倒计时只发跳变点：首次进入最后一分钟 / 归零。
+--- 连续量（每秒剩余）由 client/quest_logistics_hud.lua 的左上角卡片渲染，
+--- 不再每秒/每 30 秒往屏幕弹一条 Notify。
+local function entityTrackerCountdownNotice(remaining, before)
+    if remaining <= 0 then
+        if before > 0 then
+            QBCore.Functions.Notify('❌ 超时', 'error', 8000)
+        end
+        return
+    end
+    if remaining <= 60 and EntityTracker.warnedOneMinute ~= true then
+        EntityTracker.warnedOneMinute = true
+        QBCore.Functions.Notify('⏰ 剩余 1 分钟', 'warning', 4000)
+    end
+end
+
+--- 新货运任务：倒计时从本单的总额重新起算。
+--- 否则上一单超时归零后，左上角卡片会带着 0 秒（显示「超时」）进入下一单，
+--- 直到 entityTrackStart 才被纠正。
+RegisterNetEvent('quest:client:accepted', function(data)
+    if type(data) ~= 'table' then return end
+    local questId = tostring(data.quest_id or '')
+    if questId:sub(1, 5) ~= 'euro_' then return end
+    EntityTracker.active = false
+    EntityTracker.questId = questId
+    EntityTracker.countdownRemaining = EntityTracker.countdownTotal
+    EntityTracker.countdownTicking = false
+    EntityTracker.countdownEverStarted = false
+    EntityTracker.warnedOneMinute = false
 end)
 
 -- 巡检线程：共享倒计时 — 违规走/合规停/永不重置
@@ -687,7 +798,6 @@ Citizen.CreateThread(function()
         if isViolating then
             if not EntityTracker.countdownEverStarted then
                 EntityTracker.countdownEverStarted = true
-                EntityTracker.lastNotifySec = 0
                 QBCore.Functions.Notify(
                     ('⚠️ 违规！请在 %d 秒内恢复！（上车并挂接可暂停倒计时）'):format(EntityTracker.countdownRemaining),
                     'error', 6000)
@@ -701,28 +811,20 @@ Citizen.CreateThread(function()
             end
         end
 
-        -- 倒计时走
+        -- [cargo-countdown] begin
+        -- 倒计时走：这里只改状态（左上角卡片读同一个值），屏幕只在跳变点发通知。
         if EntityTracker.countdownTicking then
-            EntityTracker.countdownRemaining = EntityTracker.countdownRemaining - 1
+            local before = EntityTracker.countdownRemaining
+            EntityTracker.countdownRemaining = before - 1
             local rem = EntityTracker.countdownRemaining
-
-            -- 每 30s / 最后 10s 提示
-            if rem > 10 and rem % 30 == 0 and rem ~= EntityTracker.lastNotifySec then
-                EntityTracker.lastNotifySec = rem
-                local mins = math.floor(rem / 60)
-                local secs = rem % 60
-                QBCore.Functions.Notify(('⏰ 剩余时间: %d:%02d（恢复运输可暂停）'):format(mins, secs), 'error', 4000)
-            elseif (rem == 10 or rem == 5) and rem ~= EntityTracker.lastNotifySec then
-                EntityTracker.lastNotifySec = rem
-                QBCore.Functions.Notify(('🚨 只剩 %d 秒！'):format(rem), 'error', 3000)
-            end
+            entityTrackerCountdownNotice(rem, before)
 
             if rem <= 0 then
-                QBCore.Functions.Notify('❌ 运输违规超时！任务失败！', 'error', 8000)
                 TriggerServerEvent('quest:server:entityTrackingFail', EntityTracker.questId, 'entity_timeout')
                 EntityTracker.active = false
             end
         end
+        -- [cargo-countdown] end
 
         ::tracker_end::
     end
@@ -810,6 +912,17 @@ local TransportTimer = {
     phase = 'normal',     -- fast / normal / overtime
 }
 
+--- 只读导出：左上角货运卡片（client/quest_logistics_hud.lua）读交付时限。
+--- 这是**结算用的那个时间**（par_min 起算），不是脱钩违规倒计时。
+exports('GetTransportTimer', function()
+    return {
+        active = TransportTimer.active,
+        remainingSec = TransportTimer.remainingSec,
+        timeLimitSec = TransportTimer.timeLimitSec,
+        phase = TransportTimer.phase,
+    }
+end)
+
 RegisterNetEvent('quest:client:transportHudActivate', function(data)
     if not data then return end
     TransportTimer.active = true
@@ -817,6 +930,18 @@ RegisterNetEvent('quest:client:transportHudActivate', function(data)
     TransportTimer.timeLimitSec = (data.timeLimitMin or 15) * 60
     TransportTimer.remainingSec = TransportTimer.timeLimitSec
     TransportTimer.phase = 'normal'
+
+    -- S6a：货单由服务端生成，这里只读渲染；件数/品质/时限判定全在服务端。
+    local manifest = data.manifest
+    if type(manifest) == 'table' then
+        local units = tonumber(manifest.units) or 0
+        local par = tonumber(manifest.par_min) or tonumber(data.timeLimitMin) or 0
+        local hard = tonumber(manifest.hard_limit_min) or 0
+        QBCore.Functions.Notify(
+            ('📦 货单：%s × %d 件｜目标 %d 分钟｜硬上限 %d 分钟'):format(
+                tostring(manifest.cargo or '货物'), units, par, hard),
+            'primary', 8000)
+    end
 end)
 
 RegisterNetEvent('quest:client:transportHudDeactivate', function()
@@ -854,10 +979,9 @@ Citizen.CreateThread(function()
         end
         TransportTimer.phase = phase
 
-        -- 委托给 qb-hud 显示（与 drug dealer 一致）
-        if exports['qb-hud'] then
-            exports['qb-hud']:ShowTaskTimer(mins, secs, phase)
-        end
+        -- 不再委托 qb-hud 画任务计时器：左上角货运卡片已经从 GetTransportTimer 读同一份数据，
+        -- 两处显示会重复（而且 qb-hud 那个贴在屏幕另一处，风格与前四张卡不一致）。
+        -- 保留 phase 计算，供未来卡片做配色。
 
         ::timer_end::
     end

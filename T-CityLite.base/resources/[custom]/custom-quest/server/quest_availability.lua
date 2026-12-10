@@ -23,8 +23,10 @@ local QBCore = exports['qb-core']:GetCoreObject()
 
 local REASONS = {
     tags = 'You do not meet the requirements for this quest',
+    tier = 'Your freight rank is not high enough for this contract',
     police = 'Not enough officers on duty',
     license = 'You do not hold the required license',
+    hazmat = 'You do not hold the hazardous materials license',
     active = 'Quest already in progress',
     cooldown = 'Quest is on cooldown',
     arc = 'You must finish an earlier story arc first',
@@ -41,6 +43,7 @@ local ROLE_LABELS = {
     police = '警察',
     ems = '急救',
     justice = '司法',
+    taxi = '出租车司机',
 }
 local TIER_LABELS = { entry = '入门', mid = '中层', leader = '领袖' }
 local REP_RANK_LABELS = {
@@ -53,6 +56,14 @@ local ARC_LABELS = {
     cartel = '洛圣都地下帝国',
     police = '蓝墙内外',
     civilian = '洛圣都浮世绘',
+}
+-- 执照类型说人话：原始 key（driver/heavy/pilot…）对玩家没有意义，重点是「缺哪个证、去哪办」
+local LICENSE_LABELS = {
+    driver = '驾驶执照',
+    heavy = '重型载具执照',
+    pilot = '飞行执照',
+    boat = '船舶执照',
+    weapon = '武器执照',
 }
 -- 与 quest_manager 的 flagLabels 保持一致：那边用于拒绝提示，这里用于"需要先做出选择"
 local CHOICE_LABELS = {
@@ -162,8 +173,13 @@ local function choiceRequirement(source, choices)
 end
 
 --- 计算一条任务对某个玩家的全部需求。
+---@param source number
+---@param template table
+---@param activeIds table<string, boolean>|nil 调用方预先取好的活跃 quest_id 集合；
+---       传了就用 O(1) 查表，不再逐条问 QuestManager.IsQuestActive（它会同步读 DB）。
+---       List 循环必须传；单条 Detail/Check 不传，回退到一次 IsQuestActive 也只是一条 SQL。
 ---@return boolean ok, string|nil reasonCode, string|number|nil detail, table[] requirements
-function QuestAvailability.Evaluate(source, template)
+function QuestAvailability.Evaluate(source, template, activeIds)
     if type(template) ~= 'table' then return false, 'missing_template', nil, {} end
 
     local requirements = {}
@@ -173,6 +189,17 @@ function QuestAvailability.Evaluate(source, template)
 
     -- 1. 职业 / 标签（逐项列出）
     for _, entry in ipairs(tagRequirements(source, template.required_tags)) do add(entry) end
+
+    -- 1b. S6d 货运档位：与 TriggerQuest 的 logistics_tier 闸同一套判定/文案。
+    -- 资源内模块（同资源），缺失时跳过（与其它可选依赖同一策略）。
+    if type(template.logistics_tier) == 'string'
+        and type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.DescribeForTemplate) == 'function' then
+        local tier = QuestLogisticsTiers.DescribeForTemplate(source, template)
+        if type(tier) == 'table' then
+            add({ kind = 'tier', text = tier.text, met = tier.unlocked == true })
+        end
+    end
 
     local conditions = type(template.conditions) == 'table' and template.conditions or {}
 
@@ -197,8 +224,22 @@ function QuestAvailability.Evaluate(source, template)
         local hasLicense = callExport('custom-certificates', 'HasLicense', source, conditions.min_license)
         add({
             kind = 'license',
-            text = ('执照：%s'):format(tostring(conditions.min_license)),
+            text = ('执照：%s'):format(
+                LICENSE_LABELS[conditions.min_license] or tostring(conditions.min_license)),
             met = hasLicense ~= false,
+        })
+    end
+
+    -- 3b. S6c 危险品许可：与 TriggerQuest 的 hazard >= 2 门控保持一致。
+    -- 资源缺失时 callExport 返回 nil（宽松跳过），与其它条件同一策略。
+    local manifestCfg = type(template.logistics_manifest) == 'table'
+        and template.logistics_manifest or nil
+    if manifestCfg and (tonumber(manifestCfg.hazard) or 0) >= 2 then
+        local hasHazmat = callExport('custom-certificates', 'HasLicense', source, 'hazmat')
+        add({
+            kind = 'hazmat',
+            text = '危险品运输许可（hazmat）',
+            met = hasHazmat ~= false,
         })
     end
 
@@ -237,8 +278,16 @@ function QuestAvailability.Evaluate(source, template)
     end
 
     -- 6. 已在任务中（只有真的在进行中才列出来，否则是噪音）
-    if template.id and type(QuestManager) == 'table' and QuestManager.IsQuestActive then
-        if QuestManager.IsQuestActive(source, template.id) then
+    --    List 会传 activeIds（一次 GetActiveQuests 的同步 DB 读）；没有集合时才回退逐条问。
+    --    两者判定相同：活跃 = player_quests 里 status='in_progress' 的那一行。
+    if template.id then
+        local active = nil
+        if type(activeIds) == 'table' then
+            active = activeIds[template.id] == true
+        elseif type(QuestManager) == 'table' and QuestManager.IsQuestActive then
+            active = QuestManager.IsQuestActive(source, template.id) and true or false
+        end
+        if active then
             add({ kind = 'active', text = '该任务已在进行中', met = false })
         end
     end
@@ -266,7 +315,7 @@ function QuestAvailability.Evaluate(source, template)
     end
 
     -- 第二遍：按需求顺序给出"最早失败的那一项"作为 reason
-    for _, kind in ipairs({ 'tags', 'police', 'license', 'arc', 'arc_disabled', 'arc_done', 'choice', 'active', 'cooldown' }) do
+    for _, kind in ipairs({ 'tags', 'tier', 'police', 'license', 'hazmat', 'arc', 'arc_disabled', 'arc_done', 'choice', 'active', 'cooldown' }) do
         for _, req in ipairs(requirements) do
             if req.kind == kind and not req.met then
                 return false, kind, kind == 'license' and conditions.min_license or nil, requirements
@@ -300,6 +349,20 @@ function QuestAvailability.List(source)
     local rows = {}
     if type(QuestRegistry) ~= 'table' or not QuestRegistry.GetCategorizedList then return rows end
 
+    -- #491 回归：Evaluate 第 6 段要判断"这条任务是否在进行中"。逐条调用
+    -- QuestManager.IsQuestActive 会变成「目录条数条同步 SQL」——一次开手机几十上百条。
+    -- 这里一次取回活跃 id 集合，循环内只做 O(1) 查表；DB 读仍然只有
+    -- GetActiveQuests 这一处（player_quests 行的唯一真相）。
+    local activeIds = nil
+    if type(QuestManager) == 'table' and type(QuestManager.GetActiveQuests) == 'function' then
+        activeIds = {}
+        for _, quest in ipairs(QuestManager.GetActiveQuests(source) or {}) do
+            if type(quest) == 'table' and quest.quest_id then
+                activeIds[quest.quest_id] = true
+            end
+        end
+    end
+
     local catalog = QuestRegistry.GetCategorizedList() or {}
     for category, quests in pairs(catalog) do
         for _, entry in ipairs(quests) do
@@ -307,7 +370,13 @@ function QuestAvailability.List(source)
             if QuestRegistry.GetTemplate then
                 template = QuestRegistry.GetTemplate(entry.id) or entry
             end
-            local ok, reason, detail, requirements = QuestAvailability.Evaluate(source, template)
+            local ok, reason, detail, requirements = QuestAvailability.Evaluate(source, template, activeIds)
+            local contractTier = nil
+            if type(template.logistics_tier) == 'string'
+                and type(QuestLogisticsTiers) == 'table'
+                and type(QuestLogisticsTiers.DescribeForTemplate) == 'function' then
+                contractTier = QuestLogisticsTiers.DescribeForTemplate(source, template)
+            end
             rows[#rows + 1] = {
                 id = entry.id,
                 title = entry.title,
@@ -315,12 +384,16 @@ function QuestAvailability.List(source)
                 category = category,
                 level = entry.level or 1,
                 rewards = entry.rewards,
+                -- S6c：只有声明了物流货单的模板才能勾保险；UI 只按这个服务端字段显示开关。
+                insurance_available = type(template.logistics_manifest) == 'table',
                 available = ok == true,
                 reason = reason,
                 -- 不可接时给出"缺哪一条"，而不是一句英文占位
                 reason_text = ok == true and nil or (unmetText(requirements) or (reason and REASONS[reason])),
                 remaining_minutes = reason == 'cooldown' and detail or nil,
                 requirements = requirements,
+                -- S6d：分档合同的结构化档位信息（未达档位也要显示，不许隐藏）。
+                contract_tier = contractTier,
             }
         end
     end
@@ -349,6 +422,12 @@ function QuestAvailability.Detail(source, questId)
             type = step.type,
         }
     end
+    local contractTier = nil
+    if type(template.logistics_tier) == 'string'
+        and type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.DescribeForTemplate) == 'function' then
+        contractTier = QuestLogisticsTiers.DescribeForTemplate(source, template)
+    end
 
     return {
         id = template.id,
@@ -358,11 +437,14 @@ function QuestAvailability.Detail(source, questId)
         level = template.level or 1,
         rewards = template.rewards,
         steps = steps,
+        -- S6c：同 List —— 保险开关只对带物流货单的模板出现。
+        insurance_available = type(template.logistics_manifest) == 'table',
         available = ok == true,
         reason = reason,
         reason_text = ok == true and nil or (unmetText(requirements) or (reason and REASONS[reason])),
         remaining_minutes = reason == 'cooldown' and detail or nil,
         requirements = requirements,
+        contract_tier = contractTier,
     }
 end
 

@@ -28,6 +28,7 @@ server_scripts {
     '@core-framework/bus.lua',
     '@oxmysql/lib/MySQL.lua',
     'server/key_manager.lua',
+    'server/spawn_at_spots.lua', -- 可复用载具生成：固定点位选空位 + 实体同步复验 + 发钥匙
     'server/compat.lua',        -- 兼容桥先加载，main.lua exports 覆盖
     'server/vehicle_state.lua', -- v0.9: 统一车辆状态 (替代 qb-mechanicjob 状态缓存)
     'server/dashboard_api.lua', -- v0.7b: 中控屏服务端 API
@@ -38,6 +39,7 @@ client_scripts {
     -- 客户端共享助手（加载期包含，零调用开销；必须排在其它 client 脚本之前）
     '@core-framework/client/shared.lua',
     'client/main.lua',
+    'client/spawn_at_spots.lua',       -- 可复用载具生成（服务端选点，客户端创建 + SetNetworkIdCanMigrate）
     'client/vehicle_degradation.lua', -- v0.9: 里程/引擎损耗/磨损部件 (修复帧级扣血 Bug)
     'client/vehicle_nitrous.lua',     -- v0.9: 氮气加速系统
     'client/seatbelt.lua',

@@ -166,6 +166,8 @@ function QuestRegistry.GetAllIds(category)
 end
 
 --- 获取按分类组织的模板列表（用于手机 UI）
+--- deprecated 的旧壳不进 catalog（手机/`GetQuestCatalog` 看不到），但 GetTemplate 仍能解析：
+--- 历史 id（存量的 player_quests 行、quest_econ 的受闸清单）不会因为下架而消失。
 ---@return table { category = { quests = { {id, title, description, level}, ... } } }
 function QuestRegistry.GetCategorizedList()
     local result = {}
@@ -173,7 +175,7 @@ function QuestRegistry.GetCategorizedList()
         local quests = {}
         for _, questId in ipairs(ids) do
             local tmpl = QuestRegistry._templates[questId]
-            if tmpl then
+            if tmpl and tmpl.deprecated ~= true then
                 table.insert(quests, {
                     id = tmpl.id,
                     title = tmpl.title,
@@ -249,6 +251,7 @@ local function LoadExternalQuests()
                     'config/quests/quest_driver_exam.lua',
                     'config/quests/quest_pilot_exam.lua',
                     'config/quests/quest_public_services.lua',
+                    'config/quests/taxi_shift.lua',
                     'config/quests/quest_legal_aviation.lua',
                     'config/quests/quest_civilian_misc.lua',
                     -- v0.8b: 配送地址池 (不注册为任务模板，但需加载)

@@ -498,3 +498,16 @@ end)
 exports('CityTreasuryBalance', function(cb)
     return City.GetBalance(cb)
 end)
+
+-- 跨资源市政入账（如 custom-quest 的出租车抽成）：复用同一套 Deposit（审计 + ref 幂等），
+-- 不新写 SQL，也不允许别的资源直接写 bank_accounts 的 city 行。
+exports('CityTreasuryDeposit', function(amount, reason, ref, cb)
+    return City.Deposit(amount, reason, ref, cb)
+end)
+
+-- S7（#545）：市长预算（core-identity administration.lua）复用同一套 Spend。
+-- 只暴露“走 City.Spend”的入口，**不新增余额写路径**；单笔/每日 cap 是调用方策略，
+-- 本服务仍只负责 ValidateAmount + ref 幂等 + city_treasury_audit。
+exports('CityTreasurySpend', function(amount, reason, ref, actor, cb)
+    return City.Spend(amount, reason, ref, actor, cb)
+end)

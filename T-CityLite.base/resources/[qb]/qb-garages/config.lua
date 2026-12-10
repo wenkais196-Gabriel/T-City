@@ -392,18 +392,19 @@ Config.Garages = {
         requiredLicense = 'pilot'
     },
     airdepot = {
-        label = 'Air Depot',
+        label = 'Air Depot · 扣押场',
         takeVehicle = vector3(-1270.01, -3377.53, 14.33),
         spawnPoint = {
             vector4(-1270.01, -3377.53, 14.33, 329.25)
         },
         showBlip = true,
-        blipName = 'Air Depot',
-        blipNumber = 359,
+        -- 和 Depot Lot 对齐：这是扣押/领取场，不是可存取的机库；
+        -- 用 depot 图标（68）和明确的名字，避免被误认成 Airport Hangar。
+        blipName = 'Air Depot · Impound',
+        blipNumber = 68,
         blipColor = 3,
         type = 'depot',
-        category = Config.VehicleClass['air'],
-        requiredLicense = 'pilot'
+        category = Config.VehicleClass['air']
     },
     lsymc = {
         label = 'LSYMC Boathouse',
@@ -472,6 +473,31 @@ Config.Garages = {
         blipNumber = 68,
         blipColor = 2,
         type = 'depot',
+        category = Config.VehicleClass['rig'],
+        requiredLicense = 'heavy'
+    },
+    -- 港口货运总站车库（欧卡任务的总站：接单 / 验车 / 存车头）
+    -- custom-quest 的 TRUCK_DEPOT 就在 30 m 内（签到场：900.0, -3150.0, 5.0）。
+    -- 3 个车位沿 Buccaneer Way 西侧路肩南北排开；坐标已用 GTA 车辆节点图核对：
+    -- 最近节点距离 3.0–8.1 m、高差 ≤ 0.03 m、非水面。
+    -- 车头朝北（heading 0），与道路切向一致，出场直接并线。
+    --
+    -- ⚠️ type 必须是 'public'：qb-garages 的 'depot' 是**扣押场**语义
+    -- （server GetGarageVehicles 对 type=='depot' 只查 depotprice > 0 的车），
+    -- 玩家自己停进去的车在 depot 里根本不会列出来。同港口的 dumborigparking 也是 public。
+    porttruckdepot = {
+        label = 'Port Trucking Depot',
+        takeVehicle = vector3(894.0, -3146.0, 5.0),
+        spawnPoint = {
+            vector4(876.0, -3136.0, 5.0, 0.0),
+            vector4(876.0, -3148.0, 5.0, 0.0),
+            vector4(876.0, -3160.0, 5.0, 0.0)
+        },
+        showBlip = true,
+        blipName = 'Port Trucking Depot',
+        blipNumber = 357,
+        blipColor = 2,
+        type = 'public',
         category = Config.VehicleClass['rig'],
         requiredLicense = 'heavy'
     },

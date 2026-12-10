@@ -256,6 +256,8 @@ local DEVCMD_ALLOWED = {
     -- 真机验收：把玩家挪到世界交互点。GTA 把光标锁在屏幕角、合成点击进不了 CEF，
     -- 想站到 qb-target 的 box zone 上只能靠这个。坐标由调用方（agent）给。
     '^tpme %-?%d+%.?%d* %-?%d+%.?%d* %-?%d+%.?%d*$',
+    -- S5a 公交总站车位校准：客户端打印玩家/车辆坐标 + 朝向（默认关，见 custom-quest）
+    '^bus_bay_here$',
 }
 
 -- 一条 devcmd 最多这么长：手机命令都短，超长的要么是误用，要么是想塞别的

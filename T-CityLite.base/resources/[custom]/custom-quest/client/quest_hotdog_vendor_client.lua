@@ -11,8 +11,9 @@
 --   * 价格、库存、能不能买全部由 server/quest_vendor.lua 决定；本文件用
 --     vendorState 的数字只做显示。按下 Enter 时不带金额、不带库存判断结果，
 --     也不把本地禁用当成权限（面板隐藏 ≠ 授权）。
---   * 唯一的客户端 → 服务端出口是 quest:server:vendorAction（action='purchase'）。
---     开卖/收摊/成交/拒绝都走本地 TriggerEvent，由接线方转成服务端动作。
+--   * 客户端 → 服务端的动作全部走 quest:server:vendorAction
+--     （accept / reject / purchase / cook / close）；服务端按 offerId / boothNetId
+--     反查会话后再裁决。本文件不自己算价格、库存或成交结果。
 --
 -- 事件契约（只接收两条下行事件）：
 --   quest:client:vendorState { questId, boothNetId, coords, state, stock, raw,
@@ -21,7 +22,9 @@
 --                              expiresAt, remainingMs, inboundMs, patienceMs }
 --
 -- 键位（RegisterKeyMapping，玩家可在游戏设置里改）：
---   E = 摊主开卖/收摊；Y = 成交；N = 拒绝；ALT = 玩家购买菜单。
+--   E = 摊主开卖/收摊；G = 做热狗；Y = 成交；N = 拒绝；ALT = 玩家购买菜单。
+--   面板可见时 RegisterKeyMapping 可能因 NUI 焦点不再派发，主循环另有
+--   IsRawKeyDown 边沿轮询兜底（见 [quest-hotdog-vendor-keys] 标记块）。
 --   ⚠️ 与 UX 规格 §5.1 的差异：规格用 G 开卖/打烊、ALT 走 qb-target；
 --      本片按任务书用 E / ALT。ALT 会同时触发 qb-target（它默认也绑 LMENU），
 --      真机如果两套 UI 打架，应改成 qb-target 的一个选项或换键。
@@ -65,12 +68,14 @@ local CONTROL_FRONTEND_CANCEL2 = 202
 
 local OWNER_DISTANCE = 3.0      -- 摊主状态条 / 开卖收摊
 local BUYER_DISTANCE = 2.5      -- 玩家购买菜单
+local KEY_POLL_DISTANCE = 3.0   -- #490：距任一摊位这么近就轮询原始按键（E/G）
 local PUBLIC_CLEAR_DISTANCE = 12.0  -- 超过它就不再收到广播，清掉旁观者记录（服务端半径 10 m + 2 m 余量）
 local PENDING_MS     = 3000     -- 发出开卖/收摊请求后等新 vendorState 的窗口
 local BUY_DEBOUNCE_MS = 1500    -- 本地防连点；真正的频率闸在服务端
 local WAIT_IDLE      = 500      -- 没有任何摊位时
 local WAIT_FAR       = 150      -- 有摊位但玩家不在范围内
 local WAIT_NEAR      = 0        -- 玩家在范围内 / 报价 / 菜单
+local WAIT_DEPART    = 250      -- 有顾客在离场：走位是 native 任务，250 ms 够用
 
 -- 服务端时间戳与客户端 GetGameTimer 不同源时的兜底耐心。
 -- 45s 是 server/quest_vendor.lua 的默认 patience_ms；只有在接线方既没给
@@ -117,6 +122,7 @@ local Booths = {}          -- [boothNetId] = booth 记录
 local ActiveOffer = nil    -- 当前报价（同一时刻只显示一个）
 local BuyMenu = nil        -- 购买菜单
 local ResolvedOffers = {}  -- 已按过 Y/N 的 offerId，防止重复事件把面板弹回来
+local DepartingCustomers = {} -- [ped] = 离场记录；不挂在 ActiveOffer 上，不占进店名额
 
 -- ==============================================================
 -- 小工具
@@ -173,26 +179,29 @@ local function UiHasFocus()
     return nui or pause
 end
 
+--- 报价面板开着（且顾客已到位）时，E/G 必须无效。
+--- #490 起报价不再申请 NUI 焦点，旧代码靠 Focus.IsActive() 顺带挡住 E/G 的前提没了；
+--- UX §3.7「报价打开时不能做热狗/打烊」必须显式判，否则 E 会把摊子关了、G 会开小游戏。
+local function OfferModalActive()
+    return ActiveOffer ~= nil and ActiveOffer.arrived == true
+end
+
 local function IsDeadPed(ped)
     return type(IsEntityDead) == 'function' and NativeBool(IsEntityDead(ped))
 end
 
 -- ==============================================================
--- 中文必须用自带字体：GTA 内置字体没有 CJK 字形
+-- 中文一律走 NUI（html/vendor.html 由 CEF + 系统字体渲染）
 --
--- 真机实测：原来的状态条整排画成 □□□（中文全丢），因为 SetTextFont(4) 只有拉丁字形。
--- FiveM 的 RegisterFontFile 可以从资源里加载字体并返回一个 id，把它交给 SetTextFont
--- 就能正常显示中文。字体是 NotoSansSC 的子集（约 450 KB，见 tools/dev/build_quest_font.py）。
+-- 本 build 不支持 RegisterFontFile：真机实测调用只回 FiveM 的 unknown font file，
+-- 中文交给 DrawText / DrawText3D 仍然整排方块。这是已知限制，不是启动故障。
+-- 注册调用保留给将来支持该 API 的 build；失败不打印告警，别指望原生 DrawText。
 -- ==============================================================
 
-local UI_FONT = 4   -- 回退值：字体加载失败时至少英文数字还能看
+local UI_FONT = 4   -- 回退值：只有英文/数字会走原生绘制
 CreateThread(function()
     local ok, id = pcall(function() return RegisterFontFile('fonts/hotdog_ui.ttf') end)
-    if ok and type(id) == 'number' and id > 0 then
-        UI_FONT = id
-    else
-        print('[quest-hotdog-vendor] ⚠️ 中文字体加载失败，界面文字会显示成方块')
-    end
+    if ok and type(id) == 'number' and id > 0 then UI_FONT = id end
 end)
 
 -- ==============================================================
@@ -332,6 +341,205 @@ local function PickSpawnPoint(boothCoords, angleDeg, distanceM)
 end
 -- [quest-hotdog-inbound] end
 
+-- ==============================================================
+-- 顾客离场：到店 → 交易 → 走人，完整生命周期（#507）
+--
+-- 真机：成交后 NPC 原地不动，后来的顾客继续刷，最后十几个人挤在摊前。
+-- 现在每位顾客都要走完「等待 → 离场」，由既有主循环增量推进：
+--   * 成交：短动作（≤1.5 s）→ 沿来路方向走 25–40 m → 到达或 15 s 超时删 ped；
+--   * 拒绝：不满动作（≤1 s）→ 同上；
+--   * 报价超时：不播动作，直接走；
+--   * 会话结束（收摊 / 失败 / 断线 / 资源停止）：一次删掉本摊全部顾客。
+-- 离场记录与 ActiveOffer 分开存：离场中的 ped 不占下一位顾客的进店名额。
+-- ==============================================================
+
+-- [quest-hotdog-departure] begin
+-- 动作只有四种（调用方按 kind 执行 native）：
+--   clear_all  会话结束：一次清掉本摊全部顾客（含离场中的）
+--   pose_leave 先原地播动作，动作结束再走（pose = 'wave' | 'sulk'）
+--   leave      不播动作，直接走
+--   delete     这一位走完（到达或超时），删掉
+local DEPART_POSE_DEAL_MS = 1200       -- 成交动作，上限 1.5 s
+local DEPART_POSE_REJECT_MS = 900      -- 拒绝动作，上限 1 s
+local DEPART_WALK_TIMEOUT_MS = 15000   -- 离场走位上限
+
+--- 纯状态机：顾客记录 + 事件 → 动作（nil = 不用做事）。
+---@param customer table|nil { state='waiting'|'posing'|'walking', walkDeadlineMs=number|nil }
+---@param event string 'deal'|'reject'|'timeout'|'pose_done'|'arrived'|'tick'|'session_end'
+---@param now number|nil 主循环时钟（GetGameTimer）
+---@return table|nil action
+local function DepartureAction(customer, event, now)
+    if type(customer) ~= 'table' then return nil end
+
+    -- 会话结束优先于个人状态：等待 / 播动作 / 走到一半的都一起清。
+    if event == 'session_end' then return { kind = 'clear_all' } end
+
+    local state = customer.state
+    if state == 'walking' then
+        if event == 'arrived' then return { kind = 'delete' } end
+        if event == 'tick' then
+            local deadline = tonumber(customer.walkDeadlineMs) or 0
+            local clock = tonumber(now) or 0
+            if deadline > 0 and clock >= deadline then return { kind = 'delete' } end
+        end
+        return nil
+    end
+
+    if state == 'posing' then
+        if event == 'pose_done' then return { kind = 'leave' } end
+        return nil
+    end
+
+    if state == 'waiting' then
+        if event == 'deal' then
+            return { kind = 'pose_leave', pose = 'wave', poseMs = DEPART_POSE_DEAL_MS }
+        end
+        if event == 'reject' then
+            return { kind = 'pose_leave', pose = 'sulk', poseMs = DEPART_POSE_REJECT_MS }
+        end
+        if event == 'timeout' then return { kind = 'leave' } end
+    end
+    return nil
+end
+-- [quest-hotdog-departure] end
+
+local DEPART_WALK_MIN_M = 25.0        -- 离场点距摊位至少这么远
+local DEPART_WALK_MAX_M = 40.0        -- 离场点距摊位最多这么远
+local DEPART_ARRIVE_M = 2.0           -- 走到离场点这么近就算到达
+
+--- 删除一个顾客 ped，并从离场登记表里删掉。
+local function DeleteCustomerPed(ped)
+    if not ped then return end
+    if NativeBool(DoesEntityExist(ped)) then
+        pcall(function()
+            SetEntityAsMissionEntity(ped, true, true)
+            DeleteEntity(ped)
+        end)
+    end
+    DepartingCustomers[ped] = nil
+end
+
+--- 会话结束：一次删掉本摊全部顾客。filter=nil 清全部（资源停止）。
+--- filter 可带 questId / boothNetId，命中任一就算本摊。
+local function ClearDepartingCustomers(filter)
+    for ped, record in pairs(DepartingCustomers) do
+        local match = filter == nil
+            or (filter.questId ~= nil and record.questId == filter.questId)
+            or (filter.boothNetId ~= nil and filter.boothNetId ~= 0
+                and record.boothNetId == filter.boothNetId)
+        if match then DeleteCustomerPed(ped) end
+    end
+end
+
+--- 执行状态机动作。所有 native 都 pcall：ped 可能在动作落地前被别的脚本删掉。
+local function ApplyDepartureAction(record, action, now)
+    if type(record) ~= 'table' or type(action) ~= 'table' then return end
+    local ped = record.ped
+    if not ped then return end
+
+    if action.kind == 'pose_leave' then
+        record.state = 'posing'
+        record.pose = action.pose
+        record.poseUntilMs = now + (tonumber(action.poseMs) or 0)
+        -- 成交用开心动作，拒绝用不满动作；动作结束后由主循环切到走位。
+        local scenario = action.pose == 'wave'
+            and 'WORLD_HUMAN_CHEERING' or 'WORLD_HUMAN_STAND_IMPATIENT'
+        pcall(function()
+            FreezeEntityPosition(ped, true)
+            TaskStartScenarioInPlace(ped, scenario, 0, true)
+        end)
+        return
+    end
+
+    if action.kind == 'leave' then
+        record.state = 'walking'
+        record.walkDeadlineMs = now + DEPART_WALK_TIMEOUT_MS
+
+        local origin = record.boothCoords
+        if not origin then
+            local ok, coords = pcall(GetEntityCoords, ped)
+            if ok then origin = coords end
+        end
+        if not origin then
+            -- 连自己的坐标都拿不到：直接删，别留一个永远走不完的登记。
+            DeleteCustomerPed(ped)
+            return
+        end
+
+        -- 沿来路返回：生成点与摊位连线的同一角度，距离 25–40 m。
+        local angle = tonumber(record.angleDeg) or math.random(0, 359)
+        local distance = math.random(math.floor(DEPART_WALK_MIN_M),
+            math.floor(DEPART_WALK_MAX_M))
+        record.exit = PickSpawnPoint(origin, angle, distance)
+
+        -- 不瞬移：离场只发走位任务；途中被删是允许的。
+        pcall(function()
+            ClearPedTasks(ped)
+            FreezeEntityPosition(ped, false)
+            TaskGoToCoordAnyMeans(ped, record.exit.x, record.exit.y, record.exit.z,
+                1.0, 0, false, 786603, 0.0)
+        end)
+        return
+    end
+
+    if action.kind == 'delete' then
+        DeleteCustomerPed(ped)
+        return
+    end
+
+    if action.kind == 'clear_all' then
+        ClearDepartingCustomers()
+    end
+end
+
+--- 开始离场。offer 只用于拿摊位坐标 / 来路角度 / questId / boothNetId。
+local function BeginCustomerDeparture(ped, event, offer)
+    if not ped or not NativeBool(DoesEntityExist(ped)) then return end
+    if DepartingCustomers[ped] then return end   -- 已经在离场，不重复登记
+
+    local record = {
+        ped = ped,
+        state = 'waiting',
+        questId = offer and offer.questId or nil,
+        boothNetId = offer and offer.boothNetId or 0,
+        boothCoords = offer and offer.boothCoords or nil,
+        angleDeg = offer and offer.inboundAngleDeg or nil,
+    }
+    DepartingCustomers[ped] = record
+    local now = GetGameTimer()
+    ApplyDepartureAction(record, DepartureAction(record, event, now), now)
+end
+
+--- 主循环每轮调用：动作结束 → 走位 → 到达/超时删除。不新开轮询。
+local function UpdateDepartingCustomers(now)
+    for ped, record in pairs(DepartingCustomers) do
+        if not NativeBool(DoesEntityExist(ped)) then
+            -- 已被别的路径删掉（例如玩家死亡 / 会话清理）：只删登记。
+            DepartingCustomers[ped] = nil
+        else
+            local event = nil
+            if record.state == 'posing' then
+                if now >= (record.poseUntilMs or 0) then event = 'pose_done' end
+            elseif record.state == 'walking' then
+                local exit = record.exit
+                if exit then
+                    local coords = GetEntityCoords(ped)
+                    local dx, dy = coords.x - exit.x, coords.y - exit.y
+                    if (dx * dx + dy * dy) <= DEPART_ARRIVE_M * DEPART_ARRIVE_M then
+                        event = 'arrived'
+                    end
+                end
+                if not event and now >= (record.walkDeadlineMs or 0) then
+                    event = 'tick'
+                end
+            end
+            if event then
+                ApplyDepartureAction(record, DepartureAction(record, event, now), now)
+            end
+        end
+    end
+end
+
 local INBOUND_ARRIVE_M = 2.4          -- 走到摊位外这么远就进 WAITING
 local INBOUND_TIMEOUT_MS = 45000      -- 走位上限；超时拉到位，不让面板永远等
 local INBOUND_POLL_MS = 500           -- SetTimeout 链的检查间隔（不新开 Wait(0) 循环）
@@ -414,9 +622,48 @@ local function NuiSend(payload)
     SendNUIMessage(payload)
 end
 
---- 摊主状态条
-local function InboundHint(distance)
-    local meters = tonumber(distance)
+-- [quest-hotdog-readout] begin
+-- 状态板读数语义（#510）：
+--   * 剩余 = 租借会话还剩多久（mm:ss），由同一包里的 expiresAtMs - serverNowMs 得出；
+--     ≤0 一律显示「已到期」，不回退成 00:00 或负数。
+--   * 顾客提示：报价已到位（顾客站在摊前等 Y/N）优先说「顾客在等您」；
+--     只有顾客还在路上、且没有到店报价时才显示距离。
+-- 纯函数：不碰 native / 全局，单测探针可以脱离 FiveM 直接跑。
+local READOUT_INBOUND_TTL_MS = 60 * 1000
+
+--- 剩余租借毫秒 → 'mm:ss'；nil / 坏形状 → nil；≤0 → '已到期'。
+---@param remainingMs number|nil
+---@return string|nil
+local function FormatRentRemaining(remainingMs)
+    local ms = tonumber(remainingMs)
+    if not ms or ms ~= ms then return nil end
+    if ms <= 0 then return '已到期' end
+    -- 向上取整到秒：还剩 1–999 ms 时显示 00:01，而不是提前归零。
+    local totalSeconds = math.ceil(ms / 1000)
+    return ('%02d:%02d'):format(math.floor(totalSeconds / 60), totalSeconds % 60)
+end
+
+--- 顾客提示（纯函数）。
+---@param state table|nil {
+---   hasOffer  = boolean,      -- 报价已到位（顾客在等 Y/N）
+---   inbound   = boolean,      -- 顾客在途（还没到店）
+---   distance  = number|nil,   -- 距摊位米数
+---   ageMs     = number|nil,   -- 在途状态已持续多久
+---   pedExists = boolean|nil,  -- 在途 ped 是否还在
+--- }
+---@return string|nil
+local function CustomerHint(state)
+    if type(state) ~= 'table' then return nil end
+
+    -- 顾客已经到店：距离字段可能还是走位时的旧值，必须让“在等您”覆盖它。
+    if state.hasOffer == true then return '顾客在等您' end
+
+    if state.inbound ~= true then return nil end
+    -- 顾客被删 / 走位状态卡住超过 60 s：清空距离，不显示一个永远不动的旧读数。
+    if state.pedExists == false then return nil end
+    if (tonumber(state.ageMs) or 0) > READOUT_INBOUND_TTL_MS then return nil end
+
+    local meters = tonumber(state.distance)
     if not meters or meters ~= meters then
         return '顾客正在走来'
     end
@@ -424,21 +671,60 @@ local function InboundHint(distance)
     local rounded = math.max(5, math.floor((meters + 2.5) / 5) * 5)
     return ('顾客正在走来（约 %d 米）'):format(rounded)
 end
+-- [quest-hotdog-readout] end
+
+--- 租借到期预警（#509）：服务端每秒推一次 vendorState，HUD 用它带的 expiresAtMs
+--- （Unix epoch ms）减同一包的 serverNowMs 算剩余，剩 ≤ 120 s 时提醒一次。
+--- 标记按「会话」记（questId + 截止时刻）：同一会话不刷屏，换新会话会重新提醒。
+--- 不用客户端 os.time() 直接减 expiresAtMs —— 两边时钟不同源。
+local RENTAL_WARN_MS = 120 * 1000
+local RentalWarnedKey = nil
+
+local function WarnRentalExpiry(booth)
+    local expiresAtMs = tonumber(booth and booth.expiresAtMs) or 0
+    if expiresAtMs <= 0 then return end
+    local serverNowMs = tonumber(booth.serverNowMs) or 0
+    if serverNowMs <= 0 then serverNowMs = os.time() * 1000 end
+    local remainingMs = expiresAtMs - serverNowMs
+    if remainingMs <= 0 or remainingMs > RENTAL_WARN_MS then return end
+
+    local key = ('%s|%s'):format(tostring(booth.questId), tostring(expiresAtMs))
+    if RentalWarnedKey == key then return end
+    RentalWarnedKey = key
+    Notify('⏰ 还剩 2 分钟，超时将没收押金', 'error', 8000)
+end
 
 local function PushStatus(booth, now)
     local pending = booth.pendingUntil and now < booth.pendingUntil
-    local inbound = ActiveOffer and not ActiveOffer.arrived
-        and (not ActiveOffer.boothNetId or ActiveOffer.boothNetId == 0
-            or ActiveOffer.boothNetId == booth.boothNetId)
-    local hint
-    if inbound then
-        hint = InboundHint(ActiveOffer.inboundDistance)
-    elseif pending then
-        hint = '[E] 收摊中…'
-    elseif booth.state == 'open' then
-        hint = booth.raw > 0 and '[E] 收摊 · [G] 做热狗' or '[E] 收摊（原料用完了）'
-    else
-        hint = '已收摊 · 回租赁点结算'
+
+    -- #510：顾客提示只有两种来源，优先级写死：
+    --   1. 报价已到位（顾客站在摊前等 Y/N）→「顾客在等您」；
+    --   2. 顾客仍在路上 → 距离（超过 60 s 或 ped 被删时 CustomerHint 返回 nil）。
+    -- 两个分支都只认本摊的报价；别的摊的报价不能污染自己的状态条。
+    local offerForBooth = ActiveOffer and (not ActiveOffer.boothNetId
+        or ActiveOffer.boothNetId == 0 or ActiveOffer.boothNetId == booth.boothNetId)
+    local customerHint = nil
+    if offerForBooth and ActiveOffer.arrived == true then
+        customerHint = CustomerHint({ hasOffer = true })
+    elseif offerForBooth then
+        customerHint = CustomerHint({
+            inbound = true,
+            distance = ActiveOffer.inboundDistance,
+            ageMs = now - (ActiveOffer.receivedAt or now),
+            pedExists = ActiveOffer.localPed == nil
+                or NativeBool(DoesEntityExist(ActiveOffer.localPed)),
+        })
+    end
+
+    local hint = customerHint
+    if not hint then
+        if pending then
+            hint = '[E] 收摊中…'
+        elseif booth.state == 'open' then
+            hint = booth.raw > 0 and '[E] 收摊 · [G] 做热狗' or '[E] 收摊（原料用完了）'
+        else
+            hint = '已收摊 · 回租赁点结算'
+        end
     end
 
     -- 剩余时间：服务端给的是租借会话的绝对截止时刻（epoch ms）+ 发送时的服务端
@@ -450,6 +736,8 @@ local function PushStatus(booth, now)
             and booth.serverNowMs or (os.time() * 1000)
         remainingMs = math.max(0, booth.expiresAtMs - serverNow)
     end
+    -- #510：语义写死成「剩余 mm:ss」；0 / 负数显示「已到期」，与 #509 的强制收摊一致。
+    local remainingText = FormatRentRemaining(remainingMs)
 
     local sig = ('%s|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s'):format(
         tostring(booth.state), booth.stock.exotic, booth.stock.rare, booth.stock.common,
@@ -464,6 +752,7 @@ local function PushStatus(booth, now)
         stock = booth.stock, raw = booth.raw, sold = booth.sold,
         served = booth.served, deposit = booth.deposit,
         expiresAtMs = booth.expiresAtMs, remainingMs = remainingMs,
+        remainingText = remainingText,
         revenue = tonumber(Money(booth.revenue)) or 0, hint = hint,
         questId = booth.questId,
     })
@@ -492,7 +781,8 @@ local function PushOffer()
             NuiMirror.offerSig = ''
             NuiSend({ action = 'offer', visible = false })
         end
-        -- 报价被 ResolveOffer 直接置空时不会走 HideOffer；这里兜底放焦点。
+        -- 报价被 ResolveOffer 直接置空时不会走 HideOffer；这里兜底释放可能残留的
+        -- owner（#490 起报价不再申请焦点，Release 是幂等的，留着防旧版本热重载）。
         Focus.ReleaseOwner('offer')
         return
     end
@@ -522,9 +812,11 @@ local function PushOffer()
         })
     end
 
-    -- 先渲染、再抢焦点（story-engine 的焦点顺序红线）。sig 没变也要登记一次：
-    -- 登记是幂等的，焦点被别的资源改掉后下一帧能补回来。
-    Focus.Acquire('offer')
+    -- 报价面板是纯展示 + 键位提示，#490 起**不再申请 NUI 焦点**：
+    --   * 面板不需要 CEF 输入，按键由主循环的 IsRawKeyDown 轮询负责；
+    --   * 一旦抢焦点，RegisterKeyMapping 不再派发，而 CEF 的 keydown 又可能落在
+    --     custom-ui 的全局输入层上 —— 两条路径会同时死（真机已取证）。
+    -- 购买菜单仍然申请焦点（它有鼠标行点击），但菜单键同样有原始按键兜底。
 end
 
 --- 买家提示（ALT 购买 / 摊主不在 / 打烊）
@@ -549,6 +841,18 @@ local function HideBuyerHint()
     NuiMirror.hintSig = nil
     NuiSend({ action = 'hint', visible = false })
 end
+-- 会话结束类原因：顾客不等 15 s 走位，随会话一起清掉。
+-- 其余原因（timeout / server_cleared / dead / nui_close / replaced）走正常离场。
+local SESSION_END_REASONS = {
+    booth_closed = true,
+    reopened = true,
+    completed = true,
+    failed = true,
+    abandoned = true,
+    dropped = true,
+    resourceStop = true,
+}
+
 local function ClearOffer(reason)
     local offer = ActiveOffer
     ActiveOffer = nil
@@ -557,8 +861,22 @@ local function ClearOffer(reason)
 
     -- localPed 归客户端（走位顾客）；npcOwned 是接线方明确把网络 ped 的
     -- 删除权交给客户端时才动，避免和服务端生成方重复删除打架。
-    if offer.localPed and NativeBool(DoesEntityExist(offer.localPed)) then
-        DeleteEntity(offer.localPed)
+    if offer.localPed then
+        if SESSION_END_REASONS[reason] then
+            -- 会话结束：不演离场动作，本摊顾客一次清完。
+            ClearDepartingCustomers({
+                questId = offer.questId,
+                boothNetId = offer.boothNetId,
+            })
+            if NativeBool(DoesEntityExist(offer.localPed)) then
+                DeleteEntity(offer.localPed)
+            end
+            DepartingCustomers[offer.localPed] = nil
+        else
+            -- 成交 / 拒绝在 ResolveOffer 里已经先登记；这里兜住超时、换人、
+            -- 玩家死亡、Esc 关面板等路径：顾客直接走，不播动作。
+            BeginCustomerDeparture(offer.localPed, 'timeout', offer)
+        end
     end
     if offer.npcOwned and offer.npcNetId > 0 then
         local entity = NetworkGetEntityFromNetworkId(offer.npcNetId)
@@ -690,12 +1008,17 @@ local function CleanupQuest(questId, reason)
         for netId, booth in pairs(Booths) do
             if booth.questId == questId then
                 Booths[netId] = nil
+                -- 会话结束：本摊还在离场的顾客也一起删掉。
+                ClearDepartingCustomers({ boothNetId = netId })
             end
         end
+        -- 摊位记录已经不在时，按 questId 兜底收掉离场登记。
+        ClearDepartingCustomers({ questId = questId })
     else
         ClearOffer(reason)
         ClearBuyMenu()
         Booths = {}
+        ClearDepartingCustomers()
     end
 end
 
@@ -806,6 +1129,9 @@ RegisterNetEvent('quest:client:vendorState', function(payload)
     }
     Booths[boothNetId] = booth
 
+    -- 到期预警走既有 state 推送：服务端每秒推一次，只有摊主会收到 expiresAtMs。
+    WarnRentalExpiry(booth)
+
     if payload.reason == 'opened' then
         -- 新一轮会话的 offer 序号从 1 重新开始（offerId 是 citizenid + seq）。
         -- 不清掉上一轮按过 Y/N 的 id，新会话第一单会被误判成“已经处理过”。
@@ -825,6 +1151,8 @@ RegisterNetEvent('quest:client:vendorState', function(payload)
         if BuyMenu and BuyMenu.boothNetId == boothNetId then
             ClearBuyMenu()
         end
+        -- 收摊 = 会话结束：本摊所有顾客（含已经走到一半的）一次删完。
+        ClearDepartingCustomers({ questId = questId, boothNetId = boothNetId })
         if booth.isOwner then
             ResolvedOffers = {}
         end
@@ -915,6 +1243,8 @@ RegisterNetEvent('quest:client:vendorOffer', function(payload)
         ClearOffer('replaced')
     end
 
+    local boothCoords = CoordsFromPayload(payload, math.floor(NumberOr(payload.boothNetId, 0)))
+
     ActiveOffer = {
         offerId = offerId,
         questId = type(payload.questId) == 'string' and payload.questId or nil,
@@ -935,6 +1265,9 @@ RegisterNetEvent('quest:client:vendorOffer', function(payload)
         receivedAt = now,
         initialMs = math.max(1000, remaining),
         npcOwned = payload.npcOwned == true or payload.npc_owned == true,
+        -- 离场要用：摊位坐标 + 生成时的来路角度（SpawnCustomerPed 回来后补）。
+        boothCoords = boothCoords,
+        inboundAngleDeg = nil,
         localPed = nil,
     }
 
@@ -942,7 +1275,6 @@ RegisterNetEvent('quest:client:vendorOffer', function(payload)
     -- 回调里直接调。生成完先确认「还是这一张报价」再挂上去，否则会把刚被替换掉的
     -- 报价的 ped 挂到新报价上（然后两边都不会删）。
     local wantOfferId = offerId
-    local boothCoords = CoordsFromPayload(payload, math.floor(NumberOr(payload.boothNetId, 0)))
     CreateThread(function()
         local ped, inbound = SpawnCustomerPed(boothCoords)
         if not ped then
@@ -961,6 +1293,8 @@ RegisterNetEvent('quest:client:vendorOffer', function(payload)
         end
         ActiveOffer.localPed = ped
         ActiveOffer.inboundDistance = inbound and inbound.distance or nil
+        -- 来路角度：从摊位指向生成点；离场沿同一角度走回去。
+        ActiveOffer.inboundAngleDeg = inbound and inbound.angleDeg or nil
         -- 生成后的前 3 秒由主循环每帧续期「不与玩家碰撞」，避免把玩家挤飞。
         ActiveOffer.noCollisionUntil = GetGameTimer() + INBOUND_NO_COLLISION_MS
         -- 从生成那一刻开始算走位预算；到位/超时后面板才会出现。
@@ -973,8 +1307,8 @@ end)
 -- ==============================================================
 
 local function HandleOwnerInteract()
-    -- 报价面板拿着焦点时 E 不该穿透到摊位（面板里的 Y/N 才是当前动作）。
-    if UiHasFocus() or Focus.IsActive() then return end
+    -- 报价面板开着时 E 不该穿透到摊位（面板里的 Y/N 才是当前动作）。
+    if UiHasFocus() or Focus.IsActive() or OfferModalActive() then return end
 
     local now = GetGameTimer()
     local ped = PlayerPedId()
@@ -1011,7 +1345,7 @@ end
 local cookPending = false
 
 local function HandleCook(ped)
-    if UiHasFocus() or Focus.IsActive() then return end
+    if UiHasFocus() or Focus.IsActive() or OfferModalActive() then return end
     local booth = NearestBooth(GetEntityCoords(ped), OWNER_DISTANCE, true)
     if not booth or booth.state ~= 'open' then return end
     if cookPending then return end
@@ -1048,7 +1382,11 @@ end)
 -- ==============================================================
 
 local function ResolveOffer(accept)
-    if UiHasFocus() then return end
+    -- 不查 IsNuiFocused：本服 custom-ui 的全局输入层可能持有 NUI 焦点，而报价面板
+    -- 自己不需要 CEF 输入（#490）。暂停菜单期间仍然不响应，避免 Y/N 穿透。
+    if type(IsPauseMenuActive) == 'function' and NativeBool(IsPauseMenuActive()) then
+        return
+    end
     if IsDeadPed(PlayerPedId()) then
         ClearOffer('dead')
         return
@@ -1068,12 +1406,19 @@ local function ResolveOffer(accept)
     -- 先本地收起，避免连按 Y/N 对同一 offerId 发两次。
     ActiveOffer = nil
     ResolvedOffers[offer.offerId] = true
+    HideOffer()
 
-    if accept then
-        TriggerEvent('quest:hotdog:acceptOffer', offer.offerId)
-    else
-        TriggerEvent('quest:hotdog:rejectOffer', offer.offerId)
-    end
+    -- #507：交易结束先登记离场（成交播短动作、拒绝播不满动作），
+    -- 之后由主循环推进走位与删除。客户端没有成交回执事件，这里按玩家的
+    -- 选择处理；服务端拒绝只会影响钱/库存，不会把已经在走的顾客留下。
+    BeginCustomerDeparture(offer.localPed, accept and 'deal' or 'reject', offer)
+
+    -- 唯一一条客户端 → 服务端出口：服务端按 offerId 反查会话，再判过期 / 库存 /
+    -- 距离 / 归属。客户端只报“我选了哪个”，不带金额和库存结论。
+    -- （#490 前这里是本地 TriggerEvent，但全仓没有任何监听者，服务端永远收不到
+    -- accept/reject —— 真机表现为面板超时、库存和收入都不动。）
+    TriggerServerEvent('quest:server:vendorAction',
+        accept and 'accept' or 'reject', { offerId = offer.offerId })
 end
 
 -- ==============================================================
@@ -1211,10 +1556,11 @@ end
 -- ==============================================================
 -- 键盘动作去重：CEF keydown 与 Lua 原生按键是两条路径
 --
--- 焦点开着（keepInput=true）时，同一颗键可能同时被：
---   * HTML 的 keydown 收到 → post('vendorKey' / 'offerAction')
---   * 游戏侧 RegisterKeyMapping / 控制号轮询收到 → 同一个 Lua 函数
--- 两条都执行会双发（成交两次、菜单跳两格）。这里按“动作”做 250ms 去重：
+-- 同一颗键可能同时被三条路径收到：
+--   * HTML 的 keydown → post('vendorKey' / 'offerAction')
+--   * 游戏侧 RegisterKeyMapping / 控制号轮询 → 同一个 Lua 函数
+--   * 主循环的 IsRawKeyDown 边沿轮询 → DispatchVendorAction
+-- 多条都执行会双发（成交两次、菜单跳两格）。这里按“动作”做 250ms 去重：
 -- 先到的那条执行，后到的丢弃。只有一条路径能到时，它照常工作。
 -- ==============================================================
 
@@ -1258,9 +1604,117 @@ local function DispatchVendorAction(action)
         end
     elseif action == 'menu_close' then
         handler = function() ClearBuyMenu() end
+    elseif action == 'owner_interact' then
+        handler = function() HandleOwnerInteract() end
+    elseif action == 'owner_cook' then
+        handler = function() HandleCook(PlayerPedId()) end
     end
     if not handler then return false end
     return DispatchAction(action, handler)
+end
+
+-- ==============================================================
+-- 原始按键边沿（#490 的可靠路径）
+--
+-- 为什么不用 IsControlJustPressed：报价 / 购买菜单打开时，本服 custom-ui 的全局
+-- 输入层可能拿着 NUI 焦点；此时 RegisterKeyMapping 不派发，CEF 的 keydown 也落在
+-- 它自己的根文档上。IsRawKeyDown 读的是硬件按键，不经过控制映射和 NUI 焦点 ——
+-- 与 custom-phone/client/core/nav.lua 的写法一致（[custom]/AGENTS.md 已知坑第 2 条）。
+--
+-- 轮询挂在既有主循环上（不新开 while true）：只有报价 / 购买菜单可见，或玩家距
+-- 摊位 ≤ 3 m 时才读键；其余时候直接返回，不产生任何原生调用。
+-- 所有动作仍汇到 DispatchVendorAction，由 DispatchAction 做 250 ms 去重。
+-- ==============================================================
+
+-- [quest-hotdog-vendor-keys] begin
+-- Windows 虚拟键码（UX 规格：E/G/Y/N 不许改键）。
+local VK_E = 0x45
+local VK_G = 0x47
+local VK_Y = 0x59
+local VK_N = 0x4E
+local VK_ESC = 0x1B
+local VK_UP = 0x26
+local VK_DOWN = 0x28
+local VK_ENTER = 0x0D
+
+--- 纯函数：原始按键 + 当前面板状态 → 动作（nil = 不派发）。
+--- 状态优先级：购买菜单 > 报价 > 仅靠近摊位。
+---   * 菜单：↑/↓/Enter/Esc（鼠标行点击仍走 NUI 回调）；
+---   * 报价：Y/N/Esc。UX §3.7 明确“报价打开时不能做热狗/打烊”，所以 G/E 返回 nil；
+---   * 仅靠近：E=开卖/收摊，G=做热狗。
+---@param vk number|nil
+---@param state table|nil { offerVisible:boolean, menuVisible:boolean, nearBooth:boolean }
+---@return string|nil action
+local function VendorKeyAction(vk, state)
+    if type(vk) ~= 'number' or type(state) ~= 'table' then return nil end
+    local menu = state.menuVisible == true
+    local offer = state.offerVisible == true
+    local near = state.nearBooth == true
+
+    if menu then
+        if vk == VK_UP then return 'menu_up' end
+        if vk == VK_DOWN then return 'menu_down' end
+        if vk == VK_ENTER then return 'menu_buy' end
+        if vk == VK_ESC then return 'menu_close' end
+        return nil
+    end
+    if offer then
+        if vk == VK_Y then return 'offer_accept' end
+        if vk == VK_N then return 'offer_reject' end
+        if vk == VK_ESC then return 'offer_close' end
+        return nil
+    end
+    if near then
+        if vk == VK_E then return 'owner_interact' end
+        if vk == VK_G then return 'owner_cook' end
+    end
+    return nil
+end
+-- [quest-hotdog-vendor-keys] end
+
+local RAW_KEYS = { VK_E, VK_G, VK_Y, VK_N, VK_ESC, VK_UP, VK_DOWN, VK_ENTER }
+local RawPrev = {}
+local RawArmed = false
+
+--- 主循环每轮调用一次。state = { offerVisible, menuVisible, nearBooth }。
+local function PollVendorKeys(state)
+    if type(state) ~= 'table' then return end
+    local active = state.offerVisible == true or state.menuVisible == true
+        or state.nearBooth == true
+    if not active then
+        RawPrev = {}
+        RawArmed = false
+        return
+    end
+
+    -- 暂停菜单期间不派发：原始按键绕过控制映射，必须自己挡。
+    if type(IsPauseMenuActive) == 'function' and NativeBool(IsPauseMenuActive()) then
+        RawPrev = {}
+        RawArmed = false
+        return
+    end
+
+    -- 首帧只记基线：避免面板出现前就按住的键被补发一次。
+    if not RawArmed then
+        for index = 1, #RAW_KEYS do
+            local vk = RAW_KEYS[index]
+            RawPrev[vk] = IsRawKeyDown ~= nil and IsRawKeyDown(vk) == true or false
+        end
+        RawArmed = true
+        return
+    end
+
+    for index = 1, #RAW_KEYS do
+        local vk = RAW_KEYS[index]
+        local down = IsRawKeyDown ~= nil and IsRawKeyDown(vk) == true or false
+        if down and not RawPrev[vk] then
+            local action = VendorKeyAction(vk, state)
+            if action then
+                DispatchVendorAction(action)
+            end
+        end
+        RawPrev[vk] = down
+    end
 end
 
 local function UpdateBuyMenu(pedCoords, now)
@@ -1346,12 +1800,18 @@ CreateThread(function()
     while true do
         local boothCount = 0
         for _ in pairs(Booths) do boothCount = boothCount + 1 end
+        local departingCount = 0
+        for _ in pairs(DepartingCustomers) do departingCount = departingCount + 1 end
 
         local sleep = WAIT_IDLE
         if ActiveOffer or BuyMenu then
             sleep = WAIT_NEAR
         elseif boothCount > 0 then
             sleep = WAIT_FAR
+        end
+        -- 有人还在离场：250 ms 推进一次（走位本身是 native 任务）。
+        if departingCount > 0 and sleep > WAIT_DEPART then
+            sleep = WAIT_DEPART
         end
 
         local now = GetGameTimer()
@@ -1368,6 +1828,10 @@ CreateThread(function()
         -- 旁观者记录没有服务端更新来源之后（离开广播半径），必须清掉。
         PruneBystanderBooths(pedCoords)
 
+        -- #507：离场状态机复用这条主循环（不新开 while true）：
+        -- 动作结束 → 走位；到达或 15 s 超时 → 删 ped。
+        UpdateDepartingCustomers(now)
+
         -- 报价到 0 自动消失；不替玩家成交（服务端 Tick 也会判过期）。
         if ActiveOffer and (dead or now >= ActiveOffer.expiresAt) then
             ClearOffer(dead and 'dead' or 'timeout')
@@ -1375,6 +1839,23 @@ CreateThread(function()
         if BuyMenu and dead then
             ClearBuyMenu()
         end
+
+        -- #490：报价 / 菜单 / 距摊位 ≤ 3 m 时才轮询原始按键。
+        -- 放在绘制之前，菜单导航和 Y/N 在同一帧就能生效，不用再等一帧。
+        -- 这不是新轮询：复用本主循环，inactive 时直接返回、不调任何原生。
+        local keyState = {
+            offerVisible = ActiveOffer ~= nil and ActiveOffer.arrived == true,
+            menuVisible = BuyMenu ~= nil,
+            nearBooth = false,
+        }
+        for _, booth in pairs(Booths) do
+            if booth.coords and #(pedCoords - booth.coords) <= KEY_POLL_DISTANCE then
+                keyState.nearBooth = true
+                break
+            end
+        end
+        PollVendorKeys(keyState)
+        if keyState.nearBooth and not dead then sleep = WAIT_NEAR end
 
         if ActiveOffer then
             SustainInboundNoCollision(now)
@@ -1424,16 +1905,17 @@ end)
 -- 为什么用 RegisterKeyMapping 而不是每帧 IsControlJustPressed(0, 38)：
 --   E / ALT 在别的资源里已经有绑定（qb-doorlock、qb-target），按键映射至少
 --   允许玩家在设置里改键。菜单导航同时支持 CEF keydown（上下/Enter/Esc）与
---   原生控制号；两条路径都汇到 DispatchAction 做 250ms 去重，不会双发。
+--   原生控制号；这些路径和 #490 的 IsRawKeyDown 轮询都汇到 DispatchVendorAction，
+--   由 DispatchAction 做 250ms 去重，不会双发。
 -- ==============================================================
 
 RegisterCommand('quest_hotdog_vendor_interact', function()
-    HandleOwnerInteract()
+    DispatchVendorAction('owner_interact')
 end, false)
 RegisterKeyMapping('quest_hotdog_vendor_interact', '热狗摊 · 开卖/收摊', 'keyboard', 'E')
 
 RegisterCommand('quest_hotdog_vendor_cook', function()
-    HandleCook(PlayerPedId())
+    DispatchVendorAction('owner_cook')
 end, false)
 RegisterKeyMapping('quest_hotdog_vendor_cook', '热狗摊 · 做热狗', 'keyboard', 'G')
 

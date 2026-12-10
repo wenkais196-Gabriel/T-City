@@ -28,7 +28,8 @@ files {
     'config/quests/quest_chain_miner.lua',
     'config/quests/quest_logistics.lua',
     'config/quests/quest_hotdog.lua',      -- 热狗正式班次：租车 → 摆摊 → 做/卖 → 还车（#476）
-    'config/quests/hotdog_roads.json',      -- 生成物：摆摊「挡车道」判据用的路面点（tools/dev/booth_roads.py）
+    'config/quests/hotdog_roads.json',
+    'config/quests/bus_stops.json',      -- 原版 49 个公交站台（DurtyFree 数据转储），bus 站点出处      -- 生成物：摆摊「挡车道」判据用的路面点（tools/dev/booth_roads.py）
     'config/quests/quest_cartel_initiation.lua',
     'config/quests/quest_cartel_drug_run.lua',
     'config/quests/quest_chain_cartel.lua',
@@ -37,7 +38,8 @@ files {
     -- P2: 驾考 + 飞行 + 公共服务 + 民航 + 市井商业
     'config/quests/quest_driver_exam.lua',
     'config/quests/quest_pilot_exam.lua',
-    'config/quests/quest_public_services.lua',
+    'config/quests/quest_public_services.lua',   -- taxi_fare 旧壳（deprecated，不进 catalog）
+    'config/quests/taxi_shift.lua',              -- S4 #480：玩家乘客出租车班次
     'config/quests/quest_garbage.lua',
     'config/quests/quest_bus.lua',
     'config/quests/quest_legal_aviation.lua',
@@ -95,10 +97,17 @@ server_scripts {
     'server/quest_vendor.lua',             -- S4：顾客会话（NPC 报价 / 玩家购买 / Tick 推进）
     'server/quest_vendor_bridge.lua',      -- S4 接线：开卖/Tick/动作事件（只开一条 vendorAction）
     'server/quest_settle.lua',              -- S5：结算账单（六行 + 幂等回执）
+    'server/quest_shift_common.lua',        -- S5a：班次押金/四结局/回收/孤儿清扫共用段（必须先于 taxi/bus）
+    'server/taxi_trip.lua',                 -- S4 #480：玩家乘客行程状态机 + 里程采样 + 结算
+    'server/bus_shift.lua',                 -- S5a #554：公交班次（押金/模板交班时限/四结局回收）
+    'server/quest_logistics_cargo.lua',       -- S6b: 交付去向三分支（market/storage/police_seized）+ 货场仓单
+    'server/quest_logistics_tiers.lua',       -- S6d: 货运身份四档 + 运费系数快照 + 合同解锁
+    'server/quest_logistics_city.lua',        -- S6e: 路检 / 罚没 heat / 代运 / 劫货隔离
     'server/quest_logistics_validators.lua',
     'server/quest_entity_tracker.lua',       -- v0.9: 实体追踪（脱钩/下车倒计时）
     'server/quest_entity_registry.lua',       -- v0.10: 实体注册表 + 延迟回收策略
     'server/quest_entity_placement.lua',      -- v0.10: placement 节点服务端
+    'server/quest_cargo_docks.lua',           -- 卸货泊位（/dockhere 采集 + 只读查询）
     'server/quest_address_resolver.lua',
     'server/quest_cooldown.lua',
     'server/quest_daily_limit.lua',       -- R2：把 conditions.daily_limit 接上（之前是死字段）
@@ -121,9 +130,13 @@ client_scripts {
     'client/quest_checkpoint.lua',            -- v0.11: Native Checkpoint 管理器
     'client/quest_pos_collector.lua',         -- v0.11: 航空坐标采集工具
     'client/quest_logistics_client.lua',
+    'client/quest_logistics_hud.lua',         -- 欧卡货运左上角卡片（与热狗/出租/公交同锚点）
     'client/quest_entity_placement.lua',     -- v0.10: placement 节点客户端
     'client/quest_hotdog_client.lua',        -- S2: 热狗推车生成/推车/摆放预览（服务端 quest_booth.lua 裁决）
     'client/quest_hotdog_vendor_client.lua', -- S4: 顾客报价 / 玩家购买 / 摊位状态条（原生 DrawText）
+    'client/quest_npc_fsm.lua',              -- #573：出租车 / 公交共用的 NPC 上下车状态机（纯函数）
+    'client/quest_taxi_client.lua',          -- S4 #480：出租车行程 HUD（CEF，中文走 NUI）
+    'client/quest_bus_client.lua',           -- S5a #554：公交发车 + #573 NPC 上下客（复用 route stop 通道，0 新 net event）
     'client/quest_cargo_damage.lua',
 }
 

@@ -16,9 +16,10 @@
 --   资源停止：额外把 keepInput 复位，避免热重载后把 true 留给下一个资源。
 --
 -- 谁在用：
---   * 顾客报价可见（quest_hotdog_vendor_client.lua 的 PushOffer）
---   * 购买菜单可见（同一个文件的 DrawBuyMenu）
---   两个 owner 分开登记：报价关了但菜单还开着时，焦点不能提前释放。
+--   * 购买菜单可见（quest_hotdog_vendor_client.lua 的 DrawBuyMenu）
+--   * 顾客报价**不再申请焦点**（#490）：面板是纯展示 + 键位提示，抢焦点会让
+--     RegisterKeyMapping 失效；报价按键改由 IsRawKeyDown 轮询。
+--   owner 分开登记：一个面板关了但另一个还开着时，焦点不能提前释放。
 -- ==============================================================
 
 local NUI_FOCUS_OWNER = true   -- 闸门标记：本资源所有焦点调用只允许出现在本文件
@@ -31,7 +32,7 @@ local Owners = {}
 local Applied = false
 
 --- 申请焦点。只在第一个 owner 出现时真正调用原生。
----@param owner string 'offer' | 'menu'
+---@param owner string 'menu'（'offer' 仍被接受，但 #490 起报价不再调用）
 ---@return boolean
 function VendorFocus.Acquire(owner)
     if type(owner) ~= 'string' or owner == '' then return false end

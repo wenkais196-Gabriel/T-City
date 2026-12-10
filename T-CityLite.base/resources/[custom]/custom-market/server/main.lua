@@ -24,6 +24,120 @@ MarketService = {}
 
 local orderBooks = {}
 
+-- ==============================================================
+-- S6b: 货种供给指数（市场出口）
+-- ==============================================================
+-- 供给字段优先挂在既有 orderBook 上（supplyIndex / supplyTrend / supplyHazard /
+-- supplyInjectedToday / supplyDay / supplyUpdatedAt）；只有非市场商品的 cargo 才落到
+-- supplyStates 兜底表。两者都是内存态（custom-market 本来就没有持久化表，不新增表）。
+local supplyStates = {}
+
+local function supplyConfig()
+    return (Config.Market and Config.Market.Supply) or {}
+end
+
+local function supplySetting(key, fallback)
+    local value = supplyConfig()[key]
+    if value == nil then return fallback end
+    return value
+end
+
+local function round2(value)
+    local number = tonumber(value) or 0
+    if number >= 0 then return math.floor(number * 100 + 0.5) / 100 end
+    return math.ceil(number * 100 - 0.5) / 100
+end
+
+local function todayStamp()
+    local ok, value = pcall(os.date, '%Y-%m-%d')
+    if ok and type(value) == 'string' and value ~= '' then return value end
+    return tostring(math.floor(os.time() / 86400))
+end
+
+local function supplyBaseline()
+    return tonumber(supplySetting('Baseline', 1.00)) or 1.00
+end
+
+--- 读取（或创建）某货种的供给状态。
+--- 优先用既有 orderBook（供给字段写进既有 market 结构）；非商品 cargo 才用兜底表。
+---@param cargo string
+---@param create boolean|nil
+---@return table|nil state
+local function supplyStateOf(cargo, create)
+    local book = orderBooks[cargo]
+    if book then
+        if create and book.supplyIndex == nil then
+            book.supplyIndex = supplyBaseline()
+            book.supplyTrend = 0
+            book.supplyHazard = 0
+            book.supplyInjectedToday = 0
+            book.supplyDay = todayStamp()
+            book.supplyUpdatedAt = os.time()
+        end
+        return book
+    end
+
+    local state = supplyStates[cargo]
+    if not state and create then
+        state = {
+            supplyIndex = supplyBaseline(),
+            supplyTrend = 0,
+            supplyHazard = 0,
+            supplyInjectedToday = 0,
+            supplyDay = todayStamp(),
+            supplyUpdatedAt = os.time(),
+        }
+        supplyStates[cargo] = state
+    end
+    return state
+end
+
+--- 当前 export 调用方（FiveM server native；离线探针可桩）。
+local function injectCaller()
+    if type(GetInvokingResource) ~= 'function' then return nil end
+    local ok, name = pcall(GetInvokingResource)
+    if not ok or type(name) ~= 'string' or name == '' then return nil end
+    return name
+end
+
+local function callerAllowed(caller)
+    local allowed = supplySetting('AllowedCallers', {})
+    return type(allowed) == 'table' and allowed[caller] == true
+end
+
+--- 供给系数 → 价格倍率。供给低于基线抬价、高于基线压价，供给部分封顶 ±5%；
+--- 冷链货（hazard = 1）在 supply < 0.95 时再给 +5% 缺货溢价。
+---@param cargo string
+---@return number factor
+local function supplyPriceFactor(cargo)
+    local state = supplyStateOf(cargo, false)
+    local supply = state and tonumber(state.supplyIndex) or nil
+    if not supply then return 1.0 end
+
+    local priceCap = tonumber(supplySetting('PriceCap', 0.05)) or 0.05
+    local factor = 1.0 + (1.0 - supply)
+    if factor < 1.0 - priceCap then factor = 1.0 - priceCap end
+    if factor > 1.0 + priceCap then factor = 1.0 + priceCap end
+
+    local coldHazard = tonumber(supplySetting('ColdChainHazard', 1)) or 1
+    local shortage = tonumber(supplySetting('ColdChainShortage', 0.95)) or 0.95
+    local premium = tonumber(supplySetting('ColdChainPremium', 0.05)) or 0.05
+    if (tonumber(state.supplyHazard) or 0) == coldHazard and supply < shortage then
+        factor = factor + premium
+        local maxFactor = 1.0 + priceCap + premium
+        if factor > maxFactor then factor = maxFactor end
+    end
+    return factor
+end
+
+--- 把供给系数叠到市价上（只在有供给状态时改变价格；默认 1.00 = 原价）。
+local function effectivePrice(cargo, basePrice)
+    local price = tonumber(basePrice) or 0
+    local factor = supplyPriceFactor(cargo)
+    if factor == 1.0 then return QBCore.Shared.Round(price) end
+    return QBCore.Shared.Round(price * factor)
+end
+
 -- 初始化 OrderBook
 local function initOrderBook(itemName)
     local cfg = Config.Market.Commodities[itemName]
@@ -43,6 +157,13 @@ local function initOrderBook(itemName)
             totalBought     = 0,
             totalSold       = 0,
             lastUpdated     = os.time(),
+            -- S6b 供给指数（写进既有 orderBook，避免另起一张状态表）
+            supplyIndex        = supplyBaseline(),
+            supplyTrend        = 0,
+            supplyHazard       = 0,
+            supplyInjectedToday = 0,
+            supplyDay          = nil,
+            supplyUpdatedAt    = nil,
         }
     end
 
@@ -123,10 +244,12 @@ function MarketService.GetPrice(itemName)
     if not book then return nil end
 
     -- 检查运行时价格覆盖
+    local price = book.currentPrice
     local override = Config.Market.GetRuntimePriceOverride(itemName)
-    if override then return override end
+    if override then price = override end
 
-    return book.currentPrice
+    -- S6b：供给系数回馈（默认 1.00 时不改变价格）。
+    return effectivePrice(itemName, price)
 end
 
 --- 批量获取多个商品价格
@@ -151,7 +274,7 @@ function MarketService.GetCommodityInfo(itemName)
     if not book then return nil end
 
     return {
-        price = book.currentPrice,
+        price = effectivePrice(itemName, book.currentPrice),
         supply = book.supplyVolume,
         demand = book.demandVolume,
         basePrice = book.basePrice,
@@ -162,6 +285,119 @@ function MarketService.GetCommodityInfo(itemName)
         totalBought = book.totalBought,
         totalSold = book.totalSold,
     }
+end
+
+--- 读取货种供给系数（S6b 市场出口，只读）。
+--- 1.00 = 均衡；< 1 = 缺货（价格上浮）；> 1 = 供给过剩（价格下压）。
+---@param cargo string 货种 id（与 quest logistics manifest.cargo 一致）
+---@return table { cargo = string, supply = number, trend = number }
+function MarketService.GetSupply(cargo)
+    local name = type(cargo) == 'string' and cargo or tostring(cargo or '')
+    local state = supplyStateOf(name, false)
+    local supply = state and tonumber(state.supplyIndex)
+    if not supply then
+        return { cargo = name, supply = 1.00, trend = 0 }
+    end
+    return {
+        cargo = name,
+        supply = round2(supply),
+        trend = round2(tonumber(state.supplyTrend) or 0),
+    }
+end
+
+--- 写入货种供给变化（S6b；只允许任务服务端调用）。
+---
+--- 参数校验：
+---   * cargo 必须是 1–64 字符的字符串；
+---   * deltaPercent 单次钳制在 ±5%（超出的部分丢弃并打日志）；
+---   * 同一天正向注入累计 ≤ +15%，超过只打日志、不生效（防刷）；
+---   * 负向注入不占日上限（用于缺货/价格上浮）。
+---@param cargo string
+---@param deltaPercent number
+---@param opts table|nil { hazard = 0|1 } 任务货单的 hazard 原样带上
+---@return boolean ok
+---@return number effectiveDelta 实际生效的百分点（日上限拒绝时 0）
+---@return string|nil reason 'invalid_cargo' | 'forbidden_caller' | 'invalid_delta' | 'daily_cap'
+function MarketService.InjectSupply(cargo, deltaPercent, opts)
+    if type(cargo) ~= 'string' or cargo == '' or #cargo > 64 then
+        print('[market] ⛔ InjectSupply 拒绝：cargo 非法')
+        return false, 0, 'invalid_cargo'
+    end
+
+    local caller = injectCaller()
+    if not callerAllowed(caller) then
+        print(('[market] ⛔ InjectSupply 拒绝：调用方 %s 不在允许清单（只允许任务服务端）')
+            :format(tostring(caller)))
+        return false, 0, 'forbidden_caller'
+    end
+
+    local raw = tonumber(deltaPercent)
+    if not raw or raw ~= raw then
+        print(('[market] ⛔ InjectSupply 拒绝：deltaPercent 非法（cargo=%s）'):format(cargo))
+        return false, 0, 'invalid_delta'
+    end
+
+    local maxAbs = tonumber(supplySetting('InjectMaxAbs', 5)) or 5
+    local delta = raw
+    local clampedTo = nil
+    if delta > maxAbs then
+        delta, clampedTo = maxAbs, maxAbs
+    elseif delta < -maxAbs then
+        delta, clampedTo = -maxAbs, -maxAbs
+    end
+    delta = round2(delta)
+    if clampedTo then
+        -- 反向用例要求：传入 200 时必须能在日志里看到「钳制」和最终生效值。
+        print(('[market] ⚠️ InjectSupply 参数钳制 cargo=%s 请求=%.2f%% → %.2f%%（单次上限 ±%.0f%%）')
+            :format(cargo, raw, delta, maxAbs))
+    end
+
+    local state = supplyStateOf(cargo, true)
+
+    local today = todayStamp()
+    if state.supplyDay ~= today then
+        state.supplyDay = today
+        state.supplyInjectedToday = 0
+    end
+
+    if type(opts) == 'table' and tonumber(opts.hazard) ~= nil then
+        state.supplyHazard = math.max(0, math.floor(tonumber(opts.hazard)))
+        if state.supplyHazard > 2 then state.supplyHazard = 2 end
+    end
+
+    if delta == 0 then
+        return true, 0, nil
+    end
+
+    local dailyCap = tonumber(supplySetting('DailyCap', 15)) or 15
+    if delta > 0 and state.supplyInjectedToday + delta > dailyCap + 1e-9 then
+        -- 日上限：只记日志，不写状态（supply 不再上涨）。
+        print(('[market] ⛔ InjectSupply 日上限 cargo=%s 今日已注入 +%.2f%% / 上限 +%.0f%%，'
+            .. '本次 %+.2f%% 不生效'):format(cargo, state.supplyInjectedToday, dailyCap, delta))
+        return false, 0, 'daily_cap'
+    end
+
+    local minSupply = tonumber(supplySetting('Min', 0.50)) or 0.50
+    local maxSupply = tonumber(supplySetting('Max', 1.50)) or 1.50
+    local before = tonumber(state.supplyIndex) or supplyBaseline()
+    local after = before + delta / 100
+    if after < minSupply then after = minSupply end
+    if after > maxSupply then after = maxSupply end
+
+    state.supplyIndex = after
+    state.supplyTrend = round2((after - before) * 100)
+    state.supplyUpdatedAt = os.time()
+    if delta > 0 then
+        -- 日上限按「请求注入量」累计（即使供给已顶到上限也算一次注入），防止刷单。
+        state.supplyInjectedToday = round2(state.supplyInjectedToday + delta)
+    end
+
+    print(('[market] 💉 InjectSupply cargo=%s 请求=%+.2f%% 生效=%+.2f%% 供给=%.2f '
+        .. '今日=+%.2f/%.0f 调用方=%s'):format(
+        cargo, delta, state.supplyTrend, state.supplyIndex,
+        state.supplyInjectedToday, dailyCap, tostring(caller)))
+
+    return true, state.supplyTrend, nil
 end
 
 --- 从市场购买商品 (玩家买入 → demand↑ → 价格↑)
@@ -181,8 +417,8 @@ function MarketService.Buy(source, itemName, quantity)
     local book = orderBooks[itemName]
     if not book then return false, 0, 'Unknown commodity: ' .. tostring(itemName) end
 
-    -- 1. 计算当前价格
-    local price = book.currentPrice
+    -- 1. 计算当前价格（S6b：含供给系数回馈）
+    local price = effectivePrice(itemName, book.currentPrice)
     local totalCost = price * quantity
 
     -- 2. 扣款（优先走统一经济出口）
@@ -252,8 +488,8 @@ function MarketService.Sell(source, itemName, quantity)
         return false, book.currentPrice, ('你没有足够的 %s'):format(book.label)
     end
 
-    -- 2. 计算价格（卖出价比市价略低 5%，模拟市场折价）
-    local price = QBCore.Shared.Round(book.currentPrice * 0.95)
+    -- 2. 计算价格（S6b：供给系数回馈后，卖出价再比市价略低 5%，模拟市场折价）
+    local price = QBCore.Shared.Round(effectivePrice(itemName, book.currentPrice) * 0.95)
     local totalRevenue = price * quantity
 
     -- 3. 移除物品
@@ -392,6 +628,8 @@ if Bus and Bus.RegisterService then
         GetPrice        = MarketService.GetPrice,
         GetPrices       = MarketService.GetPrices,
         GetCommodityInfo = MarketService.GetCommodityInfo,
+        GetSupply       = MarketService.GetSupply,
+        InjectSupply    = MarketService.InjectSupply,
         Buy             = MarketService.Buy,
         Sell            = MarketService.Sell,
         GetMarketStats  = MarketService.GetMarketStats,
@@ -456,5 +694,5 @@ QBCore.Commands.Add('marketsetprice', '手动设置商品价格 (管理员)', {{
 end, 'admin')
 
 print('[custom-market] 📊 动态交易市场已注册到 Bus')
-print('[custom-market]   Exports: GetPrice, Buy, Sell, GetMarketStats, GetCategory')
+print('[custom-market]   Exports: GetPrice, Buy, Sell, GetMarketStats, GetCategory, GetSupply, InjectSupply')
 print('[custom-market]   命令: /market (查看行情), /marketsetprice (管理员定价)')

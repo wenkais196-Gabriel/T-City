@@ -31,6 +31,39 @@ function QuestValidators.Register(validatorId, validatorFn)
     return true, nil
 end
 
+-- 失败处理器（可选）：校验器返回码只给日志/测试用，玩家侧文案由业务自己负责。
+-- 例如公交站点：dwell_not_met →「还没停稳 3 秒（或车速过快）」，3 s 后自动消失。
+QuestValidators._failureHandlers = QuestValidators._failureHandlers or {}
+
+--- 注册某个校验器的失败展示处理器。
+--- handler(source, message) → boolean（true = 已处理，调用方不要再把原始 code 发给玩家）。
+---@param validatorId string
+---@param handler function
+---@return boolean success
+---@return string|nil error
+function QuestValidators.RegisterFailureHandler(validatorId, handler)
+    if not validatorId or type(validatorId) ~= 'string' then
+        return false, 'Invalid validator ID'
+    end
+    if type(handler) ~= 'function' then
+        return false, 'Failure handler must be a function'
+    end
+    QuestValidators._failureHandlers[validatorId] = handler
+    return true, nil
+end
+
+--- 调用失败处理器；没有注册或处理器抛错时返回 false（走原有玩家文案）。
+---@param validatorId string
+---@param source number
+---@param message string
+---@return boolean handled
+function QuestValidators.HandleFailure(validatorId, source, message)
+    local handler = QuestValidators._failureHandlers[validatorId]
+    if type(handler) ~= 'function' then return false end
+    local ok, handled = pcall(handler, source, message)
+    return ok and handled == true
+end
+
 --- 执行校验器
 ---@param validatorId string
 ---@param source number

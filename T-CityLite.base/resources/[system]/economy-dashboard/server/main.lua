@@ -128,7 +128,7 @@ RegisterCommand('hotrank', function(source)
     local ranking = Dashboard.GetHotActivityRanking(10)
     local lines = { '🔥 Activity Heat Ranking (Top 10):' }
     for i, entry in ipairs(ranking) do
-        lines[#lines + 1] = ('%d. %s — %d completions ($%d total)')
+        lines[#lines + 1] = ('%d. %s — %d completions ($%.0f total)')
             :format(i, entry.activity, entry.count, entry.totalReward)
     end
     TriggerClientEvent('chat:addMessage', source, {
@@ -193,7 +193,7 @@ CreateThread(function()
 
         state.snapshotCount = state.snapshotCount + 1
         local prevSnap = state.cashFlow.hourlySnapshots[prevHourKey]
-        print(('[Dashboard] 📊 Hourly snapshot #%d | In: $%d | Out: $%d | Sink: $%d')
+        print(('[Dashboard] 📊 Hourly snapshot #%.0f | In: $%.0f | Out: $%.0f | Sink: $%.0f')
             :format(state.snapshotCount,
                     state.cashFlow.totalInflow - (prevSnap and prevSnap.inflow or 0),
                     state.cashFlow.totalOutflow - (prevSnap and prevSnap.outflow or 0),
@@ -296,7 +296,7 @@ RegisterCommand('econ', function(source)
     local lines = {
         ('📊 Economic Dashboard — Week of %s'):format(os.date('%Y-%m-%d', state.weekStart)),
         '',
-        ('💰 Cash Flow: In $%d | Out $%d | Net $%d | Sink %.1f%%')
+        ('💰 Cash Flow: In $%.0f | Out $%.0f | Net $%.0f | Sink %.1f%%')
             :format(state.cashFlow.totalInflow, state.cashFlow.totalOutflow, netFlow, sinkRatio),
         ('🏭 Industry sales: $%s (organization treasury)')
             :format(tostring(math.floor(state.cashFlow.industrySaleInflow))),
@@ -307,7 +307,7 @@ RegisterCommand('econ', function(source)
         '🔥 Top 5 Activities:',
     }
     for i, entry in ipairs(ranking) do
-        lines[#lines + 1] = ('  %d. %s — %d × ($%d)')
+        lines[#lines + 1] = ('  %d. %s — %d × ($%.0f)')
             :format(i, entry.activity, entry.count, entry.totalReward)
     end
 

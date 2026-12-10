@@ -1,0 +1,1285 @@
+{
+ "generated_by": "tools/dev/audit_euro_coords.py",
+ "source": "GTA V vehicle node graph (gtav-coordinate-lookup data/nodes.zip)",
+ "rules": {
+  "max_road_dist_m": 60.0,
+  "max_z_offset_m": 18.0
+ },
+ "entries": [
+  {
+   "kind": "pool",
+   "key": "sandy_shores_rural/Sandy Shores 工地",
+   "x": 1700.0,
+   "y": 3500.0,
+   "z": 35.0,
+   "node": {
+    "x": 1703.25,
+    "y": 3498.5,
+    "z": 35.56,
+    "street": "Panorama Dr",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 3.6,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "sandy_shores_rural/Sandy Shores 加油站",
+   "x": 1950.0,
+   "y": 3700.0,
+   "z": 32.0,
+   "node": {
+    "x": 1940.0,
+    "y": 3712.0,
+    "z": 31.38,
+    "street": "Alhambra Dr",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 15.6,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "sandy_shores_rural/Grapeseed 农贸市场",
+   "x": 2100.0,
+   "y": 4800.0,
+   "z": 41.0,
+   "node": {
+    "x": 2106.75,
+    "y": 4786.75,
+    "z": 40.22,
+    "street": "0",
+    "gravel": true,
+    "water": false
+   },
+   "dist_m": 14.9,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "sandy_shores_rural/Grapeseed 农场仓库",
+   "x": 2500.0,
+   "y": 4600.0,
+   "z": 36.0,
+   "node": {
+    "x": 2520.75,
+    "y": 4578.5,
+    "z": 32.47,
+    "street": "0",
+    "gravel": true,
+    "water": false
+   },
+   "dist_m": 29.9,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "sandy_shores_rural/Harmony 内陆物流园",
+   "x": 600.0,
+   "y": 2800.0,
+   "z": 42.0,
+   "node": {
+    "x": 597.0,
+    "y": 2807.25,
+    "z": 40.94,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 7.8,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "sandy_shores_rural/Harmony 加油站",
+   "x": 545.0,
+   "y": 2660.0,
+   "z": 42.0,
+   "node": {
+    "x": 522.75,
+    "y": 2655.5,
+    "z": 41.41,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 22.7,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "sandy_shores_rural/Great Chaparral 牧场",
+   "x": -200.0,
+   "y": 4000.0,
+   "z": 33.0,
+   "node": {
+    "x": -218.75,
+    "y": 3997.5,
+    "z": 36.5,
+    "street": "Calafia Rd",
+    "gravel": true,
+    "water": false
+   },
+   "dist_m": 18.9,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "paleto_bay_north/Paleto Bay 加油站",
+   "x": -400.0,
+   "y": 6200.0,
+   "z": 32.0,
+   "node": {
+    "x": -410.0,
+    "y": 6194.25,
+    "z": 30.62,
+    "street": "Procopio Dr",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 11.5,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "paleto_bay_north/Paleto Bay 车行",
+   "x": -300.0,
+   "y": 6100.0,
+   "z": 32.0,
+   "node": {
+    "x": -292.75,
+    "y": 6091.5,
+    "z": 30.19,
+    "street": "Great Ocean Hwy",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 11.2,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "paleto_bay_north/Paleto Bay 超市",
+   "x": -100.0,
+   "y": 6300.0,
+   "z": 32.0,
+   "node": {
+    "x": -99.25,
+    "y": 6304.5,
+    "z": 30.47,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 4.6,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "paleto_bay_north/Paleto Forest 锯木厂",
+   "x": -600.0,
+   "y": 5600.0,
+   "z": 30.0,
+   "node": {
+    "x": -611.0,
+    "y": 5610.75,
+    "z": 38.0,
+    "street": "Great Ocean Hwy",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 15.4,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "paleto_bay_north/Paleto 消防站后场",
+   "x": -380.0,
+   "y": 6045.0,
+   "z": 30.5,
+   "node": {
+    "x": -390.75,
+    "y": 6058.75,
+    "z": 30.47,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 17.5,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "port_logistics/LS Port 货车总站",
+   "x": 153.68,
+   "y": -3211.88,
+   "z": 5.91,
+   "node": {
+    "x": 178.0,
+    "y": -3208.25,
+    "z": 4.62,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 24.6,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "port_logistics/LS Port 集装箱堆场",
+   "x": 800.0,
+   "y": -3100.0,
+   "z": 6.0,
+   "node": {
+    "x": 801.0,
+    "y": -3103.25,
+    "z": 4.88,
+    "street": "Buccaneer Way",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 3.4,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "port_logistics/Terminal 燃油库区",
+   "x": 700.0,
+   "y": -2900.0,
+   "z": 6.0,
+   "node": {
+    "x": 714.5,
+    "y": -2896.75,
+    "z": 5.25,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 14.9,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "port_logistics/LS Docks 冷链仓库",
+   "x": 1000.0,
+   "y": -3000.0,
+   "z": 6.0,
+   "node": {
+    "x": 997.25,
+    "y": -3007.0,
+    "z": 4.88,
+    "street": "Buccaneer Way",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 7.5,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "port_logistics/La Mesa 车辆仓库",
+   "x": 500.0,
+   "y": -2000.0,
+   "z": 20.0,
+   "node": {
+    "x": 504.5,
+    "y": -1997.5,
+    "z": 23.78,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 5.1,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "port_logistics/Downtown 建筑工场",
+   "x": 600.0,
+   "y": -200.0,
+   "z": 35.0,
+   "node": {
+    "x": 630.25,
+    "y": -219.75,
+    "z": 43.06,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 36.1,
+   "problems": []
+  },
+  {
+   "kind": "pool",
+   "key": "port_logistics/GO Postal 好麦坞总部",
+   "x": 69.09,
+   "y": 127.68,
+   "z": 79.21,
+   "node": {
+    "x": 63.5,
+    "y": 112.0,
+    "z": 78.12,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 16.6,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_port_a",
+   "x": 957.44,
+   "y": -3217.12,
+   "z": 5.96,
+   "node": {
+    "x": 954.75,
+    "y": -3225.0,
+    "z": 4.88,
+    "street": "Buccaneer Way",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 8.3,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_port_b",
+   "x": 957.44,
+   "y": -3217.12,
+   "z": 5.96,
+   "node": {
+    "x": 954.75,
+    "y": -3225.0,
+    "z": 4.88,
+    "street": "Buccaneer Way",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 8.3,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_cold_storage",
+   "x": 957.44,
+   "y": -3217.12,
+   "z": 5.96,
+   "node": {
+    "x": 954.75,
+    "y": -3225.0,
+    "z": 4.88,
+    "street": "Buccaneer Way",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 8.3,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_fuel_depot",
+   "x": 644.77,
+   "y": -2754.62,
+   "z": 6.2,
+   "node": {
+    "x": 653.5,
+    "y": -2745.0,
+    "z": 5.16,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 13.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_car_haul",
+   "x": 555.19,
+   "y": -1921.03,
+   "z": 24.83,
+   "node": {
+    "x": 558.0,
+    "y": -1920.75,
+    "z": 23.75,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 2.8,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_la_mesa_dc",
+   "x": 878.36,
+   "y": -2183.84,
+   "z": 30.58,
+   "node": {
+    "x": 860.75,
+    "y": -2180.25,
+    "z": 29.53,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 18.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_cypress_warehouse",
+   "x": 555.19,
+   "y": -1921.03,
+   "z": 24.83,
+   "node": {
+    "x": 558.0,
+    "y": -1920.75,
+    "z": 23.75,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 2.8,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_mile_high",
+   "x": -158.33,
+   "y": -1037.85,
+   "z": 27.33,
+   "node": {
+    "x": -158.25,
+    "y": -1038.25,
+    "z": 26.25,
+    "street": "0",
+    "gravel": true,
+    "water": false
+   },
+   "dist_m": 0.4,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_oversized_yard",
+   "x": 527.53,
+   "y": -140.84,
+   "z": 58.97,
+   "node": {
+    "x": 511.0,
+    "y": -136.0,
+    "z": 58.09,
+    "street": "Elgin Ave",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 17.2,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_timber_yard",
+   "x": -587.39,
+   "y": 5302.72,
+   "z": 70.26,
+   "node": {
+    "x": -587.5,
+    "y": 5303.0,
+    "z": 69.19,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 0.3,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_hazmat_plant",
+   "x": 644.77,
+   "y": -2754.62,
+   "z": 6.2,
+   "node": {
+    "x": 653.5,
+    "y": -2745.0,
+    "z": 5.16,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 13.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_courier_hub",
+   "x": 70.56,
+   "y": 120.01,
+   "z": 79.05,
+   "node": {
+    "x": 63.5,
+    "y": 112.0,
+    "z": 78.12,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 10.7,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_sandy_site",
+   "x": 1703.25,
+   "y": 3498.5,
+   "z": 35.56,
+   "node": {
+    "x": 1703.25,
+    "y": 3498.5,
+    "z": 35.56,
+    "street": "Panorama Dr",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_sandy_gas",
+   "x": 1940.0,
+   "y": 3712.0,
+   "z": 31.38,
+   "node": {
+    "x": 1940.0,
+    "y": 3712.0,
+    "z": 31.38,
+    "street": "Alhambra Dr",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_grapeseed_mkt",
+   "x": 2106.75,
+   "y": 4786.75,
+   "z": 40.22,
+   "node": {
+    "x": 2106.75,
+    "y": 4786.75,
+    "z": 40.22,
+    "street": "0",
+    "gravel": true,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_grapeseed_farm",
+   "x": 2520.75,
+   "y": 4578.5,
+   "z": 32.47,
+   "node": {
+    "x": 2520.75,
+    "y": 4578.5,
+    "z": 32.47,
+    "street": "0",
+    "gravel": true,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_chaparral",
+   "x": -218.75,
+   "y": 3997.5,
+   "z": 36.5,
+   "node": {
+    "x": -218.75,
+    "y": 3997.5,
+    "z": 36.5,
+    "street": "Calafia Rd",
+    "gravel": true,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_paleto_main",
+   "x": -401.5,
+   "y": 6087.0,
+   "z": 30.47,
+   "node": {
+    "x": -401.5,
+    "y": 6087.0,
+    "z": 30.47,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_paleto_market",
+   "x": -99.25,
+   "y": 6304.5,
+   "z": 30.47,
+   "node": {
+    "x": -99.25,
+    "y": 6304.5,
+    "z": 30.47,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_port_hub",
+   "x": 178.0,
+   "y": -3208.25,
+   "z": 4.62,
+   "node": {
+    "x": 178.0,
+    "y": -3208.25,
+    "z": 4.62,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_hazmat_rural",
+   "x": 1682.0,
+   "y": 3241.5,
+   "z": 39.78,
+   "node": {
+    "x": 1682.0,
+    "y": 3241.5,
+    "z": 39.78,
+    "street": "0",
+    "gravel": true,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_blackmarket",
+   "x": 1689.75,
+   "y": 4922.25,
+   "z": 41.06,
+   "node": {
+    "x": 1689.75,
+    "y": 4922.25,
+    "z": 41.06,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_harmony_hub",
+   "x": 597.0,
+   "y": 2807.25,
+   "z": 40.9,
+   "node": {
+    "x": 597.0,
+    "y": 2807.25,
+    "z": 40.94,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_harmony_gas",
+   "x": 522.75,
+   "y": 2655.5,
+   "z": 41.4,
+   "node": {
+    "x": 522.75,
+    "y": 2655.5,
+    "z": 41.41,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "dock",
+   "key": "dock_dlv_tongva_dam",
+   "x": 1656.75,
+   "y": 50.5,
+   "z": 171.3,
+   "node": {
+    "x": 1656.75,
+    "y": 50.5,
+    "z": 171.31,
+    "street": "0",
+    "gravel": true,
+    "water": false
+   },
+   "dist_m": 0.0,
+   "problems": []
+  },
+  {
+   "kind": "pickup",
+   "key": "euro_trucking_steel",
+   "x": 900.0,
+   "y": -3150.0,
+   "z": 6.0,
+   "node": {
+    "x": 883.25,
+    "y": -3154.75,
+    "z": 4.91,
+    "street": "Buccaneer Way",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 17.4,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_trucking_steel",
+   "x": 1100.0,
+   "y": -1500.0,
+   "z": 33.7,
+   "node": {
+    "x": 1101.25,
+    "y": -1501.0,
+    "z": 33.69,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 1.6,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_trucking_heavy_trailer",
+   "x": -1000.0,
+   "y": -2600.0,
+   "z": 18.2,
+   "node": {
+    "x": -998.25,
+    "y": -2599.25,
+    "z": 18.19,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 1.9,
+   "problems": []
+  },
+  {
+   "kind": "pickup",
+   "key": "euro_fuel_tanker",
+   "x": 700.0,
+   "y": -2900.0,
+   "z": 6.0,
+   "node": {
+    "x": 714.5,
+    "y": -2896.75,
+    "z": 5.25,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 14.9,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_fuel_tanker",
+   "x": -700.0,
+   "y": -950.0,
+   "z": 18.2,
+   "node": {
+    "x": -701.75,
+    "y": -957.25,
+    "z": 18.25,
+    "street": "Lindsay Circus",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 7.5,
+   "problems": []
+  },
+  {
+   "kind": "pickup",
+   "key": "euro_container_haul",
+   "x": 800.0,
+   "y": -3100.0,
+   "z": 6.0,
+   "node": {
+    "x": 801.0,
+    "y": -3103.25,
+    "z": 4.88,
+    "street": "Buccaneer Way",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 3.4,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_container_haul",
+   "x": 1200.0,
+   "y": -3200.0,
+   "z": 4.8,
+   "node": {
+    "x": 1202.75,
+    "y": -3218.25,
+    "z": 4.81,
+    "street": "Buccaneer Way",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 18.5,
+   "problems": []
+  },
+  {
+   "kind": "pickup",
+   "key": "euro_car_transport",
+   "x": 500.0,
+   "y": -2000.0,
+   "z": 20.0,
+   "node": {
+    "x": 504.5,
+    "y": -1997.5,
+    "z": 23.78,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 5.1,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_car_transport",
+   "x": -55.0,
+   "y": -1100.0,
+   "z": 25.4,
+   "node": {
+    "x": -56.25,
+    "y": -1109.25,
+    "z": 25.41,
+    "street": "Power St",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 9.3,
+   "problems": []
+  },
+  {
+   "kind": "pickup",
+   "key": "euro_refrigerated",
+   "x": 1000.0,
+   "y": -3000.0,
+   "z": 6.0,
+   "node": {
+    "x": 997.25,
+    "y": -3007.0,
+    "z": 4.88,
+    "street": "Buccaneer Way",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 7.5,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_refrigerated",
+   "x": 2100.0,
+   "y": 4800.0,
+   "z": 41.0,
+   "node": {
+    "x": 2106.75,
+    "y": 4786.75,
+    "z": 40.22,
+    "street": "0",
+    "gravel": true,
+    "water": false
+   },
+   "dist_m": 14.9,
+   "problems": []
+  },
+  {
+   "kind": "pickup",
+   "key": "euro_oversized_construction",
+   "x": 600.0,
+   "y": -200.0,
+   "z": 35.0,
+   "node": {
+    "x": 630.25,
+    "y": -219.75,
+    "z": 43.06,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 36.1,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_oversized_construction",
+   "x": 250.0,
+   "y": -1350.0,
+   "z": 30.9,
+   "node": {
+    "x": 252.75,
+    "y": -1342.25,
+    "z": 30.91,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 8.2,
+   "problems": []
+  },
+  {
+   "kind": "pickup",
+   "key": "euro_timber_haul",
+   "x": -600.0,
+   "y": 5600.0,
+   "z": 30.0,
+   "node": {
+    "x": -611.0,
+    "y": 5610.75,
+    "z": 38.0,
+    "street": "Great Ocean Hwy",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 15.4,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_timber_haul",
+   "x": -560.0,
+   "y": 5300.0,
+   "z": 69.2,
+   "node": {
+    "x": -583.5,
+    "y": 5311.25,
+    "z": 69.19,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 26.1,
+   "problems": []
+  },
+  {
+   "kind": "pickup",
+   "key": "euro_v2_reefer",
+   "x": 1000.0,
+   "y": -3000.0,
+   "z": 6.0,
+   "node": {
+    "x": 997.25,
+    "y": -3007.0,
+    "z": 4.88,
+    "street": "Buccaneer Way",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 7.5,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_v2_reefer",
+   "x": -400.0,
+   "y": 6100.0,
+   "z": 31.0,
+   "node": {
+    "x": -401.5,
+    "y": 6087.0,
+    "z": 30.47,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 13.1,
+   "problems": []
+  },
+  {
+   "kind": "pickup",
+   "key": "euro_v2_hazmat",
+   "x": 700.0,
+   "y": -2900.0,
+   "z": 6.0,
+   "node": {
+    "x": 714.5,
+    "y": -2896.75,
+    "z": 5.25,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 14.9,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_v2_hazmat",
+   "x": 1700.0,
+   "y": 3200.0,
+   "z": 40.0,
+   "node": {
+    "x": 1682.0,
+    "y": 3241.5,
+    "z": 39.78,
+    "street": "0",
+    "gravel": true,
+    "water": false
+   },
+   "dist_m": 45.2,
+   "problems": []
+  },
+  {
+   "kind": "pickup",
+   "key": "euro_v2_blackmarket",
+   "x": 800.0,
+   "y": -3100.0,
+   "z": 6.0,
+   "node": {
+    "x": 801.0,
+    "y": -3103.25,
+    "z": 4.88,
+    "street": "Buccaneer Way",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 3.4,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_v2_blackmarket",
+   "x": 1700.0,
+   "y": 4900.0,
+   "z": 42.0,
+   "node": {
+    "x": 1689.75,
+    "y": 4922.25,
+    "z": 41.06,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 24.5,
+   "problems": []
+  },
+  {
+   "kind": "pickup",
+   "key": "euro_multi_stop_courier",
+   "x": 69.09,
+   "y": 127.68,
+   "z": 79.21,
+   "node": {
+    "x": 63.5,
+    "y": 112.0,
+    "z": 78.12,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 16.6,
+   "problems": []
+  },
+  {
+   "kind": "dest",
+   "key": "euro_multi_stop_courier",
+   "x": 207.21,
+   "y": -85.17,
+   "z": 69.17,
+   "node": {
+    "x": 191.75,
+    "y": -79.0,
+    "z": 67.81,
+    "street": "Alta Pl",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 16.6,
+   "problems": []
+  },
+  {
+   "kind": "garage_take",
+   "key": "porttruckdepot",
+   "x": 894.0,
+   "y": -3146.0,
+   "z": 5.0,
+   "node": {
+    "x": 883.0,
+    "y": -3140.0,
+    "z": 5.0,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 12.5,
+   "problems": []
+  },
+  {
+   "kind": "garage_spawn",
+   "key": "porttruckdepot#1",
+   "x": 876.0,
+   "y": -3136.0,
+   "z": 5.0,
+   "node": {
+    "x": 883.0,
+    "y": -3140.0,
+    "z": 5.0,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 8.1,
+   "problems": []
+  },
+  {
+   "kind": "garage_spawn",
+   "key": "porttruckdepot#2",
+   "x": 876.0,
+   "y": -3148.0,
+   "z": 5.0,
+   "node": {
+    "x": 879.0,
+    "y": -3148.25,
+    "z": 4.97,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 3.0,
+   "problems": []
+  },
+  {
+   "kind": "garage_spawn",
+   "key": "porttruckdepot#3",
+   "x": 876.0,
+   "y": -3160.0,
+   "z": 5.0,
+   "node": {
+    "x": 873.25,
+    "y": -3155.25,
+    "z": 4.97,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 5.5,
+   "problems": []
+  },
+  {
+   "kind": "garage_take",
+   "key": "rigdepot",
+   "x": 2334.42,
+   "y": 3118.62,
+   "z": 48.2,
+   "node": {
+    "x": 2325.0,
+    "y": 3116.25,
+    "z": 47.12,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 9.7,
+   "problems": []
+  },
+  {
+   "kind": "garage_spawn",
+   "key": "rigdepot#1",
+   "x": 2324.57,
+   "y": 3117.79,
+   "z": 48.21,
+   "node": {
+    "x": 2325.0,
+    "y": 3116.25,
+    "z": 47.12,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 1.6,
+   "problems": []
+  },
+  {
+   "kind": "garage_take",
+   "key": "dumborigparking",
+   "x": 161.23,
+   "y": -3188.73,
+   "z": 5.97,
+   "node": {
+    "x": 178.0,
+    "y": -3184.0,
+    "z": 4.59,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 17.4,
+   "problems": []
+  },
+  {
+   "kind": "garage_spawn",
+   "key": "dumborigparking#1",
+   "x": 167.0,
+   "y": -3203.89,
+   "z": 5.94,
+   "node": {
+    "x": 178.0,
+    "y": -3208.25,
+    "z": 4.62,
+    "street": "0",
+    "gravel": false,
+    "water": false
+   },
+   "dist_m": 11.8,
+   "problems": []
+  }
+ ]
+}

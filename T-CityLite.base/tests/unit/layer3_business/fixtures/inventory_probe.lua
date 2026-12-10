@@ -23,6 +23,7 @@ local state = {
     players = {},
     snowballs = 0,
     usedItems = {},
+    moneyRemoved = 0,
 }
 
 local function makePlayer(source, citizenid)
@@ -38,7 +39,11 @@ local function makePlayer(source, citizenid)
     }
     player.Functions = {
         SetMetaData = function(key, value) player.PlayerData.metadata[key] = value end,
-        RemoveMoney = function() return true end,
+        RemoveMoney = function(_, amount)
+            state.moneyRemoved = state.moneyRemoved + 1
+            player.PlayerData.money.cash = (player.PlayerData.money.cash or 0) - (tonumber(amount) or 0)
+            return true
+        end,
         AddMoney = function() return true end,
         SetInventory = function() end,
     }
@@ -167,6 +172,7 @@ function CreateShop(data) state.shops[#state.shops + 1] = data end
 function OpenShop(src, name) state.shopOpened = { src = src, name = name } end
 function getItem() return nil end
 function getIdentifier(_, src) return src end
+function CanAddItem() return true end
 
 local function load_lua(path, chunkname)
     local handle = assert(io.open(path, 'r'))
@@ -182,6 +188,22 @@ if io.open(RES .. '/config/vehicles.lua', 'r') then
     load_lua(RES .. '/config/vehicles.lua', 'config/vehicles.lua')
 end
 load_lua(RES .. '/server/main.lua', 'main.lua')
+
+--- 只抽取并加载 SetupShopItems（functions.lua 其余部分依赖一大串资源，探针不整文件加载）。
+local function loadSetupShopItems(resource)
+    local handle = assert(io.open(resource .. '/server/functions.lua', 'r'))
+    local source = handle:read('a')
+    handle:close()
+    local start = source:find('local function SetupShopItems', 1, true)
+    assert(start, 'functions.lua 里找不到 SetupShopItems')
+    local finish = source:find('-- Exported Functions', start, true)
+    assert(finish, 'functions.lua 里找不到 SetupShopItems 的结束标记')
+    local block = source:sub(start, finish - 1)
+    local chunk = assert(load(block .. '\nreturn SetupShopItems', '@SetupShopItems'))
+    return chunk()
+end
+
+local setupShopItems = loadSetupShopItems(RES)
 
 local function fireAs(src, name, ...)
     _G.source = src
@@ -281,6 +303,95 @@ emit('SCENARIO', 'snowball')
 local okS1 = fireAs(1, 'qb-inventory:server:snowball', 'add')
 local okS2 = fireAs(1, 'qb-inventory:server:snowball', 'add')
 emit('SNOWBALL_NO_CRASH', tostring(okS1 and okS2))
+
+-- ── 7. 购买回包复验：武器许可（S4b 补丁）──
+-- qb-shops 只在 openShop 时过滤商品；玩家保持商店界面（或改过的客户端）仍能对旧注册列表
+-- 发 attemptPurchase。这条用例模拟“列表里仍有枪，但玩家已被吊销”。
+emit('SCENARIO', 'purchase-license')
+local purchaseItems = setupShopItems({
+    { name = 'weapon_pistol', amount = 5, price = 2500, requiredLicense = 'weapon' },
+    { name = 'weapon_knife', amount = 5, price = 250 },
+})
+emit('SHOP_ITEM_LICENSE_COPIED',
+    tostring(purchaseItems[1] ~= nil and purchaseItems[1].requiredLicense == 'weapon'))
+
+RegisteredShops['probe_weapon'] = {
+    name = 'probe_weapon', label = 'Probe Weapon',
+    coords = vec3(0.0, 0.0, 0.0), slots = #purchaseItems, items = purchaseItems,
+}
+
+local function attemptPurchase(slot, name, metadata)
+    state.players[1].PlayerData.metadata = metadata or {}
+    state.players[1].PlayerData.money.cash = 100000
+    state.moneyRemoved = 0
+    local result = nil
+    local callback = state.callbacks['qb-inventory:server:attemptPurchase']
+    assert(callback, 'attemptPurchase callback 未注册')
+    local ok, err = pcall(callback, 1, function(value) result = value end, {
+        shop = 'shop-probe_weapon',
+        item = { slot = slot, name = name, info = {} },
+        amount = 1,
+    })
+    if not ok then OUT[#OUT + 1] = 'HANDLER_ERROR|attemptPurchase|' .. tostring(err) end
+    return ok, result
+end
+
+local okPurchase, purchaseResult
+
+okPurchase, purchaseResult = attemptPurchase(1, 'weapon_pistol', {
+    identity = { quals = { weapon = { status = 'unclaimed' } } },
+})
+emit('PURCHASE_UNCLAIMED_BLOCKED',
+    tostring(okPurchase and purchaseResult == false and state.moneyRemoved == 0))
+
+okPurchase, purchaseResult = attemptPurchase(1, 'weapon_pistol', {
+    identity = { quals = {} },
+})
+emit('PURCHASE_PROJECTION_MISSING_ROW_BLOCKED',
+    tostring(okPurchase and purchaseResult == false and state.moneyRemoved == 0))
+
+okPurchase, purchaseResult = attemptPurchase(1, 'weapon_pistol', {
+    identity = { quals = { weapon = { status = 'suspended' } } },
+})
+emit('PURCHASE_SUSPENDED_BLOCKED',
+    tostring(okPurchase and purchaseResult == false and state.moneyRemoved == 0))
+
+okPurchase, purchaseResult = attemptPurchase(1, 'weapon_pistol', {
+    identity = { quals = { weapon = { status = 'revoked' } } },
+})
+emit('PURCHASE_REVOKED_BLOCKED',
+    tostring(okPurchase and purchaseResult == false and state.moneyRemoved == 0))
+
+okPurchase, purchaseResult = attemptPurchase(1, 'weapon_pistol', {
+    identity = { quals = { weapon = { status = 'active' } } },
+})
+emit('PURCHASE_ACTIVE_ALLOWED',
+    tostring(okPurchase and purchaseResult == true and state.moneyRemoved == 1))
+
+okPurchase, purchaseResult = attemptPurchase(1, 'weapon_pistol', {
+    cert_status = { weapon = 'held' },
+    licences = { weapon = true },
+})
+emit('PURCHASE_LEGACY_HELD_ALLOWED',
+    tostring(okPurchase and purchaseResult == true and state.moneyRemoved == 1))
+
+okPurchase, purchaseResult = attemptPurchase(1, 'weapon_pistol', {
+    licences = { weapon = true },
+})
+emit('PURCHASE_LEGACY_LICENCE_ALLOWED',
+    tostring(okPurchase and purchaseResult == true and state.moneyRemoved == 1))
+
+okPurchase, purchaseResult = attemptPurchase(1, 'weapon_pistol', {
+    cert_status = { weapon = 'unclaimed' },
+    licences = { weapon = false },
+})
+emit('PURCHASE_UNLICENSED_BLOCKED',
+    tostring(okPurchase and purchaseResult == false and state.moneyRemoved == 0))
+
+-- 没有 requiredLicense 的商品不受影响（不能过度收紧）
+okPurchase, purchaseResult = attemptPurchase(2, 'weapon_knife', {})
+emit('PURCHASE_UNRESTRICTED_ALLOWED',
+    tostring(okPurchase and purchaseResult == true and state.moneyRemoved == 1))
 
 emit('SCENARIO', 'done')
 io.write(table.concat(OUT, '\n'), '\n')

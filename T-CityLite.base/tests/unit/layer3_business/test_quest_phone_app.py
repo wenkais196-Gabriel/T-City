@@ -77,3 +77,24 @@ def test_accept_reports_the_real_reason_and_abandon_works():
         f"被拒原因要原样带给玩家（现在是 {got.get('accept_rejected_detail')!r}）"
     )
     assert got["abandon_ok"] == "true"
+
+
+def test_abandon_not_active_is_readable_and_rejects_bad_shapes():
+    """#491：对已结束的任务点放弃，UI 要拿到可读结果，而不是空白错误。
+
+    服务端 AbandonQuest 现在返回 (false, message, code)；手机 app 必须把
+    code=not_active → error=not_active（UI 显示「任务已结束」），
+    导出异常 → quest_unavailable（结构化降级），而不是原样抛给 UI。
+    """
+    got = run()
+    assert got["abandon_not_active_ok"] == "false"
+    assert got["abandon_not_active_error"] == "not_active", (
+        "已结束的任务被压成了通用 rejected —— UI 只能显示空白"
+    )
+    assert "completed" in got["abandon_not_active_detail"], (
+        f"可读原因丢了（现在是 {got.get('abandon_not_active_detail')!r}）"
+    )
+    assert got["abandon_not_found_error"] == "not_found", "不存在的任务要与已结束区分开"
+    assert got["abandon_unavailable_error"] == "quest_unavailable", (
+        "导出异常没有结构化降级（手机侧会把异常当空白错误）"
+    )

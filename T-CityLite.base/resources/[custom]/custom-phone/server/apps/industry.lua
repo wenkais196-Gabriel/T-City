@@ -3,9 +3,11 @@
 -- 事实源全部在 custom-industry：本文件只做
 --   1) 可见性：audience.visible 调 CanAccessIndustry（与 IndustryAccess 同一套 job/gang）；
 --   2) 把 Snapshot 投影成 DynamicApp 能渲染的一行 KV（数字不再加工）；
---   3) sell 先调 EstimateIndustrySale（只读），再调 SellIndustryStock（服务端复验 Boss）；
---   4) hire 只把 orgId 交给 HireIndustryWorkstation（服务端复验成员 + Boss 后才扣款）；
---   5) withdraw 只把 orgId + amount 交给 WithdrawIndustryFunds（Boss / 周额度 / 税 /
+--   3) build 只把 orgId + facilityType 交给 BuildIndustryFacility（价格 / 购置窗口 /
+--      Boss 判定 / 扣款都在 custom-industry 的 Facility.Build 里）；
+--   4) sell 先调 EstimateIndustrySale（只读），再调 SellIndustryStock（服务端复验 Boss）；
+--   5) hire 只把 orgId 交给 HireIndustryWorkstation（服务端复验成员 + Boss 后才扣款）；
+--   6) withdraw 只把 orgId + amount 交给 WithdrawIndustryFunds（Boss / 周额度 / 税 /
 --      审计都在 custom-industry 的 Treasury.WithdrawForPlayer 里，手机不复制规则）。
 --
 -- 没有新增 NUI 回调/net event：专用页面用 snapshot / snapshot_estimate，兜底 DynamicApp
@@ -25,6 +27,8 @@ local BLOCK_TEXT = {
     insufficient_funds = '金库余额不足',
     purchases_closed = '当前阶段不可购置',
     not_built = '尚未建设施',
+    already_built = '设施已存在',
+    bad_type = '设施类型无效',
     conflict = '工位状态已变化，请重试',
     not_boss = '只有 Boss 能操作',
     not_member = '不是该组织成员',
@@ -46,6 +50,15 @@ end
 local function orgParam(params)
     if type(params) ~= 'table' then return nil end
     return validOrgId(params.orgId)
+end
+
+--- facilityType 只做形状校验（取值是否有效由 custom-industry 的配置判定）。
+local function facilityTypeParam(params)
+    if type(params) ~= 'table' then return nil end
+    local value = params.facilityType
+    if type(value) ~= 'string' or #value == 0 or #value > 64 then return nil end
+    if not value:match('^[%w_%-]+$') then return nil end
+    return value
 end
 
 local function missingExport()
@@ -85,6 +98,15 @@ local function sellStock(source, orgId, qty, params)
     return sold, err, result
 end
 
+local function buildFacility(source, orgId, facilityType)
+    -- 只转发 orgId + facilityType；价格 / 购置窗口 / Boss 判定都在服务端算。
+    local ok, built, err, cost = pcall(function()
+        return exports['custom-industry']:BuildIndustryFacility(source, orgId, facilityType)
+    end)
+    if not ok then missingExport() return false, 'unavailable' end
+    return built, err, cost
+end
+
 local function hireWorkstation(source, orgId)
     local ok, hired, err, cost, workstations = pcall(function()
         return exports['custom-industry']:HireIndustryWorkstation(source, orgId)
@@ -121,8 +143,13 @@ local function displayRow(snapshot)
         ['身份'] = snapshot.isBoss and 'Boss' or '成员',
         ['金库余额'] = '$' .. Money(snapshot.balance or 0),
     }
-    if not snapshot.facility then
+    -- #427：未建厂时 facility 是 { built=false, buildCost, buildBlocked }，
+    -- 不再整块省略；这里按 built 判定，避免把建设卡片当成已建厂设施。
+    if not snapshot.facility or snapshot.facility.built == false then
         row['设施'] = '尚未建设施'
+        if snapshot.facility and snapshot.facility.buildCost then
+            row['建设费用'] = '$' .. Money(snapshot.facility.buildCost)
+        end
         return row
     end
 
@@ -183,6 +210,20 @@ PhoneApps.Register({
         end,
     },
     actions = {
+        build = function(source, params)
+            -- #427：只收 orgId + facilityType；价格 / 购置窗口 / Boss 判定一律服务端算。
+            local orgId = orgParam(params)
+            local facilityType = facilityTypeParam(params)
+            local built, buildErr, cost = buildFacility(source, orgId, facilityType)
+            if not built then
+                return {
+                    ok = false,
+                    error = buildErr or 'rejected',
+                    detail = BLOCK_TEXT[buildErr] or '',
+                }
+            end
+            return { ok = true, cost = cost }
+        end,
         sell = function(source, params)
             local orgId = orgParam(params)
             local qty = type(params) == 'table' and params.qty or nil

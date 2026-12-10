@@ -53,6 +53,11 @@ Config.Cityhalls = {
                 cost = 150,
                 metadata = 'heavy'
             },
+            ['hazmat_license'] = {
+                label = 'Hazardous Materials License',
+                cost = 150,
+                metadata = 'hazmat'
+            },
         }
     },
 }

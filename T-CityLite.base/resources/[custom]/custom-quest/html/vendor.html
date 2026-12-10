@@ -20,8 +20,11 @@
     color:var(--text);-webkit-font-smoothing:antialiased}
   .hide{display:none!important}
 
-  /* 左下：摊位状态条（只在摊位附近出现） */
-  #status{position:absolute;left:26px;bottom:210px;min-width:340px;
+  /* 左上：摊位状态条（只在摊位附近出现）
+     距上/左 26px（≥24px 安全边距）：避开左下的小地图 / 血条与系统通知区；
+     1280×720 下右边缘 366px，不碰居中的顶部通知条。 */
+  #status{position:absolute;left:26px;top:26px;width:340px;
+    max-width:calc(100vw - 52px);max-height:calc(100vh - 52px);overflow:auto;
     background:var(--card);border:1px solid var(--line);border-radius:12px;
     padding:12px 14px}
   #status .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
@@ -36,6 +39,81 @@
   #status .grid b.danger{color:var(--red)}
   #status .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
     font-size:12px;color:var(--amber);letter-spacing:.02em}
+
+  /* 左上：出租车行程 HUD（#532 与热狗 #status 同锚点同宽度：left/top 26px、width 340px）。
+     只统一位置与尺寸，黄黑计价器视觉仍是出租车自己的。 */
+  #taxi{position:absolute;left:26px;top:26px;width:340px;
+    max-width:calc(100vw - 52px);max-height:calc(100vh - 52px);overflow:auto;
+    background:var(--card);border:1px solid rgba(251,191,36,.35);border-radius:12px;
+    padding:12px 14px}
+  #taxi .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px}
+  #taxi .name{font-size:14px;font-weight:600;letter-spacing:.02em}
+  #taxi .state{font-size:11px;padding:2px 8px;border-radius:999px;white-space:nowrap;
+    background:rgba(251,191,36,.16);color:var(--amber)}
+  #taxi .plate{font-size:11px;color:var(--amber);letter-spacing:.12em;margin:-2px 0 7px;
+    font-variant-numeric:tabular-nums}
+  #taxi .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 10px;font-size:12px}
+  #taxi .grid div{color:var(--muted);white-space:nowrap}
+  #taxi .grid b{color:var(--text);font-variant-numeric:tabular-nums;margin-left:4px}
+  #taxi .dest{font-size:12px;color:var(--muted);margin-top:7px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #taxi .detail{font-size:13px;line-height:1.5;color:var(--text);margin-top:6px}
+  #taxi .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
+    font-size:11px;color:var(--muted)}
+
+  /* 左上：公交班次 HUD（#580）。
+     与热狗 #status / 出租车 #taxi 同锚点同宽度（left/top 26px、width 340px），
+     只把强调色换成公交蓝，避免三种载具的卡片位置/尺寸不一致。 */
+  #bus{position:absolute;left:26px;top:26px;width:340px;
+    max-width:calc(100vw - 52px);max-height:calc(100vh - 52px);overflow:auto;
+    background:var(--card);border:1px solid rgba(96,165,250,.35);border-radius:12px;
+    padding:12px 14px}
+  #bus .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px}
+  #bus .name{font-size:14px;font-weight:600;letter-spacing:.02em}
+  #bus .state{font-size:11px;padding:2px 8px;border-radius:999px;white-space:nowrap;
+    background:rgba(96,165,250,.16);color:#93c5fd}
+  #bus .state.done{background:rgba(74,222,128,.16);color:var(--green)}
+  #bus .state.bad{background:rgba(248,113,113,.16);color:var(--red)}
+  #bus .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:6px 10px;font-size:12px}
+  #bus .grid div{color:var(--muted);white-space:nowrap}
+  #bus .grid b{color:var(--text);font-variant-numeric:tabular-nums;margin-left:4px}
+  #bus .dest{font-size:13px;color:var(--text);margin-top:7px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #bus .track{height:6px;border-radius:3px;background:rgba(255,255,255,.10);margin-top:9px;overflow:hidden}
+  #bus .track i{display:block;height:100%;width:0%;border-radius:3px;
+    background:linear-gradient(90deg,#2563eb,#93c5fd);transition:width .12s linear}
+  #bus .track i.done{background:linear-gradient(90deg,#16a34a,#4ade80)}
+  #bus .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
+    font-size:11px;color:var(--muted)}
+
+  /* 左上：欧卡货运 HUD。
+     与热狗 #status / 出租车 #taxi / 公交 #bus 同锚点同宽度（left/top 26px、width 340px），
+     强调色用物流橙；连续量（剩余 / 距离 / 货损）只在这张卡里刷新，不再逐秒 Notify。 */
+  #cargo{position:absolute;left:26px;top:26px;width:340px;
+    max-width:calc(100vw - 52px);max-height:calc(100vh - 52px);overflow:auto;
+    background:var(--card);border:1px solid rgba(251,146,60,.35);border-radius:12px;
+    padding:12px 14px}
+  #cargo .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px}
+  #cargo .name{font-size:14px;font-weight:600;letter-spacing:.02em}
+  #cargo .state{font-size:11px;padding:2px 8px;border-radius:999px;white-space:nowrap;
+    background:rgba(251,146,60,.16);color:#fdba74}
+  #cargo .state.done{background:rgba(74,222,128,.16);color:var(--green)}
+  #cargo .state.warn{background:rgba(251,191,36,.16);color:var(--amber)}
+  #cargo .state.bad{background:rgba(248,113,113,.16);color:var(--red)}
+  #cargo .plate{font-size:11px;color:#fdba74;letter-spacing:.12em;margin:-2px 0 7px;
+    font-variant-numeric:tabular-nums}
+  #cargo .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px 10px;font-size:12px}
+  #cargo .grid div{color:var(--muted);white-space:nowrap}
+  #cargo .grid b{color:var(--text);font-variant-numeric:tabular-nums;margin-left:4px}
+  #cargo .grid b.warn{color:var(--amber)}
+  #cargo .grid b.danger{color:var(--red)}
+  #cargo .dest{font-size:13px;color:var(--text);margin-top:7px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #cargo .track{height:6px;border-radius:3px;background:rgba(255,255,255,.10);margin-top:9px;overflow:hidden}
+  #cargo .track i{display:block;height:100%;width:0%;border-radius:3px;
+    background:linear-gradient(90deg,#ea580c,#fdba74);transition:width .12s linear}
+  #cargo .hint{margin-top:9px;padding-top:8px;border-top:1px solid var(--line);
+    font-size:11px;color:var(--muted)}
 
   /* 底部居中：摆摊预览 */
   #preview{position:absolute;left:50%;bottom:170px;transform:translateX(-50%);
@@ -112,6 +190,52 @@
   <div class="hint" id="st-hint">[E] 收摊 · [G] 做热狗</div>
 </div>
 
+<div id="taxi" class="hide">
+  <div class="top">
+    <span class="name" id="tx-title">出租车</span>
+    <span class="state" id="tx-phase">行程中</span>
+  </div>
+  <div class="plate" id="tx-plate"></div>
+  <div class="grid" id="tx-meter">
+    <div>本单里程<b id="tx-distance">0 m</b></div>
+    <div>已过时间<b id="tx-time">00:00</b></div>
+    <div>当前车费<b id="tx-fare">$0.00</b></div>
+  </div>
+  <div class="dest" id="tx-dest"></div>
+  <div class="detail" id="tx-detail">—</div>
+  <div class="hint" id="tx-hint">在手机「任务」里可取消叫车</div>
+</div>
+
+<div id="bus" class="hide">
+  <div class="top">
+    <span class="name" id="bus-title">公交 · 南环</span>
+    <span class="state" id="bus-state">等待进站</span>
+  </div>
+  <div class="grid">
+    <div>站序<b id="bus-index">1/9</b></div>
+    <div>停稳<b id="bus-dwell">0/3 s</b></div>
+  </div>
+  <div class="dest" id="bus-station">—</div>
+  <div class="track"><i id="bus-bar"></i></div>
+  <div class="hint" id="bus-hint">驶入站台 10 米内</div>
+</div>
+
+<div id="cargo" class="hide">
+  <div class="top">
+    <span class="name" id="cargo-title">工业钢材配送</span>
+    <span class="state" id="cargo-state">装货</span>
+  </div>
+  <div class="plate" id="cargo-plate">—</div>
+  <div class="grid">
+    <div>剩余<b id="cargo-left">--:--</b></div>
+    <div>距离<b id="cargo-dist">—</b></div>
+    <div>货损<b id="cargo-dmg">0%</b></div>
+  </div>
+  <div class="dest" id="cargo-target">—</div>
+  <div class="track"><i id="cargo-bar"></i></div>
+  <div class="hint" id="cargo-hint">—</div>
+</div>
+
 <div id="offer" class="hide">
   <div class="who">顾客上门</div>
   <div class="item" id="of-item">普通热狗 ×1</div>
@@ -151,11 +275,22 @@
   let offerEnds = 0;
   let offerTotal = 1;
 
-  // 摊位状态条的剩余时间：Lua 侧只给一次 remainingMs，之后完全本地倒计时，
-  // 不每秒回服务端问（也不在 CEF 里重新请求状态）。
+  // 摊位状态条的「剩余」= 租借会话还剩多久（mm:ss；#510 起语义写死）。
+  // Lua 侧用同一包的 expiresAtMs - serverNowMs 算出 remainingMs / remainingText，
+  // 之后完全本地倒计时，不每秒回服务端问（也不在 CEF 里重新请求状态）。
+  // 到 0 显示「已到期」：与服务端的强制收摊（#509）同一口径，不再显示 00:00。
   let statusTimer = null;
   let statusEnds = 0;
   let statusHasDeadline = false;
+
+  // 出租车 HUD：服务端只推状态，不做倒计时；完成/取消后 8 秒自动收起。
+  const TAXI_PHASES = {
+    requested: '正在叫车', accepted: '司机已接单', arrived: '司机已到达',
+    on_trip: '行程中', completed: '行程结束', cancelled: '已取消',
+    assigned: '前往接客点', shift_end: '班次结束',
+    offer: '新单', error: '操作失败',
+  };
+  let taxiTimer = null;
 
   function paintStatusTime() {
     const el = $('st-time');
@@ -165,12 +300,19 @@
       return;
     }
     const left = Math.max(0, statusEnds - Date.now());
+    if (left <= 0) {
+      el.textContent = '已到期';
+      el.classList.remove('warn');
+      el.classList.add('danger');
+      return;
+    }
     const total = Math.ceil(left / 1000);
     const mm = String(Math.floor(total / 60)).padStart(2, '0');
     const ss = String(total % 60).padStart(2, '0');
     el.textContent = `${mm}:${ss}`;
     el.classList.toggle('warn', total > 0 && total <= 300);
-    el.classList.toggle('danger', total <= 60);
+    // 第 18 分钟（剩 2 分钟）变红：与服务端超时没收/客户端预警同一口径。
+    el.classList.toggle('danger', total <= 120);
   }
 
   window.addEventListener('message', (e) => {
@@ -190,7 +332,12 @@
         statusEnds = Date.now() + Math.max(0, d.remainingMs ?? 0);
         clearInterval(statusTimer);
         statusTimer = null;
-        paintStatusTime();
+        // Lua 已经按「剩余 mm:ss / 已到期」格式化过；先用它，250ms 后本地倒计时接管。
+        if (statusHasDeadline && typeof d.remainingText === 'string' && d.remainingText) {
+          $('st-time').textContent = d.remainingText;
+        } else {
+          paintStatusTime();
+        }
         if (statusHasDeadline) statusTimer = setInterval(paintStatusTime, 250);
         const open = d.state === 'open';
         const badge = $('st-state');
@@ -200,6 +347,104 @@
       } else {
         clearInterval(statusTimer);
         statusTimer = null;
+      }
+    }
+
+    if (d.action === 'taxi') {
+      clearTimeout(taxiTimer);
+      show($('taxi'), d.visible === true);
+      if (d.visible) {
+        $('tx-title').textContent = d.title || '出租车';
+        $('tx-phase').textContent = TAXI_PHASES[d.phase] || d.phase || '';
+        $('tx-detail').textContent = d.detail || '';
+        // #532：数字全部由 Lua 的 FormatFare / FormatTripTime / FormatDistance 格式化，
+        // 这里只贴文本，不在 JS 里再写一份格式。
+        $('tx-distance').textContent = d.distance_text || '0 m';
+        $('tx-time').textContent = d.trip_time_text || '--:--';
+        $('tx-fare').textContent = d.fare_text || '$0.00';
+        show($('tx-meter'), d.has_meter !== false);
+        $('tx-plate').textContent = d.plate ? `车牌 ${d.plate}` : '';
+        show($('tx-plate'), !!d.plate);
+        $('tx-dest').textContent = d.destination_label ? `目的地 · ${d.destination_label}` : '';
+        show($('tx-dest'), !!d.destination_label);
+        $('tx-hint').textContent = d.role === 'driver'
+          ? '接单 / 取消请在手机「任务」里操作'
+          : '取消叫车请在手机「任务」里操作';
+        if (d.phase === 'completed' || d.phase === 'cancelled' || d.phase === 'error') {
+          taxiTimer = setTimeout(() => show($('taxi'), false), 8000);
+        }
+      }
+    }
+
+    if (d.action === 'bus') {
+      const panel = $('bus');
+      show(panel, d.visible === true);
+      if (d.visible) {
+        const kind = d.kind || 'waiting';
+        $('bus-title').textContent = d.line ? `公交 · ${d.line}` : '公交班次';
+        $('bus-index').textContent = (d.index || 0) + '/' + (d.total || 0);
+        $('bus-station').textContent = d.station || '—';
+        const target = Math.max(1, d.target || 3);
+        const dwell = Math.max(0, Math.min(target, d.dwell || 0));
+        $('bus-dwell').textContent = dwell + '/' + target + ' s';
+        const badge = $('bus-state');
+        badge.textContent = kind === 'error' ? '校验未通过'
+          : kind === 'dwelling' ? '停稳中' : '等待进站';
+        badge.classList.toggle('bad', kind === 'error');
+        badge.classList.toggle('done', kind === 'dwelling' && dwell >= target);
+        const bar = $('bus-bar');
+        bar.style.width = Math.round((dwell / target) * 100) + '%';
+        bar.classList.toggle('done', kind === 'dwelling' && dwell >= target);
+        $('bus-hint').textContent = kind === 'error'
+          ? (d.text || '到站校验未通过，请稍后再试')
+          : kind === 'dwelling' ? `停稳 ${target} 秒自动发车`
+          : '驶入站台 10 米内自动验站';
+      }
+    }
+
+    if (d.action === 'cargo') {
+      const panel = $('cargo');
+      show(panel, d.visible === true);
+      if (d.visible) {
+        $('cargo-title').textContent = d.title || '货运任务';
+        const badge = $('cargo-state');
+        badge.textContent = d.state || '';
+        // 三档状态色：ok = 绿（.done）/ warn = 琥珀 / bad = 红（.bad）。
+        badge.classList.toggle('done', d.stateKind === 'ok');
+        badge.classList.toggle('warn', d.stateKind === 'warn');
+        badge.classList.toggle('bad', d.stateKind === 'bad');
+        $('cargo-plate').textContent = d.plate ? `车牌 ${d.plate}` : '—';
+        const left = $('cargo-left');
+        if (typeof d.leftSec === 'number') {
+          if (d.leftSec <= 0) {
+            left.textContent = '超时';
+            left.classList.remove('warn');
+            left.classList.add('danger');
+          } else {
+            const total = Math.max(0, Math.ceil(d.leftSec));
+            const mm = String(Math.floor(total / 60)).padStart(2, '0');
+            const ss = String(total % 60).padStart(2, '0');
+            left.textContent = `${mm}:${ss}`;
+            left.classList.toggle('warn', total <= 60);
+            left.classList.remove('danger');
+          }
+        } else {
+          left.textContent = '--:--';
+          left.classList.remove('warn', 'danger');
+        }
+        const dist = $('cargo-dist');
+        dist.textContent = typeof d.distM === 'number'
+          ? (d.distM >= 1000 ? (d.distM / 1000).toFixed(1) + ' km' : Math.round(d.distM) + ' m')
+          : '—';
+        const dmg = $('cargo-dmg');
+        const pct = Math.max(0, Math.min(100, Math.round(d.damagePct || 0)));
+        dmg.textContent = pct + '%';
+        dmg.classList.toggle('warn', pct >= 20 && pct < 40);
+        dmg.classList.toggle('danger', pct >= 40);
+        $('cargo-target').textContent = d.targetLabel || '—';
+        const bar = $('cargo-bar');
+        bar.style.width = Math.round(Math.max(0, Math.min(1, d.progress || 0)) * 100) + '%';
+        $('cargo-hint').textContent = d.hint || '—';
       }
     }
 

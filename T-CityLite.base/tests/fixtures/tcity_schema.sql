@@ -1318,6 +1318,115 @@ CREATE TABLE IF NOT EXISTS `city_treasury_audit` (
   KEY `idx_created` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- v4.10_identity_core.sql — S1 (#539) identity authority tables.
+CREATE TABLE IF NOT EXISTS `identity_office` (
+  `office_id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `ref` varchar(96) NOT NULL,
+  `citizenid` varchar(11) NOT NULL,
+  `branch` varchar(24) NOT NULL,
+  `agency` varchar(32) NOT NULL,
+  `rank_name` varchar(48) NOT NULL,
+  `jurisdiction` varchar(24) NOT NULL,
+  `status` varchar(16) NOT NULL,
+  `issued_by` varchar(64) NOT NULL,
+  `issued_at` datetime NOT NULL,
+  `expires_at` datetime DEFAULT NULL,
+  `removed_reason` varchar(255) DEFAULT NULL,
+  `evidence_ref` varchar(128) DEFAULT NULL,
+  `active_branch` varchar(24) GENERATED ALWAYS AS (IF(`status` = 'active', `branch`, NULL)) STORED,
+  PRIMARY KEY (`office_id`),
+  UNIQUE KEY `uq_office_ref` (`ref`),
+  UNIQUE KEY `uq_office_active_branch` (`citizenid`, `active_branch`),
+  KEY `idx_office_citizen` (`citizenid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `identity_qualification` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `ref` varchar(128) NOT NULL,
+  `citizenid` varchar(11) NOT NULL,
+  `qual_id` varchar(48) NOT NULL,
+  `kind` varchar(8) NOT NULL,
+  `level` varchar(24) DEFAULT NULL,
+  `status` varchar(16) NOT NULL,
+  `issuer` varchar(64) NOT NULL,
+  `issued_at` datetime NOT NULL,
+  `expires_at` datetime DEFAULT NULL,
+  `evidence_ref` varchar(128) DEFAULT NULL,
+  `grandfathered` tinyint(1) NOT NULL DEFAULT 0,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_qual_ref` (`ref`),
+  UNIQUE KEY `uq_qual_citizen` (`citizenid`, `qual_id`),
+  KEY `idx_qual_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `authority_audit` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `ref` varchar(128) NOT NULL,
+  `actor_citizenid` varchar(11) DEFAULT NULL,
+  `actor_office_id` bigint(20) DEFAULT NULL,
+  `verb` varchar(64) NOT NULL,
+  `target_type` varchar(32) DEFAULT NULL,
+  `target_id` varchar(64) DEFAULT NULL,
+  `decision` varchar(16) NOT NULL,
+  `reason` varchar(64) DEFAULT NULL,
+  `context_json` json DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_audit_ref` (`ref`),
+  KEY `idx_audit_verb_time` (`verb`, `created_at`),
+  KEY `idx_audit_actor` (`actor_citizenid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- v4.11_identity_org.sql — S3 (#541) org entities + multi-affiliation.
+CREATE TABLE IF NOT EXISTS `identity_org` (
+  `org_id` varchar(32) NOT NULL,
+  `label` varchar(96) NOT NULL,
+  `type` varchar(16) NOT NULL,
+  `job_name` varchar(32) DEFAULT NULL,
+  `gang_name` varchar(32) DEFAULT NULL,
+  `parent_org_id` varchar(32) DEFAULT NULL,
+  `status` varchar(16) NOT NULL DEFAULT 'active',
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`org_id`),
+  UNIQUE KEY `uq_org_job` (`job_name`),
+  UNIQUE KEY `uq_org_gang` (`gang_name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `identity_org_member` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `ref` varchar(128) NOT NULL,
+  `org_id` varchar(32) NOT NULL,
+  `citizenid` varchar(11) NOT NULL,
+  `post` varchar(48) NOT NULL,
+  `rank_name` varchar(48) DEFAULT NULL,
+  `status` varchar(16) NOT NULL,
+  `joined_at` datetime NOT NULL,
+  `left_at` datetime DEFAULT NULL,
+  `is_primary` tinyint(1) NOT NULL DEFAULT 0,
+  `active_primary` tinyint(1) GENERATED ALWAYS AS (IF(`status` = 'active' AND `is_primary` = 1, 1, NULL)) STORED,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_member_ref` (`ref`),
+  UNIQUE KEY `uq_member_org` (`org_id`, `citizenid`),
+  UNIQUE KEY `uq_member_primary` (`citizenid`, `active_primary`),
+  KEY `idx_member_citizen` (`citizenid`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- v4.13_identity_skill_usage.sql — S5 (#543) daily skill output quota.
+CREATE TABLE IF NOT EXISTS `identity_skill_usage` (
+  `citizenid` varchar(11) NOT NULL,
+  `skill_id` varchar(48) NOT NULL,
+  `day` date NOT NULL,
+  `units` int unsigned NOT NULL DEFAULT 0,
+  `created_at` datetime NOT NULL DEFAULT current_timestamp(),
+  `updated_at` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`citizenid`, `skill_id`, `day`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

@@ -1,11 +1,12 @@
 <script lang="ts">
-  // 产业 App —— custom-industry 的手机入口（S5 只读 + W1 卖出/雇工位）。
+  // 产业 App —— custom-industry 的手机入口（S5 只读 + W1 卖出/雇工位 + #427 建厂）。
   //
   // 权限只有一个来源：服务端快照里的 isBoss。普通成员只读；Boss 才渲染按钮。
   // 但这只是展示：所有写动作仍由 custom-industry 复验成员身份 + Boss
   // （NUI 隐藏 ≠ 权限）。
   //
   // 钱只认服务端：卖出走 snapshot_estimate（只读）→ 确认 → sell；
+  // 建设施只发 orgId + facilityType，价格 / 能否购买由快照与服务端算。
   // 前端不乘单价、不猜收益，也不给服务端传价格/金额/工位号。
   import { onMount } from 'svelte';
   import { queryApp, appAction } from '../stores/apps';
@@ -22,6 +23,9 @@
   };
   type Facility = {
     built: boolean;
+    // 未建厂时服务端只给这三个字段（#427）；已建厂时 buildCost/buildBlocked 不存在。
+    buildCost?: number;
+    buildBlocked?: string | null;
     type: string;
     label: string;
     level: number;
@@ -48,6 +52,20 @@
     orgRemaining: number;
   };
   type Sellable = { maxQty: number; blocked: string | null };
+  // P1 两时钟（#428）：全部由服务端投影，前端只渲染，不判季节、不重算倍率。
+  type Season = {
+    key: string;
+    label: string;
+    no: number;
+    weekIndex: number;
+    startedAt: number;
+    endsAt: number;
+    production: number;
+    price: number;
+    quota: number;
+    purchasable: boolean;
+  };
+  type Quarter = { no: number; endsAt: number; weeksPerQuarter: number };
   // 服务端快照的只读展示字段：额度/已提/税率都不参与前端判定（服务端复验）。
   type Treasury = { weeklyQuota: number; withdrawnThisWeek: number; taxRate: number };
   type Snapshot = {
@@ -58,6 +76,8 @@
     balance: number;
     producedUnits: number;
     phase?: Phase;
+    season?: Season;
+    quarter?: Quarter;
     facility?: Facility;
     demand?: Demand;
     sellable?: Sellable;
@@ -83,6 +103,11 @@
   type HireResult = { cost?: number; workstations?: number };
   type StockUpgradeResult = { cost?: number; stock_level?: number; stock_cap?: number };
   type WithdrawResult = { amount?: number; net?: number; tax?: number };
+  type BuildResult = { cost?: number };
+
+  // 未建厂快照不携带设施类型（设施还不存在）；当前配置只有 mine 一种。
+  // 服务端会用 facilityType 再校验一次是否存在于 Config.Industry.Facilities。
+  const BUILD_FACILITY_TYPE = 'mine';
 
   // 与服务端错误码一一对应；未知码原样显示，不折叠成「失败」。
   const BLOCK_TEXT: Record<string, string> = {
@@ -98,6 +123,8 @@
     phase: '当前阶段不可购置',
     purchases_closed: '当前阶段不可购置',
     not_built: '尚未建设施',
+    already_built: '设施已存在',
+    bad_type: '设施类型无效',
     not_boss: '只有 Boss 能操作',
     not_member: '不是该组织成员',
     conflict: '工位状态已变化，请重试',
@@ -127,6 +154,7 @@
   let estimateFor = $state<number | null>(null);
   let estimating = $state(false);
   let selling = $state(false);
+  let building = $state(false);
   let hiring = $state(false);
   let upgrading = $state(false);
   let withdrawAmount = $state(1000);
@@ -135,10 +163,29 @@
   const facility = $derived(snapshot?.facility ?? null);
   const demand = $derived(snapshot?.demand ?? null);
   const phase = $derived(snapshot?.phase ?? null);
+  const season = $derived(snapshot?.season ?? null);
+  const quarter = $derived(snapshot?.quarter ?? null);
+
+  // 倒计时只做展示：endsAt 是服务端给的 epoch 秒，前端每秒刷新，不据此判权威。
+  let nowSeconds = $state(Math.floor(Date.now() / 1000));
+  const seasonCountdown = $derived.by(() => {
+    if (!season) return '';
+    const total = Math.max(0, Math.floor(season.endsAt - nowSeconds));
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+  });
   const isBoss = $derived(snapshot?.isBoss === true);
   const maxQty = $derived(Math.max(0, snapshot?.sellable?.maxQty ?? 0));
   const sellBlocked = $derived(snapshot?.sellable?.blocked ?? null);
   const hireBlocked = $derived(facility?.hireBlocked ?? null);
+  // 未建厂快照的 buildBlocked 由服务端算（not_boss / purchases_closed / funds）；
+  // 前端只据此禁用按钮，不复制任何判定。
+  const canBuild = $derived(
+    facility !== null
+      && facility.built === false
+      && facility.buildCost != null
+      && !facility.buildBlocked
+      && !building,
+  );
   const canConfirm = $derived(
     estimate !== null && estimate.ok === true && estimateFor === sellQty && !selling,
   );
@@ -175,6 +222,12 @@
   function money(value: number | null | undefined): string {
     const amount = Number(value);
     return Number.isFinite(amount) ? `$${amount.toLocaleString('zh-CN')}` : '—';
+  }
+
+  // 倍率只做两位小数格式化；数值本身全部来自服务端快照。
+  function multiplier(value: number | null | undefined): string {
+    const amount = Number(value);
+    return Number.isFinite(amount) ? amount.toFixed(2) : '—';
   }
 
   function resetEstimate() {
@@ -246,6 +299,28 @@
     selling = false;
   }
 
+  async function buildFacility() {
+    if (!snapshot || !canBuild) return;
+    building = true;
+    feedback = '';
+    // 只发 orgId + facilityType：价格、购置窗口与 Boss 判定都由服务端复验。
+    const res = await appAction('industry', 'build', {
+      orgId: snapshot.orgId,
+      facilityType: BUILD_FACILITY_TYPE,
+    });
+    if (res.success) {
+      const built = res.data as BuildResult;
+      feedback = typeof built.cost === 'number'
+        ? `已建设施，花费 ${money(built.cost)}`
+        : '已建设施';
+      // 设施状态必须回服务端快照回读，不在本地拼接。
+      await load();
+    } else {
+      feedback = `建设失败：${blockText(res.error)}`;
+    }
+    building = false;
+  }
+
   async function hire() {
     if (!isBoss || !snapshot || hiring || hireBlocked) return;
     hiring = true;
@@ -303,7 +378,14 @@
     upgrading = false;
   }
 
-  onMount(load);
+  onMount(() => {
+    void load();
+    // 倒计时每秒重算一次；只是页面展示，服务端仍持有权威时间。
+    const timer = setInterval(() => {
+      nowSeconds = Math.floor(Date.now() / 1000);
+    }, 1000);
+    return () => clearInterval(timer);
+  });
 </script>
 
 <div class="industry-app app-transition">
@@ -330,6 +412,27 @@
   {:else if !snapshot}
     <p class="empty">暂时没有产业信息</p>
   {:else}
+    {#if season && quarter}
+      <!-- 季节条：季节名 + 距季末倒计时 + 三倍率 + 季度进度。全部来自服务端快照。 -->
+      <section class="season-bar {season.key === 'winter' ? 'season-winter' : ''}">
+        <div class="season-top">
+          <b class="season-label">{season.label}季</b>
+          <span class="season-clock">距季末 {seasonCountdown}</span>
+        </div>
+        <div class="season-meta">
+          第 {quarter.no} 季度 · 第 {season.weekIndex}/{quarter.weeksPerQuarter} 周
+        </div>
+        <div class="season-multipliers">
+          <span>产 ×{multiplier(season.production)}</span>
+          <span>价 ×{multiplier(season.price)}</span>
+          <span>配额 ×{multiplier(season.quota)}</span>
+        </div>
+        {#if season.key === 'winter'}
+          <p class="season-note">冬季：产不出、卖得掉、价高、不能建</p>
+        {/if}
+      </section>
+    {/if}
+
     <section class="card identity">
       <div class="kv"><span>组织</span><b>{snapshot.orgLabel}</b></div>
       <div class="kv"><span>职级</span><b>{snapshot.gradeName || '—'}</b></div>
@@ -379,8 +482,26 @@
       {/if}
     </section>
 
-    {#if !facility}
-      <p class="empty">尚未建设施 —— 先在 Boss 菜单里建厂</p>
+    {#if !facility || facility.built === false}
+      <section class="card action-card build-card">
+        <h3>建设施</h3>
+        <p class="note">尚未建设施。建成后即可生产、雇工位与销售。</p>
+        {#if !facility || facility.buildCost == null}
+          <p class="note">建设信息不可用（服务端未返回建设价格）</p>
+        {:else}
+          <div class="kv">
+            <span>建设价格</span><b>{money(facility.buildCost)}</b>
+          </div>
+          {#if facility.buildBlocked}
+            <p class="note">暂不可建设：{blockText(facility.buildBlocked)}</p>
+            <button class="primary build-btn" disabled>建设施</button>
+          {:else}
+            <button class="primary build-btn" onclick={buildFacility} disabled={!canBuild}>
+              {building ? '建设中…' : '建设施'}
+            </button>
+          {/if}
+        {/if}
+      </section>
     {:else}
       <section class="card">
         <h3>{facility.label} L{facility.level}/{facility.maxLevel}</h3>
@@ -502,6 +623,14 @@
   .industry-head h2 { font-size: 16px; margin: 0; }
   .industry-sub { margin: 2px 0 0; font-size: 11px; opacity: 0.65; }
   .refresh-btn { margin-left: auto; font-size: 11px; padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.08); color: inherit; }
+  .season-bar { background: linear-gradient(135deg, rgba(37, 99, 235, 0.28), rgba(255, 255, 255, 0.06)); border: 1px solid rgba(147, 197, 253, 0.3); border-radius: 12px; padding: 9px 12px; margin-bottom: 10px; }
+  .season-winter { background: linear-gradient(135deg, rgba(59, 130, 246, 0.38), rgba(255, 255, 255, 0.05)); }
+  .season-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .season-label { font-size: 15px; }
+  .season-clock { font-size: 12px; opacity: 0.8; font-variant-numeric: tabular-nums; }
+  .season-meta { margin-top: 2px; font-size: 11px; opacity: 0.65; }
+  .season-multipliers { display: flex; gap: 12px; margin-top: 6px; font-size: 12px; }
+  .season-note { margin: 6px 0 0; font-size: 11px; color: #fbbf24; line-height: 1.4; }
   .card { background: rgba(255, 255, 255, 0.06); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
   .card h3 { font-size: 13px; margin: 0 0 8px; }
   .kv { display: flex; align-items: baseline; gap: 10px; padding: 3px 0; font-size: 12px; }
@@ -519,7 +648,7 @@
   .primary { border: 0; border-radius: 9px; padding: 7px 14px; background: #2563eb; color: #fff; font-size: 12px; }
   .primary:disabled { opacity: 0.55; }
   .estimate-btn { margin-left: auto; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 9px; padding: 6px 12px; background: transparent; color: inherit; font-size: 12px; }
-  .estimate .primary, .hire-btn { margin-top: 8px; }
+  .estimate .primary, .hire-btn, .build-card .build-btn { margin-top: 8px; }
   .empty, .err { font-size: 12px; opacity: 0.7; }
   .err { color: #fca5a5; }
   .feedback { font-size: 11px; opacity: 0.85; margin: 6px 0 0; }

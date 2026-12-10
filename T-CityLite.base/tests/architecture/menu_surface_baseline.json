@@ -76,11 +76,11 @@
     },
     "samples": [
       "resources/[custom]/custom-debug/client/debug.lua:25",
-      "resources/[custom]/custom-phone/client/main.lua:1117",
-      "resources/[custom]/custom-phone/client/main.lua:1118",
-      "resources/[custom]/custom-phone/client/main.lua:1124",
-      "resources/[custom]/custom-phone/client/main.lua:1125",
-      "resources/[custom]/custom-phone/client/main.lua:1130",
+      "resources/[custom]/custom-phone/client/main.lua:1156",
+      "resources/[custom]/custom-phone/client/main.lua:1157",
+      "resources/[custom]/custom-phone/client/main.lua:1163",
+      "resources/[custom]/custom-phone/client/main.lua:1164",
+      "resources/[custom]/custom-phone/client/main.lua:1169",
       "resources/[custom]/custom-phone/client/main.lua:131",
       "resources/[custom]/custom-phone/client/main.lua:186",
       "resources/[custom]/custom-phone/client/main.lua:192",
@@ -301,8 +301,8 @@
       "resources/[custom]/custom-phone/client/main.lua:168",
       "resources/[custom]/story-engine/client/main.lua:53",
       "resources/[custom]/story-engine/client/main.lua:78",
-      "resources/[qb]/qb-garages/client/main.lua:346",
-      "resources/[qb]/qb-garages/client/main.lua:90",
+      "resources/[qb]/qb-garages/client/main.lua:141",
+      "resources/[qb]/qb-garages/client/main.lua:397",
       "resources/[qb]/qb-hud/client.lua:254",
       "resources/[qb]/qb-hud/client.lua:279",
       "resources/[qb]/qb-inventory/client/main.lua:134",
@@ -328,15 +328,15 @@
     ]
   },
   "client_wait_zero": {
-    "total": 218,
+    "total": 223,
     "resources": {
       "qb-core": 21,
       "monitor": 15,
       "qb-target": 13,
       "PolyZone": 13,
       "custom-police": 11,
+      "custom-quest": 11,
       "custom-vehicles": 11,
-      "custom-quest": 10,
       "qb-adminmenu": 10,
       "bob74_ipl": 9,
       "qb-doorlock": 8,
@@ -347,6 +347,7 @@
       "qb-ambulancejob": 5,
       "qb-mechanicjob": 5,
       "[system]": 4,
+      "custom-admin": 4,
       "qb-prison": 4,
       "qb-shops": 4,
       "connectqueue": 4,
@@ -392,8 +393,8 @@
       "resources/[cfx-default]/[system]/baseevents/vehiclechecker.lua:8",
       "resources/[cfx-default]/[system]/hardcap/client.lua:3",
       "resources/[cfx-default]/[system]/rconlog/rconlog_client.lua:17",
-      "resources/[custom]/custom-agent-ops/server/main.lua:1172",
-      "resources/[custom]/custom-director/server/main.lua:1042"
+      "resources/[custom]/custom-admin/client/tp_waypoint.lua:34",
+      "resources/[custom]/custom-admin/client/tp_waypoint.lua:42"
     ]
   }
 }

@@ -22,6 +22,8 @@ import {
 import { scenarios as mdtScenarios } from './mdt.spec.mjs';
 import { questScenarios } from './quests.spec.mjs';
 import { industryScenarios } from './industry.spec.mjs';
+import { cityhallScenarios } from './cityhall.spec.mjs';
+import { identityScenarios } from './identity.spec.mjs';
 import { notifyScenarios } from './notify.spec.mjs';
 import { emergencyScenarios } from './emergency.spec.mjs';
 import { surfaceScenarios } from './surface.spec.mjs';
@@ -31,6 +33,8 @@ const scenarios = [
   ...mdtScenarios,
   ...questScenarios,
   ...industryScenarios,
+  ...cityhallScenarios,
+  ...identityScenarios,
   ...notifyScenarios,
   ...emergencyScenarios,
 ];

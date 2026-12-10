@@ -19,7 +19,13 @@ local CargoTracker = {
     collisionCount = 0,
     damagePct = 0.0,
     damageMaxPenalty = 30,
+    lastCollisionAt = 0,
 }
+
+-- S6a：每次碰撞固定 -5 品质（独立累计，不读车辆 health）。
+-- 车体 health 只用来**发现**碰撞；修车不会把 damagePct 修回去。
+local COLLISION_DAMAGE_PCT = 5.0
+local COLLISION_COOLDOWN_MS = 1000
 
 -- 供外部 HUD 系统查询当前损伤状态
 exports('GetCargoDamage', function()
@@ -40,6 +46,7 @@ RegisterNetEvent('quest:client:cargoDamageStart', function(data)
     CargoTracker.collisionCount = 0
     CargoTracker.damagePct = 0.0
     CargoTracker.damageMaxPenalty = data.maxPenaltyPct or 30
+    CargoTracker.lastCollisionAt = 0
 
     local ped = PlayerPedId()
     local veh = GetVehiclePedIsIn(ped, false)
@@ -72,6 +79,7 @@ RegisterNetEvent('quest:client:cargoDamageStop', function()
     CargoTracker.boundPlate = nil
     CargoTracker.collisionCount = 0
     CargoTracker.damagePct = 0.0
+    CargoTracker.lastCollisionAt = 0
 end)
 
 Citizen.CreateThread(function()
@@ -93,15 +101,29 @@ Citizen.CreateThread(function()
         local engineDelta = CargoTracker.currentEngineHealth - engineHealth
 
         if bodyDelta > 8.0 or engineDelta > 8.0 then
-            CargoTracker.collisionCount = CargoTracker.collisionCount + 1
-            if CargoTracker.collisionCount <= 3 then
-                QBCore.Functions.Notify(('⚠️ 货物受损 %.0f%%'):format(CargoTracker.damagePct), 'error')
+            local now = GetGameTimer()
+            -- 1 秒冷却：一次撞击可能连续几帧掉血，只记一次碰撞。
+            if now - (CargoTracker.lastCollisionAt or 0) >= COLLISION_COOLDOWN_MS then
+                CargoTracker.lastCollisionAt = now
+                CargoTracker.collisionCount = CargoTracker.collisionCount + 1
+                CargoTracker.damagePct = math.min(100.0,
+                    CargoTracker.damagePct + COLLISION_DAMAGE_PCT)
+                if CargoTracker.collisionCount <= 3 then
+                    QBCore.Functions.Notify(
+                        ('⚠️ 货物受损 %.0f%%'):format(CargoTracker.damagePct), 'error')
+                end
+                -- 每次碰撞立即同步服务端：交付步的品质验收要读最新累计（复用既有事件）。
+                TriggerServerEvent('quest:server:cargoDamageResult', {
+                    questId = CargoTracker.questId,
+                    plate = CargoTracker.boundPlate,
+                    collisionCount = CargoTracker.collisionCount,
+                    damagePct = math.floor(CargoTracker.damagePct),
+                    bodyHealthDelta = math.max(0, CargoTracker.initialBodyHealth - bodyHealth),
+                    engineHealthDelta = math.max(0, CargoTracker.initialEngineHealth - engineHealth),
+                })
             end
         end
 
-        local bodyDmgPct = math.max(0, (CargoTracker.initialBodyHealth - bodyHealth) / 10.0)
-        local engineDmgPct = math.max(0, (CargoTracker.initialEngineHealth - engineHealth) / 10.0)
-        CargoTracker.damagePct = math.min(CargoTracker.damageMaxPenalty, bodyDmgPct + engineDmgPct)
         CargoTracker.currentBodyHealth = bodyHealth
         CargoTracker.currentEngineHealth = engineHealth
 

@@ -1276,7 +1276,19 @@ end
 function ArrestSubmit(source, params)
     local actorPlayer = QBCore.Functions.GetPlayer(tonumber(source) or 0)
     local actor = actorPlayer and actorPlayer.PlayerData
-    local allowed, reason = PolicePolicy.Can(actor, 'arrest.create')
+    -- S6：辖区按目标玩家坐标解析（目标离线/未提供时 PolicePolicy 回退 actor 坐标）。
+    local targetData = nil
+    if type(params) == 'table' and type(params.citizenid) == 'string'
+        and params.citizenid ~= '' then
+        local targetPlayer = QBCore.Functions.GetPlayerByCitizenId(params.citizenid)
+        targetData = targetPlayer and targetPlayer.PlayerData or nil
+    end
+    local allowed, reason = PolicePolicy.Can(actor, 'arrest.create', targetData)
+    -- S2 影子探针：旧判定继续决定结果，探针失败静默。
+    pcall(function()
+        exports['core-identity']:service_identity_Shadow(
+            source, 'police.arrest', allowed, reason, nil, nil)
+    end)
     if not allowed then return fail(reason or 'forbidden') end
     if type(params) ~= 'table' then return fail('invalid_params') end
 

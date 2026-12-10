@@ -39,6 +39,8 @@ local function SetupShopItems(shopItems)
                     useable = itemInfo['useable'],
                     price = item.price,
                     image = itemInfo['image'],
+                    -- S4b：购买回包复验需要它；qb-shops 的过滤只在 openShop 时生效。
+                    requiredLicense = item.requiredLicense,
                     slot = slot,
                 }
                 slot = slot + 1

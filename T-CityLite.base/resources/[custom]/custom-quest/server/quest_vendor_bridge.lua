@@ -376,6 +376,24 @@ local function UnitPriceOf(session, item)
     return tonumber(price)
 end
 
+--- 现金快照：拿不到数字就返回 nil —— 日志里整段省略，不伪造。
+local function CashOf(player)
+    if type(player) ~= 'table' or type(player.PlayerData) ~= 'table' then return nil end
+    local money = player.PlayerData.money
+    return type(money) == 'table' and tonumber(money.cash) or nil
+end
+
+--- 报价 id 里嵌着完整 citizenid（CreateOffer 的格式是 `offer-<citizenid>-<seq>`）。
+--- 日志只保留后 4 位：仍然可 grep，又不把账号标识打进服务端日志。
+local function OfferLogId(offerId)
+    local text = tostring(offerId or '?')
+    local cid, seq = text:match('^offer%-(.+)%-(%d+)$')
+    if cid and #cid > 4 then
+        return ('offer-****%s-%s'):format(cid:sub(-4), seq)
+    end
+    return text
+end
+
 -- [vendor-bystander] begin
 -- 旁观者 payload 的**唯一**构造点。返回表的键就是字段白名单：
 --   isOwner / boothNetId / state / coords / items（可买档位 + 单价）。
@@ -515,16 +533,18 @@ RegisterNetEvent('quest:server:vendorAction', function(action, payload)
 
             -- 成功：扣一份原料、加一份成品。顺序很重要：
             -- 先扣原料再加成品，反之原料已经耗尽时会凭空多出一份热狗。
-            local consumed = QuestVendor.ConsumeRaw(citizenid)
+            local consumed, rawLeft = QuestVendor.ConsumeRaw(citizenid)
             if not consumed then
                 TriggerClientEvent('QBCore:Notify', src, '原料用完了', 'error', 4000)
                 return
             end
-            local added = QuestVendor.AddStock(citizenid, result.tier, 1)
+            local added, stockCount = QuestVendor.AddStock(citizenid, result.tier, 1)
             if not added then
                 TriggerClientEvent('QBCore:Notify', src, '成品放不下了', 'error', 4000)
                 return
             end
+            print(('[vendor] 成品 +1 %s → 成品 %s / 原料 %s'):format(
+                tostring(result.tier), tostring(stockCount), tostring(rawLeft)))
             TriggerClientEvent('QBCore:Notify', src,
                 ('做好了：%s（失误 %s 次）'):format(tostring(result.tier), tostring(result.faults)),
                 'success', 4000)
@@ -660,11 +680,28 @@ RegisterNetEvent('quest:server:vendorAction', function(action, payload)
         end
         local summary = QuestVendorBridge.CloseFor(citizenid, booth.questId, 'closed_by_player')
 
+        -- 本班统计：CloseFor 已经算好，之前只拿去发 Notify，第 4 参却传了空表，
+        -- 于是 player_quests.progress_data / quest_event_log.metadata.data 全是 []。
+        local sold = tonumber(summary and summary.sold) or 0
+        local revenue = tonumber(summary and summary.revenue) or 0
+        local rejects = tonumber(summary and summary.rejects) or 0
+        local stockLeft = 0
+        if summary and type(summary.stock) == 'table' then
+            for _, count in pairs(summary.stock) do
+                stockLeft = stockLeft + (tonumber(count) or 0)
+            end
+        end
+
         -- 推进任务这一步必须由服务端做：客户端不知道当前是哪一步
         -- （它只知道「摆摊那一步」的 id —— 拿那个报上去就是 step order violation）。
         local stepId = vendorStepIdOf(booth.questId)
         if stepId then
-            local advanced, msg = QuestManager.AdvanceStep(citizenid, booth.questId, stepId, {})
+            local advanced, msg = QuestManager.AdvanceStep(citizenid, booth.questId, stepId, {
+                sold = sold,
+                revenue = revenue,
+                rejects = rejects,
+                stock_left = stockLeft,
+            })
             if not advanced then
                 print(('[vendor-bridge] ⚠️ 收摊后推进失败：%s | %s | %s')
                     :format(tostring(citizenid), tostring(stepId), tostring(msg)))
@@ -674,6 +711,8 @@ RegisterNetEvent('quest:server:vendorAction', function(action, payload)
                 :format(tostring(booth.questId)))
         end
         if summary then
+            print(('[vendor] 结算 售出=%s 拒单=%s 收入=$%s 剩余成品=%s'):format(
+                tostring(sold), tostring(rejects), QuestMoney(revenue), tostring(stockLeft)))
             TriggerClientEvent('QBCore:Notify', src,
                 ('收摊了 · 本班售出 %s 份 · 收入 $%s'):format(
                     tostring(summary.sold or 0), QuestMoney(summary.revenue or 0)),
@@ -693,6 +732,7 @@ RegisterNetEvent('quest:server:vendorAction', function(action, payload)
     if type(offerId) ~= 'string' or offerId == '' then return end
 
     if action == 'accept' then
+        local cashBefore = CashOf(Player)
         local ok, result = QuestVendor.SettleOffer(citizenid, offerId)
         if not ok then
             local messages = {
@@ -703,17 +743,32 @@ RegisterNetEvent('quest:server:vendorAction', function(action, payload)
                 busy = '正在收款，稍等',
                 money_failed = '收款失败',
             }
+            print(('[vendor] 拒单 %s 原因=%s'):format(OfferLogId(offerId), tostring(result)))
             TriggerClientEvent('QBCore:Notify', src, messages[result] or '成交失败', 'error', 4000)
             return
         end
+        -- 现金 before/after 只读 PlayerData；拿不到就整段省略，不拿 0 冒充。
+        local cashAfter = CashOf(Player)
+        local cashText = ''
+        if cashBefore and cashAfter then
+            cashText = (' 现金 %s→%s'):format(QuestMoney(cashBefore), QuestMoney(cashAfter))
+        end
+        print(('[vendor] 售出 %s ×%s $%s%s 成品 %s'):format(
+            tostring(result.item), tostring(result.count),
+            QuestMoney(result.price or result.total or 0), cashText,
+            tostring(result.stock or 0)))
         TriggerClientEvent('QBCore:Notify', src,
             ('成交：%s ×%s · +$%s'):format(tostring(result.item), tostring(result.count),
                 tostring(result.price or result.total or '?')), 'success', 4000)
         -- 收银：只给摊主本人播；文件名与音量都是服务端常量，不转发任何客户端参数。
         TriggerClientEvent('InteractSound_CL:PlayOnOne', src, 'Shop', 0.35)
     else
-        local ok = QuestVendor.RejectOffer(citizenid, offerId)
-        if not ok then return end
+        local ok, reason = QuestVendor.RejectOffer(citizenid, offerId)
+        if not ok then
+            print(('[vendor] 拒单 %s 原因=%s'):format(OfferLogId(offerId), tostring(reason)))
+            return
+        end
+        print(('[vendor] 拒单 %s 原因=player_rejected'):format(OfferLogId(offerId)))
         TriggerClientEvent('QBCore:Notify', src, '已拒绝这位顾客', 'primary', 3000)
     end
 

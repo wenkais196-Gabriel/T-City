@@ -88,12 +88,15 @@ def test_sale_credits_treasury_once_and_moves_quota_and_stock():
         __emit('AUDIT', tostring(__auditActions()))
         __emit('EVENTS', tostring(__saleEventCount()))
     """)
-    assert out["OK"] == "true" and out["ERR"] == "nil", f"正常卖单失败：{out}"
+    assert out["OK"] == "true", f"正常卖单失败：{out}"
+    assert out["ERR"] == "nil", f"正常卖单失败：{out}"
     assert out["REVENUE"] == "625", f"收入不是 10×50×1.25：{out}"
     assert out["BAL"] == "625", "组织金库没有收到卖单收入"
     assert out["QUOTA"] == "10", "quota_used 没有 +10"
     assert out["STOCK"] == "90", "库存没有 -10"
-    assert out["SALES"] == "1" and out["UNIT"] == "50" and out["QTY"] == "10"
+    assert out["SALES"] == "1"
+    assert out["UNIT"] == "50"
+    assert out["QTY"] == "10"
     assert out["LEDGER"] == "1", "收入必须写且只写一条 org_ledger"
     assert out["LEDGER_REF"] == "sale:1", "流水 ref 必须是 'sale:' .. sale_id"
     assert out["LEDGER_DELTA"] == "625"
@@ -132,12 +135,16 @@ def test_eleventh_unit_is_demand_exhausted_and_changes_nothing():
         __emit('STOCK_SAME', tostring(__stock('mining_co') == stockBefore))
         __emit('BAL_SAME', tostring(__balance('mining_co') == balanceBefore))
     """)
-    assert out["FIRST"] == "true" and out["SECOND"] == "true", f"前面 10 件没卖成：{out}"
-    assert out["OK"] == "false" and out["ERR"] == "demand_exhausted", (
+    assert out["FIRST"] == "true", f"前面 10 件没卖成：{out}"
+    assert out["SECOND"] == "true", f"前面 10 件没卖成：{out}"
+    assert out["OK"] == "false"
+    assert out["ERR"] == "demand_exhausted", (
         f"第 11 件必须是 demand_exhausted：{out}"
     )
-    assert out["QUOTA"] == "10" and out["SALES"] == "2", "拒绝时不能多扣配额/多写卖单"
-    assert out["STOCK_SAME"] == "true" and out["BAL_SAME"] == "true", (
+    assert out["QUOTA"] == "10", "拒绝时不能多扣配额/多写卖单"
+    assert out["SALES"] == "2", "拒绝时不能多扣配额/多写卖单"
+    assert out["STOCK_SAME"] == "true"
+    assert out["BAL_SAME"] == "true", (
         "被拒绝的卖单动了库存或余额"
     )
 
@@ -176,11 +183,14 @@ def test_second_org_over_half_the_quota_is_org_cap_reached():
         __emit('BAL_SAME', tostring(__balance('cartel') == balanceBefore))
     """)
     assert out["A"] == "true", f"第一家 5 件应当成功：{out}"
-    assert out["OK"] == "false" and out["ERR"] == "org_cap_reached", (
+    assert out["OK"] == "false"
+    assert out["ERR"] == "org_cap_reached", (
         f"第二家超 50% 必须 org_cap_reached：{out}"
     )
-    assert out["QUOTA"] == "5" and out["SALES"] == "1", "被拒绝的第二家不能扣配额/写卖单"
-    assert out["STOCK_SAME"] == "true" and out["BAL_SAME"] == "true"
+    assert out["QUOTA"] == "5", "被拒绝的第二家不能扣配额/写卖单"
+    assert out["SALES"] == "1", "被拒绝的第二家不能扣配额/写卖单"
+    assert out["STOCK_SAME"] == "true"
+    assert out["BAL_SAME"] == "true"
 
 
 def test_quota_is_per_phase_not_per_cycle():
@@ -238,7 +248,8 @@ def test_quota_is_per_phase_not_per_cycle():
         __emit('SEASON', tostring(rows[1] and rows[1].season))
         __emit('SALES', tostring(__salesCount()))
     """)
-    assert out["EXPANSION_OK"] == "true" and out["EXPANSION_ERR"] == "nil", (
+    assert out["EXPANSION_OK"] == "true"
+    assert out["EXPANSION_ERR"] == "nil", (
         f"扩张期 5,500 件应当成功：{out}"
     )
     assert out["EXPANSION_USED"] == "5500", f"扩张期 quota_used 不对：{out}"
@@ -246,16 +257,19 @@ def test_quota_is_per_phase_not_per_cycle():
         f"竞争期第一件被扩张期销量挡住（配额必须每阶段独立）：{out}"
     )
     assert out["FIRST_ERR"] == "nil"
-    assert out["CAP_OK"] == "true" and out["CAP_ERR"] == "nil", (
+    assert out["CAP_OK"] == "true"
+    assert out["CAP_ERR"] == "nil", (
         f"竞争期应能卖满本阶段 4,675：{out}"
     )
-    assert out["OVER_OK"] == "false" and out["OVER_ERR"] == "org_cap_reached", (
+    assert out["OVER_OK"] == "false"
+    assert out["OVER_ERR"] == "org_cap_reached", (
         f"竞争期超过本阶段 50% 必须拒绝：{out}"
     )
     assert out["COMPETITION_USED"] == "4675", (
         f"竞争期配额被扩张期流水回填/少扣：{out}"
     )
-    assert out["FIRST_PHASE"] == "expansion" and out["LAST_PHASE"] == "competition", (
+    assert out["FIRST_PHASE"] == "expansion"
+    assert out["LAST_PHASE"] == "competition", (
         f"卖单没有按阶段落库：{out}"
     )
     assert out["SEASON"] == "0", f"卖单没有带 season（P1 预留列）：{out}"
@@ -291,9 +305,12 @@ def test_two_orgs_each_get_half_of_the_phase_quota():
         __emit('OVER_ERR', tostring(errOver or 'nil'))
         __emit('SALES', tostring(__salesCount()))
     """)
-    assert out["A_OK"] == "true" and out["A_ERR"] == "nil", f"第一家 5,500 失败：{out}"
-    assert out["B_OK"] == "true" and out["B_ERR"] == "nil", f"第二家 5,500 失败：{out}"
-    assert out["USED"] == "11000" and out["TOTAL"] == "11000", (
+    assert out["A_OK"] == "true", f"第一家 5,500 失败：{out}"
+    assert out["A_ERR"] == "nil", f"第一家 5,500 失败：{out}"
+    assert out["B_OK"] == "true", f"第二家 5,500 失败：{out}"
+    assert out["B_ERR"] == "nil", f"第二家 5,500 失败：{out}"
+    assert out["USED"] == "11000"
+    assert out["TOTAL"] == "11000", (
         f"同阶段两家各 50% 后 quota_used 必须等于 quota_total：{out}"
     )
     assert out["OVER_OK"] == "false", f"卖满后第三笔必须被拒：{out}"
@@ -308,7 +325,8 @@ def test_quota_update_carries_both_global_and_org_cap_cas():
     source = SALE_SRC.read_text(encoding="utf-8")
     assert "UPDATE industry_demand SET quota_used = quota_used + ?" in source
     assert "quota_used + ? <= quota_total" in source, "全服剩余 CAS 不见了"
-    assert "SUM(s.qty)" in source and "FLOOR(quota_total * ?)" in source, (
+    assert "SUM(s.qty)" in source
+    assert "FLOOR(quota_total * ?)" in source, (
         "本组织 50% 上限没有进同一条配额 UPDATE —— 并发下会被绕过"
     )
     # 参数也必须真的把配置的比例喂进去：只钉 SQL 文本会放过「SQL 里写着 ? 但传 1.0」——
@@ -316,7 +334,8 @@ def test_quota_update_carries_both_global_and_org_cap_cas():
     assert re.search(r"sellable,\s*cfg\.OrgCapRatio,", source), (
         "本组织比例没有作为参数喂给配额 CAS（被写成常量就等于去掉 50% 上限）"
     )
-    assert "restoreStock" in source and "restoreQuota" in source, "失败补偿路径不见了"
+    assert "restoreStock" in source, "失败补偿路径不见了"
+    assert "restoreQuota" in source, "失败补偿路径不见了"
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -344,14 +363,17 @@ def test_same_ref_is_duplicate_and_rolls_back_stock_and_quota():
         __emit('SALES', tostring(__salesCount()))
         __emit('LEDGER', tostring(__ledgerCount()))
     """)
-    assert out["OK1"] == "true" and out["ERR1"] == "nil"
-    assert out["OK2"] == "false" and out["ERR2"] == "duplicate_ref", (
+    assert out["OK1"] == "true"
+    assert out["ERR1"] == "nil"
+    assert out["OK2"] == "false"
+    assert out["ERR2"] == "duplicate_ref", (
         f"同一 ref 第二次必须 duplicate_ref：{out}"
     )
     assert out["BAL"] == "100", "同一 ref 被入账了两次"
     assert out["QUOTA"] == "2", "重复卖单的配额没有退回"
     assert out["STOCK"] == "98", "重复卖单的库存没有退回"
-    assert out["SALES"] == "1" and out["LEDGER"] == "1"
+    assert out["SALES"] == "1"
+    assert out["LEDGER"] == "1"
 
 
 def test_concurrent_same_org_sale_is_serialized_by_the_inflight_lock():
@@ -384,10 +406,14 @@ def test_concurrent_same_org_sale_is_serialized_by_the_inflight_lock():
         __emit('QUOTA', tostring(__demandRow('iron_ore').quota_used))
         __emit('BAL', tostring(__balance('mining_co')))
     """)
-    assert out["OUTER"] == "true" and out["OUTER_ERR"] == "nil", f"外层卖单失败：{out}"
+    assert out["OUTER"] == "true", f"外层卖单失败：{out}"
+    assert out["OUTER_ERR"] == "nil", f"外层卖单失败：{out}"
     assert out["RACE"] == "false:busy", f"交错进来的同组织请求没有被挡：{out}"
-    assert out["SALES"] == "1" and out["LEDGER"] == "1", "交错请求产生了第二笔卖单/入账"
-    assert out["STOCK"] == "8" and out["QUOTA"] == "2" and out["BAL"] == "100"
+    assert out["SALES"] == "1", "交错请求产生了第二笔卖单/入账"
+    assert out["LEDGER"] == "1", "交错请求产生了第二笔卖单/入账"
+    assert out["STOCK"] == "8"
+    assert out["QUOTA"] == "2"
+    assert out["BAL"] == "100"
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -417,10 +443,13 @@ def test_stock_shortage_truncates_to_available_stock():
         __emit('QUOTA', tostring(__demandRow('iron_ore').quota_used))
         __emit('BAL', tostring(__balance('mining_co')))
     """)
-    assert out["OK"] == "true" and out["ERR"] == "nil", f"有库存时不应拒绝：{out}"
+    assert out["OK"] == "true", f"有库存时不应拒绝：{out}"
+    assert out["ERR"] == "nil", f"有库存时不应拒绝：{out}"
     assert out["QTY"] == "3", "库存不足时没有截断到实际库存"
     assert out["REVENUE"] == "150", "收入按请求量算了，而不是按实际卖出量"
-    assert out["STOCK"] == "0" and out["QUOTA"] == "3" and out["BAL"] == "150"
+    assert out["STOCK"] == "0"
+    assert out["QUOTA"] == "3"
+    assert out["BAL"] == "150"
 
 
 def test_no_stock_returns_stock_empty_and_changes_nothing():
@@ -437,8 +466,10 @@ def test_no_stock_returns_stock_empty_and_changes_nothing():
         __emit('QUOTA', tostring(__demandRow('iron_ore').quota_used))
         __emit('BAL', tostring(__balance('mining_co')))
     """)
-    assert out["OK"] == "false" and out["ERR"] == "stock_empty", f"{out}"
-    assert out["QUOTA"] == "0" and out["BAL"] == "0"
+    assert out["OK"] == "false", f"{out}"
+    assert out["ERR"] == "stock_empty", f"{out}"
+    assert out["QUOTA"] == "0"
+    assert out["BAL"] == "0"
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -466,13 +497,15 @@ def test_deposit_failure_restores_stock_quota_and_sale_row():
         __emit('AUDIT', tostring(__auditActions()))
         __emit('EVENTS', tostring(__saleEventCount()))
     """)
-    assert out["OK"] == "false" and out["ERR"] == "db_error", (
+    assert out["OK"] == "false"
+    assert out["ERR"] == "db_error", (
         f"Deposit 失败必须返回 db_error：{out}"
     )
     assert out["STOCK"] == "10", "Deposit 失败后库存没有退回（钱没进、货也没了）"
     assert out["QUOTA"] == "0", "Deposit 失败后配额没有退回"
     assert out["SALES"] == "0", "Deposit 失败后卖单行没有删除（会挡住同 ref 重试）"
-    assert out["BAL"] == "0" and out["LEDGER"] == "0", "Deposit 失败却动了余额/流水"
+    assert out["BAL"] == "0", "Deposit 失败却动了余额/流水"
+    assert out["LEDGER"] == "0", "Deposit 失败却动了余额/流水"
     assert out["AUDIT"] == "industry.sale", "失败的卖单也要留审计"
     assert out["EVENTS"] == "0", "钱没进就不该发 industry:sale"
 
@@ -506,7 +539,8 @@ def test_client_supplied_price_and_multiplier_are_ignored():
     assert out["OK"] == "true", f"{out}"
     assert out["REVENUE"] == "100", "客户端伪造的价格/倍率进了收入公式"
     assert out["UNIT"] == "50", "单价不是服务端配置"
-    assert out["BAL"] == "100" and out["QUOTA"] == "2"
+    assert out["BAL"] == "100"
+    assert out["QUOTA"] == "2"
 
 
 def test_multiplier_and_heat_come_from_core_economy_only():
@@ -528,7 +562,8 @@ def test_multiplier_and_heat_come_from_core_economy_only():
     # floor(10 × 50 × 1.25 × 1.2) = 750
     assert out["REVENUE"] == "750", f"core_economy 的全局倍率/热度没有进公式：{out}"
     source = SALE_SRC.read_text(encoding="utf-8")
-    assert "GetGlobalMultiplier" in source and "GetActivityHeat" in source
+    assert "GetGlobalMultiplier" in source
+    assert "GetActivityHeat" in source
     assert "economy_reward_scale" not in source, (
         "sale.lua 自己读了全局倍率 convar —— 系数必须只从 core_economy 拿"
     )
@@ -566,12 +601,17 @@ def test_player_entry_reuses_is_org_boss_and_sells_through_settle_sale():
         __emit('STOCK', tostring(__stock('mining_co')))
         __emit('BAL', tostring(__balance('mining_co')))
     """)
-    assert out["BOSS"] == "true" and out["BOSS_ERR"] == "nil", f"Boss 卖单失败：{out}"
-    assert out["MEMBER"] == "false" and out["MEMBER_ERR"] == "not_boss", (
+    assert out["BOSS"] == "true", f"Boss 卖单失败：{out}"
+    assert out["BOSS_ERR"] == "nil", f"Boss 卖单失败：{out}"
+    assert out["MEMBER"] == "false"
+    assert out["MEMBER_ERR"] == "not_boss", (
         f"非 Boss 必须 not_boss：{out}"
     )
-    assert out["NIL"] == "false" and out["NIL_ERR"] == "not_player"
-    assert out["SALES"] == "1" and out["STOCK"] == "9" and out["BAL"] == "50", (
+    assert out["NIL"] == "false"
+    assert out["NIL_ERR"] == "not_player"
+    assert out["SALES"] == "1"
+    assert out["STOCK"] == "9"
+    assert out["BAL"] == "50", (
         "被拒绝的玩家请求动了库存/金库"
     )
 
@@ -605,10 +645,12 @@ def test_invalid_inputs_and_missing_demand_change_nothing():
     """)
     assert out["E1"] == "bad_org"
     assert out["E2"] == "bad_item"
-    assert out["E3"] == "bad_qty" and out["E4"] == "bad_qty"
+    assert out["E3"] == "bad_qty"
+    assert out["E4"] == "bad_qty"
     assert out["E5"] == "bad_price"
     assert out["E6"] == "no_demand", f"缺需求行必须是 no_demand：{out}"
-    assert out["BAL"] == "0" and out["SALES"] == "0"
+    assert out["BAL"] == "0"
+    assert out["SALES"] == "0"
 
 
 def test_missing_facility_is_not_built():
@@ -620,7 +662,8 @@ def test_missing_facility_is_not_built():
         __emit('OK', tostring(ok))
         __emit('ERR', tostring(err or 'nil'))
     """)
-    assert out["OK"] == "false" and out["ERR"] == "not_built"
+    assert out["OK"] == "false"
+    assert out["ERR"] == "not_built"
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -646,7 +689,8 @@ def test_ensure_seed_uses_convar_and_never_shrinks_used_quota():
         __emit('TOTAL2', tostring(second and second.quota_total))
         __emit('USED2', tostring(second and second.quota_used))
     """, convars={"industry_demand_seed": "7"})
-    assert out["OK"] == "true" and out["ERR"] == "nil", f"种子行写入失败：{out}"
+    assert out["OK"] == "true", f"种子行写入失败：{out}"
+    assert out["ERR"] == "nil", f"种子行写入失败：{out}"
     assert out["TOTAL1"] == "7", "quota_total 没有按 convar industry_demand_seed 校准"
     assert out["USED1"] == "0"
     assert out["OK2"] == "true"
@@ -815,7 +859,8 @@ def test_all_server_scripts_wire_without_global_qbcore_and_debug_command_is_off(
     }
     assert out["QBCORE_COUNT"] == "7", f"QBCore 命令表被 S4 污染了：{out}"
     assert sorted(filter(None, out["QBCORE_NAMES"].split(","))) == sorted(expected)
-    assert out["NATIVE"] == "industry_setphase:true,industry_settle:true", (
+    # #426：/orgcycle 常驻且 restricted，命令面确实 +1。
+    assert out["NATIVE"] == "industry_setphase:true,industry_settle:true,orgcycle:true", (
         f"industry_sales_debug 默认关闭（orgsell 不该注册）；S6/S7 控制台命令常驻：{out}"
     )
     assert out["EVENTS"] == "1", "S4 不该新增事件处理器（只有 S3 的 PlayerLoaded）"
@@ -826,10 +871,11 @@ def test_all_server_scripts_wire_without_global_qbcore_and_debug_command_is_off(
 def test_debug_sale_command_registers_only_when_convar_is_on_and_is_console_only():
     out = run_wiring(debug=True)
     assert out["NATIVE"] == (
-        "orgsell:true,industry_setphase:true,industry_settle:true"
+        "orgsell:true,industry_setphase:true,industry_settle:true,orgcycle:true"
     ), f"后台入口必须是 restricted 原生命令（仅控制台）：{out}"
     assert out["QBCORE_COUNT"] == "7", "后台入口不该污染 QBCore 命令表"
-    assert out["EVENTS"] == "1" and out["THREADS"] == "1"
+    assert out["EVENTS"] == "1"
+    assert out["THREADS"] == "1"
 
     commands = COMMANDS_SALES_SRC.read_text(encoding="utf-8")
     assert "source ~= 0" in commands, "orgsell 没有拒绝非控制台调用"

@@ -173,6 +173,32 @@ function QuestEntityRegistry.GetAll(citizenid, questId)
     return _registry[citizenid] and _registry[citizenid][questId]
 end
 
+--- S6e 代运：把整单的实体登记从 A 移到 B。
+--- 挂车句柄不变（车还在世界里），但回收监控必须按 B 的 citizenid 重建：
+--- 旧 timer 的闭包捕获的是 A；不取消的话 A 的「离开 50m 回收」会在 B 接手后删车。
+---@param fromCitizenid string
+---@param toCitizenid string
+---@param questId string
+---@return boolean moved
+function QuestEntityRegistry.TransferOwner(fromCitizenid, toCitizenid, questId)
+    if type(fromCitizenid) ~= 'string' or type(toCitizenid) ~= 'string' then return false end
+    local entries = _registry[fromCitizenid] and _registry[fromCitizenid][questId]
+    if not entries then return false end
+
+    _registry[toCitizenid] = _registry[toCitizenid] or {}
+    _registry[toCitizenid][questId] = entries
+    _registry[fromCitizenid][questId] = nil
+
+    for entityType, ent in pairs(entries) do
+        _cancelMonitor(fromCitizenid, questId, entityType)
+        if ent.scheduled and not ent.recycled then
+            ent.scheduled = false
+            QuestEntityRegistry.ScheduleRecycle(toCitizenid, questId, entityType)
+        end
+    end
+    return true
+end
+
 -- ══════════════════════════════════════════════════════════════
 -- 内部函数
 -- ══════════════════════════════════════════════════════════════
@@ -199,9 +225,11 @@ _doRecycle = function(citizenid, questId, entityType, ent)
 
     local trailer = NetworkGetEntityFromNetworkId(ent.netId)
     if trailer and trailer ~= 0 and DoesEntityExist(trailer) then
-        -- 先解冻再删除
+        -- 先解冻再删除。SetEntityInvincible 是客户端原生（服务端恒 nil，直调会抛错
+        -- 并把后面的 DeleteEntity 一起跳过 → 实体泄漏），这里按「有就调」降级。
         FreezeEntityPosition(trailer, false)
-        SetEntityInvincible(trailer, false)
+        local setInvincible = type(SetEntityInvincible) == 'function' and SetEntityInvincible or nil
+        if setInvincible then setInvincible(trailer, false) end
         DeleteEntity(trailer)
         print(('[entity-registry] 🗑️ Recycled: %s | %s | %s | netId=%d'):format(
             citizenid, questId, entityType, ent.netId))

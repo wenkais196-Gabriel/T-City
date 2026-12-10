@@ -142,8 +142,19 @@ RegisterNetEvent('qb-cityhall:server:requestId', function(item, hall)
     local itemInfo = cityhall.licenses[item]
     if not itemInfo then return end
 
+    local certType = type(itemInfo.metadata) == 'string' and itemInfo.metadata or nil
+
+    local function fail(reason, notify)
+        -- 不打印 citizenid：requestId 本身能定位到请求，item + reason 足够排查。
+        print(('[qb-cityhall] requestId failed item=%s reason=%s'):format(item, reason))
+        if notify then
+            TriggerClientEvent('QBCore:Notify', src, notify, 'error', 5000)
+        end
+    end
+
     -- 对于证件类物品，先检查背包是否已有实体证件（防止重复申领）
-    if itemInfo.metadata then
+    local licenseStatus = nil
+    if certType then
         local items = Player.PlayerData.items
         if items then
             for _, invItem in pairs(items) do
@@ -154,28 +165,34 @@ RegisterNetEvent('qb-cityhall:server:requestId', function(item, hall)
                 end
             end
         end
-    end
 
-    -- 首次申领：如果玩家没有权限，本次购买同时授予权限
-    -- 🔧 P1 修复: 委托给 custom-certificates 统一管理（不再手写 metadata）
-    if itemInfo.metadata then
-        local licences = Player.PlayerData.metadata['licences']
-        if licences and not licences[itemInfo.metadata] then
-            -- 检查状态（suspended/revoked 由 GrantLicense 内部校验）
-            local success, msg = exports['custom-certificates']:GrantLicense(src, itemInfo.metadata)
-            if not success then
-                TriggerClientEvent('QBCore:Notify', src, msg or '授权失败', 'error', 5000)
-                return
-            end
+        -- ① 状态校验必须在扣费之前：revoked/suspended 是执法/发证机关的状态，
+        --    市政厅是自助路径，不能现金买回（恢复只能走 reinstate / 补办）。
+        licenseStatus = exports['custom-certificates']:GetLicenseStatus(src, certType)
+        if licenseStatus == 'suspended' or licenseStatus == 'revoked' then
+            fail(('license_%s_use_reinstate'):format(licenseStatus),
+                ('%s is %s — contact police / reinstatement'):format(itemInfo.label, licenseStatus))
+            return
+        end
+
+        -- S9b：pilot 首次发照必须先通过 LSIA 航校考试。只在开关打开时拦；
+        -- 默认 pilot_exam_required=0 完全保持现状。held 补卡与 suspended/revoked
+        -- 恢复各有自己的路径，不能在这里被误拦。
+        if certType == 'pilot' and licenseStatus == 'unclaimed'
+            and GetConvarInt('pilot_exam_required', 0) == 1 then
+            fail('exam_required',
+                'Pilot license requires the flight exam at LSIA flight school')
+            return
         end
     end
 
-    -- cost 为 0 是合法的（免费项目）：P1-5 之后 RemoveMoney(0) 返回 false（金额必须 > 0），
-    -- 不判这一下会把免费项目卡成"钱不够"。
-    if (tonumber(itemInfo.cost) or 0) > 0 then
-        if not Player.Functions.RemoveMoney('cash', itemInfo.cost, 'cityhall id') then
-            TriggerClientEvent('QBCore:Notify', src,
-                ('You don\'t have enough money on you, you need %s cash'):format(itemInfo.cost), 'error')
+    -- ② 扣费：cost 为 0 是合法的（免费项目）。P1-5 之后 RemoveMoney(0) 返回 false
+    --    （金额必须 > 0），不判这一下会把免费项目卡成"钱不够"。
+    local cost = tonumber(itemInfo.cost) or 0
+    if cost > 0 then
+        if not Player.Functions.RemoveMoney('cash', cost, 'cityhall id') then
+            fail('insufficient_money',
+                ('You don\'t have enough money on you, you need %s cash'):format(cost))
             return
         end
     end
@@ -222,22 +239,54 @@ RegisterNetEvent('qb-cityhall:server:requestId', function(item, hall)
         info.type = 'Heavy Vehicle License'
         info.serial = ('cert-heavy-%s'):format(Player.PlayerData.citizenid)
         info.citizenid = Player.PlayerData.citizenid
+    elseif item == 'hazmat_license' then
+        info.firstname = Player.PlayerData.charinfo.firstname
+        info.lastname = Player.PlayerData.charinfo.lastname
+        info.birthdate = Player.PlayerData.charinfo.birthdate
+        info.type = 'Hazardous Materials License'
+        info.serial = ('cert-hazmat-%s'):format(Player.PlayerData.citizenid)
+        info.citizenid = Player.PlayerData.citizenid
     else
+        if cost > 0 then
+            Player.Functions.AddMoney('cash', cost, 'cityhall-unknown-item-refund')
+        end
+        fail('unknown_item')
         return false
     end
 
+    -- ③ 发物：失败必须把刚扣的钱退回去。
     if not exports['qb-inventory']:AddItem(source, item, 1, false, info, 'qb-cityhall:server:requestId') then
-        -- 退款
-        Player.Functions.AddMoney('cash', itemInfo.cost, 'cityhall-refund')
-        TriggerClientEvent('QBCore:Notify', src, 'Failed to add certificate — $' .. itemInfo.cost .. ' refunded', 'error', 5000)
+        if cost > 0 then
+            Player.Functions.AddMoney('cash', cost, 'cityhall-refund')
+        end
+        fail('add_item_failed',
+            ('Failed to add %s — $%s refunded'):format(itemInfo.label, cost))
         return
     end
 
-    -- 🔧 P1 修复: cert_status 已在 GrantLicense 中由 custom-certificates 统一管理
+    -- ④ 授权：只有首次申领（unclaimed / 缺省）才需要。held 是补办实体卡，
+    --    再调 GrantLicense 必然 already_held；suspended/revoked 已在 ① 拒绝。
+    --    授权失败必须退物 + 退款，玩家不能「有卡无证」或「钱没了」。
+    if certType and licenseStatus ~= 'held' then
+        local ok, granted, err = pcall(function()
+            return exports['custom-certificates']:GrantLicense(source, certType)
+        end)
+        if not ok or granted ~= true then
+            exports['qb-inventory']:RemoveItem(source, item, 1, false, 'qb-cityhall:grant-rollback')
+            if cost > 0 then
+                Player.Functions.AddMoney('cash', cost, 'cityhall-grant-refund')
+            end
+            fail(('grant_failed:%s'):format(tostring(ok and err or granted)),
+                'Failed to register license — item and payment rolled back')
+            return
+        end
+        TriggerClientEvent('custom-certificates:client:ForceRefreshCache', source)
+    end
 
+    -- ⑤ 成功只发一次通知。
     TriggerClientEvent('qb-inventory:client:ItemBox', src, QBCore.Shared.Items[item], 'add')
     TriggerClientEvent('QBCore:Notify', src,
-        ('You have received your %s for $%s'):format(itemInfo.label, itemInfo.cost), 'success', 5000)
+        ('You have received your %s for $%s'):format(itemInfo.label, cost), 'success', 5000)
 end)
 
 local driverTestCooldown = {}

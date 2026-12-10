@@ -294,19 +294,19 @@ end, 'admin')
 --        /givemelicense boat / weapon / heavy
 QBCore.Commands.Add('givemelicense', '给自己颁发执照 (Admin)', { {
     name = 'type',
-    help = 'driver / pilot / boat / heavy / weapon'
+    help = 'driver / pilot / boat / heavy / hazmat / weapon'
 } }, false, function(source, args)
     local src = source
     local licenseType = args[1] and args[1]:lower()
-    local validTypes = { driver = true, pilot = true, weapon = true, boat = true, heavy = true }
+    local validTypes = { driver = true, pilot = true, weapon = true, boat = true, heavy = true, hazmat = true }
 
     if not validTypes[licenseType] then
         TriggerClientEvent('QBCore:Notify', src,
-            '无效执照类型，可选: driver / pilot / boat / heavy / weapon', 'error')
+            '无效执照类型，可选: driver / pilot / boat / heavy / hazmat / weapon', 'error')
         return
     end
 
-    local success, msg = exports['custom-certificates']:GrantLicense(src, licenseType)
+    local success, msg = exports['custom-certificates']:GrantLicense(src, licenseType, 'admin:givemelicense')
     if success then
         -- 🔧 强制客户端刷新证书缓存，消除 QBCore:Player:SetPlayerData 同步竞态
         TriggerClientEvent('custom-certificates:client:ForceRefreshCache', src)
@@ -324,15 +324,15 @@ end, 'admin')
 -- 用法: /revokemelicense pilot
 QBCore.Commands.Add('revokemelicense', '吊销自己的执照 (Admin)', { {
     name = 'type',
-    help = 'driver / pilot / boat / heavy / weapon'
+    help = 'driver / pilot / boat / heavy / hazmat / weapon'
 } }, false, function(source, args)
     local src = source
     local licenseType = args[1] and args[1]:lower()
-    local validTypes = { driver = true, pilot = true, weapon = true, boat = true, heavy = true }
+    local validTypes = { driver = true, pilot = true, weapon = true, boat = true, heavy = true, hazmat = true }
 
     if not validTypes[licenseType] then
         TriggerClientEvent('QBCore:Notify', src,
-            '无效执照类型，可选: driver / pilot / boat / heavy / weapon', 'error')
+            '无效执照类型，可选: driver / pilot / boat / heavy / hazmat / weapon', 'error')
         return
     end
 
@@ -359,7 +359,7 @@ local AdminLicenseTypes = { driver = true, pilot = true, boat = true, heavy = tr
 
 QBCore.Commands.Add('givelicense', '授予玩家执照 (Admin)', {
     { name = 'id', help = '玩家 ID' },
-    { name = 'type', help = 'driver / pilot / boat / heavy / weapon' }
+    { name = 'type', help = 'driver / pilot / boat / heavy / hazmat / weapon' }
 }, false, function(source, args)
     do
         local allowed, reason = canUseLicenseTool(source)
@@ -389,7 +389,7 @@ QBCore.Commands.Add('givelicense', '授予玩家执照 (Admin)', {
         ('授予 %s 的 %s 执照'):format(GetPlayerName(targetId), tostring(licenseType))) then
         return
     end
-    local success, msg = exports['custom-certificates']:GrantLicense(targetId, licenseType)
+    local success, msg = exports['custom-certificates']:GrantLicense(targetId, licenseType, 'admin:givemelicense')
     if success then
         auditAdmin(src, '授予执照', GetPlayerName(targetId), ('+%s'):format(tostring(licenseType)))
         TriggerClientEvent('custom-certificates:client:ForceRefreshCache', targetId)
@@ -402,7 +402,7 @@ end, 'user')
 
 QBCore.Commands.Add('revokelicense', '吊销玩家执照 (Admin)', {
     { name = 'id', help = '玩家 ID' },
-    { name = 'type', help = 'driver / pilot / boat / heavy / weapon' }
+    { name = 'type', help = 'driver / pilot / boat / heavy / hazmat / weapon' }
 }, false, function(source, args)
     do
         local allowed, reason = canUseLicenseTool(source)
@@ -445,7 +445,7 @@ end, 'user')
 
 QBCore.Commands.Add('reinstatelicense', '恢复玩家执照 (Admin)', {
     { name = 'id', help = '玩家 ID' },
-    { name = 'type', help = 'driver / pilot / boat / heavy / weapon' }
+    { name = 'type', help = 'driver / pilot / boat / heavy / hazmat / weapon' }
 }, false, function(source, args)
     do
         local allowed, reason = canUseLicenseTool(source)
@@ -488,7 +488,7 @@ end, 'user')
 
 QBCore.Commands.Add('suspendlicense', '暂停玩家执照 (Admin)', {
     { name = 'id', help = '玩家 ID' },
-    { name = 'type', help = 'driver / pilot / boat / heavy / weapon' }
+    { name = 'type', help = 'driver / pilot / boat / heavy / hazmat / weapon' }
 }, false, function(source, args)
     do
         local allowed, reason = canUseLicenseTool(source)
@@ -619,3 +619,37 @@ end, 'admin')
 QBCore.Commands.Add('menu', '快速菜单', {}, false, function(source)
     TriggerClientEvent('custom-admin:client:printPanel', source, '⚡ 快速菜单', MENU_BODY)
 end, 'admin')
+
+-- ==========================================
+--  传送：地图标点 → 落地（管理员）
+-- ==========================================
+-- 为什么不用 qb-core 的 /tpm：
+--   它注册成 restricted 命令，本机没配 ACE principal 时**静默不存在**，玩家只会觉得「命令没反应」；
+--   且它只认标点、不给坐标入口。这里注册成 user + 自己判权，失败时明确回一条原因。
+-- 落地算法在 client/tp_waypoint.lua（逐 25 m 下降 + GetGroundZFor_3dCoord，带车传送）。
+local function canTeleport(src)
+    return QBCore.Functions.HasPermission(src, 'admin')
+        or QBCore.Functions.HasPermission(src, 'god')
+end
+
+QBCore.Commands.Add('tpwp', '传送到地图标点（管理员，可带坐标）', {
+    { name = 'x', help = '可选：目标 x' },
+    { name = 'y', help = '可选：目标 y' },
+    { name = 'z', help = '可选：目标 z' },
+}, false, function(source, args)
+    local src = source
+    if not canTeleport(src) then
+        TriggerClientEvent('QBCore:Notify', src, '没有传送权限（需要 admin/god 权限）', 'error', 5000)
+        return
+    end
+
+    local x, y, z = tonumber(args[1]), tonumber(args[2]), tonumber(args[3])
+    if x and y then
+        auditAdmin(src, '传送', ('坐标 %.1f, %.1f'):format(x, y), tostring(z or '-'))
+        TriggerClientEvent('custom-admin:client:tpToWaypoint', src, x, y, z)
+        return
+    end
+
+    auditAdmin(src, '传送', '地图标点', '-')
+    TriggerClientEvent('custom-admin:client:tpToWaypoint', src)
+end, 'user')

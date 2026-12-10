@@ -208,6 +208,20 @@
       "why": "摊位动作（成交/拒绝/购买）的唯一入口守卫：玩家必须在线、action 必须在白名单、必须过限流；距离与归属在 handler 里按会话/摊位再判一次。"
     }
   },
+  "custom-mining": {
+    "MiningIdentityGate.Allowed": {
+      "defined_at": "custom-mining/server/identity_gate.lua",
+      "requires_code": [
+        "service_identity_Can",
+        "return false"
+      ],
+      "requires_raw": [
+        "'skill.mining'",
+        "decision == 'allow'"
+      ],
+      "why": "技能门禁委托给 core-identity 的 Can(skill.mining)：服务端解析 actor 与资质，调用失败 fail closed；采矿/冶炼事件与配方回调共用（S5 #543）。"
+    }
+  },
   "custom-cartel": {
     "CartelService.IsMember": {
       "defined_at": "custom-cartel/server/main.lua",
@@ -261,6 +275,18 @@
       "requires_raw": [],
       "shape": "local_check",
       "why": "调用者**自己**在押与否：只接受 Player 对象（source 派生），查不到别人的记录"
+    },
+    "JusticeIdentity.Can": {
+      "defined_at": "custom-justice/server/identity_gate.lua",
+      "requires_code": [
+        "service_identity_Can",
+        "return false"
+      ],
+      "requires_raw": [
+        "decision == 'allow'"
+      ],
+      "shape": "local_check",
+      "why": "S7 判决/辩护的授权委托给 core-identity 的 Can(justice.sentence / legal.defend)：服务端解析 actor/office/资质，identity 不可用时 fail closed。"
     }
   },
   "qb-management": {

@@ -96,8 +96,25 @@ function Test-Tcp([string]$TargetHost, [int]$Port, [int]$TimeoutMs = 1500) {
 function Get-ResourceList {
     try {
         $info = Invoke-RestMethod -Uri 'http://127.0.0.1:30130/info.json' -TimeoutSec 3
+        # 冷启动瞬间 info.json 可能返回没有 resources 的对象（或压根是 HTML）。
+        # 缺字段时返回 $null，让调用方走「未响应」分支，而不是在 StrictMode 下炸 .Count。
+        if ($null -eq $info -or $null -eq $info.resources) { return @() }
+        # 返回数组；调用方统一用 @(...) 兜住「单元素数组被展开成标量」的情况
         return @($info.resources)
-    } catch { return $null }
+    } catch { return @() }
+}
+
+# 真正的"起来了"判据是**端口在听**，不是 PID 存在。
+# 端口冲突 / licence 429 / server.cfg 写错都会让进程 3 秒内退出，
+# 只打印 PID 会让脚本把失败当成功（2026-12-05 实测：Docker 引擎停掉后 FXServer 跟着退）。
+function Wait-ServerPort($proc, [int]$TimeoutSeconds = 30) {
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if ($proc -and $proc.HasExited) { return $false }
+        if (Test-Tcp '127.0.0.1' 30130) { return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    return (Test-Tcp '127.0.0.1' 30130)
 }
 
 # ── 0. 状态 ────────────────────────────────────────────────────────────────
@@ -105,7 +122,10 @@ function Show-Status {
     Write-Step 'Docker 引擎'
     $dockerUp = $false
     try { docker info *> $null; $dockerUp = ($LASTEXITCODE -eq 0) } catch { $dockerUp = $false }
-    if ($dockerUp) { Write-Ok '引擎在跑' } else { Write-Bad '引擎没起（Docker Desktop 未开）' }
+    if ($dockerUp) { Write-Ok '引擎在跑' } else {
+        Write-Bad '引擎没起（Docker Desktop 未开）'
+        Write-Warn2 '引擎停 → 容器停 → FXServer 会跟着退；先跑 .\start.cmd 起整套，别单独重起 FXServer'
+    }
 
     if ($dockerUp) {
         Write-Step "容器 $Container"
@@ -118,8 +138,20 @@ function Show-Status {
     if (Test-Tcp $db.Host $db.Port) { Write-Ok '可连接' } else { Write-Bad '连不上' }
 
     Write-Step 'FXServer (:30130)'
-    $res = Get-ResourceList
-    if ($null -eq $res) {
+    # 进程与端口要分开报：引擎停掉时 FXServer 会跟着退，只报"端口不开"会被误判成端口冲突。
+    # ⚠️ 只数「服务端本体」：FiveM 会给崩溃转储派生一个 `-parentpid:<父PID>` 的子进程，
+    # 把它当第二个实例会天天误报（2026-12-05 实测 PID 16648 parent=26048）。
+    $fxAll = @(Get-CimInstance Win32_Process -Filter "Name = 'FXServer.exe'" -ErrorAction SilentlyContinue)
+    $fx = @($fxAll | Where-Object { -not ($_.CommandLine -and $_.CommandLine -match '-parentpid:') })
+    if ($fx.Count -gt 0) {
+        if ($fx.Count -gt 1) { Write-Warn2 "进程有 $($fx.Count) 个（PID $(($fx | ForEach-Object { $_.ProcessId }) -join ',')）—— 多实例会烧 licence 配额" }
+        else { Write-Ok "进程在（PID $($fx[0].ProcessId)）" }
+    } else {
+        Write-Bad '进程不存在'
+    }
+
+    $res = @(Get-ResourceList)
+    if ($res.Length -eq 0) {
         Write-Bad '未响应'
     } else {
         Write-Ok "资源 $($res.Count) 个"
@@ -266,6 +298,20 @@ function Start-Server {
         -RedirectStandardError (Join-Path $env:TEMP 'tcity_console.err.log') `
         -PassThru -WindowStyle Hidden
     Write-Ok "已拉起（PID $($proc.Id)），日志 $LogFile"
+
+    # 只打印 PID 不算"起来了"：端口冲突 / licence 429 / cfg 写错都会让进程 3 秒内退出，
+    # 而旧流程接着走 `if (Test-Tcp ...) { Wait-Ready }` —— 端口不通就**静默 exit 0**。
+    # 2026-12-05 实测：Docker 引擎停掉后 FXServer 跟着退，脚本报成功，半小时后才发现服没起。
+    if (-not (Wait-ServerPort $proc 30)) {
+        $state = if ($proc.HasExited) { "exit=$($proc.ExitCode)" } else { '进程在但 30 秒内没监听' }
+        Write-Bad "FXServer 起不来（$state）"
+        if (Test-Path $LogFile) {
+            Write-Host '      日志尾 20 行：' -ForegroundColor Yellow
+            Get-Content $LogFile -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "      $_" }
+        }
+        throw 'FXServer 进程已退出或未监听 30130 —— 看上面的日志尾'
+    }
+    Write-Ok '端口 30130 已监听'
 }
 
 # 自检只看**本次启动之后**写进日志的行：日志文件跨启动复用（不删），
@@ -293,12 +339,12 @@ function Wait-ResourceLoad([int]$Timeout) {
     $stableSince = $null
     $requiredStable = $null   # 关键资源连续可见的起点
     while ((Get-Date) -lt $deadline) {
-        $res = Get-ResourceList
-        if ($null -eq $res) {
+        $res = @(Get-ResourceList)
+        if ($res.Length -eq 0) {
             Start-Sleep -Seconds 5
             continue
         }
-        if ($res.Count -ne $lastCount) {
+        if (@($res).Count -ne $lastCount) {
             $elapsed = [int]((Get-Date) - $start).TotalSeconds
             Write-Host ("   … {0,3}s  资源 {1}" -f $elapsed, $res.Count)
             $lastCount = $res.Count
@@ -322,7 +368,9 @@ function Wait-ResourceLoad([int]$Timeout) {
 
 function Report-BootChecks($res, [int]$Timeout) {
     # 启动自检：关键资源是否齐全、本次启动后有没有 SCRIPT ERROR、oxmysql 有没有抢跑。
-    if ($null -eq $res) { throw "服务端在 $Timeout 秒内没有响应 :30130" }
+    # 调用方传 @(Get-ResourceList)：空数组等于「没响应」，不要用 $null 判（StrictMode 下更稳）。
+    $res = @($res)
+    if ($res.Length -eq 0) { throw "服务端在 $Timeout 秒内没有响应 :30130" }
 
     $fail = 0
     $missing = @($Required | Where-Object { $res -notcontains $_ })
@@ -353,7 +401,7 @@ function Report-BootChecks($res, [int]$Timeout) {
 function Wait-Ready([int]$Timeout) {
     Write-Step '等资源加载完成'
     Wait-ResourceLoad $Timeout
-    Report-BootChecks (Get-ResourceList) $Timeout
+    Report-BootChecks @(Get-ResourceList) $Timeout
 }
 # ── 主流程 ─────────────────────────────────────────────────────────────────
 try {
@@ -363,7 +411,19 @@ try {
     Ensure-DockerEngine
     Ensure-Database
     Start-Server
-    if (Test-Tcp '127.0.0.1' 30130) { Wait-Ready $TimeoutSeconds }
+    if (Test-Tcp '127.0.0.1' 30130) {
+        try {
+            Wait-Ready $TimeoutSeconds
+        } catch {
+            $msg = $_.Exception.Message
+            # 真问题（关键资源缺失 / SCRIPT ERROR / oxmysql 抢跑 / 端口不响应）必须失败退出；
+            # 脚本自身的意外异常（例如冷启动瞬间 info.json 形状异常导致的 .Count 崩）
+            # 不能把"服务端其实起来了"报成启动失败 —— 2026-12-05 真机就撞过一次。
+            if ($msg -like '启动自检未通过*' -or $msg -like '服务端在*没有响应*') { throw }
+            Write-Warn2 "自检没跑完：$msg"
+            Write-Warn2 '端口在听，服务端已经起来了；自检失败不影响运行，稍后用 .\start.cmd -Status 复核'
+        }
+    }
     exit 0
 } catch {
     Write-Bad $_.Exception.Message

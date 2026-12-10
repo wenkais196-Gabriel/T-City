@@ -6,6 +6,47 @@
 local QBCore = exports['qb-core']:GetCoreObject()
 
 -- ─────────────────────────────────────────────
+-- S4b：读数走 identity 投影（metadata.identity.quals），未投影才回退 legacy。
+-- ─────────────────────────────────────────────
+local CERT_TO_QUAL = {
+    driver = 'drive.light',
+    weapon = 'weapon',
+    pilot = 'air.fixed',
+    boat = 'boat',
+    heavy = 'drive.heavy',
+    hazmat = 'hazmat',
+}
+
+---@return string 'held'|'suspended'|'revoked'|'expired'|'unclaimed'
+local function projectedCertStatus(target, certKey)
+    local metadata = type(target) == 'table' and type(target.PlayerData) == 'table'
+        and target.PlayerData.metadata or nil
+    local identity = type(metadata) == 'table' and metadata.identity or nil
+    local quals = type(identity) == 'table' and identity.quals or nil
+    local qualId = CERT_TO_QUAL[certKey]
+    if type(quals) == 'table' and qualId then
+        local row = quals[qualId]
+        if type(row) == 'table' and type(row.status) == 'string' then
+            if row.status == 'active' then return 'held' end
+            return row.status
+        end
+        return 'unclaimed'
+    end
+
+    local certStatus = type(metadata) == 'table'
+        and type(metadata.cert_status) == 'table' and metadata.cert_status or {}
+    local status = certStatus[certKey]
+    if status == 'held' or status == 'suspended' or status == 'revoked'
+        or status == 'expired' then
+        return status
+    end
+    local licences = type(metadata) == 'table'
+        and type(metadata.licences) == 'table' and metadata.licences or {}
+    if licences[certKey] == true then return 'held' end
+    return 'unclaimed'
+end
+
+-- ─────────────────────────────────────────────
 -- 工具：从物品 info 中解析展示文本模板
 -- ─────────────────────────────────────────────
 local function expandTemplate(template, info, playerName)
@@ -157,6 +198,23 @@ QBCore.Functions.CreateCallback('custom-documents:server:verifyPlayer', function
             break
         end
     end
+
+    -- S2 影子探针：legacy 口径 = job ∈ Config.PoliceJobs + grade≥min + onduty。
+    -- 探针不改旧判定、失败静默。
+    local onDuty = Player.PlayerData.job.onduty and true or false
+    local legacyAllowed = allowed and onDuty
+    local legacyReason = nil
+    if not allowed then
+        legacyReason = 'no_office'
+    elseif not onDuty then
+        legacyReason = 'off_duty'
+    end
+    pcall(function()
+        exports['core-identity']:service_identity_Shadow(
+            src, 'document.verify', legacyAllowed, legacyReason, nil,
+            { target = targetSrc })
+    end)
+
     if not allowed then
         cb({ error = '你不是执法人员，无权查验证照' })
         return
@@ -174,22 +232,19 @@ QBCore.Functions.CreateCallback('custom-documents:server:verifyPlayer', function
         return
     end
 
-    local licences = Target.PlayerData.metadata.licences or {}
-    local certStatus = Target.PlayerData.metadata.cert_status or {}
     local targetName = Target.PlayerData.charinfo.firstname .. ' ' .. Target.PlayerData.charinfo.lastname
     local targetCitizenId = Target.PlayerData.citizenid
 
-    -- ── 装配结果 ──
+    -- ── 装配结果（business 幽灵键在 S4b 删除；读数走 identity 投影）──
     local results = {}
-    for _, certKey in ipairs({ 'driver', 'weapon', 'pilot', 'boat', 'heavy', 'business' }) do
+    for _, certKey in ipairs({ 'driver', 'weapon', 'pilot', 'boat', 'heavy' }) do
         local label = Config.CertLabelMap[certKey] or certKey
-        local hasLicence = licences[certKey] or false
-        local status = certStatus[certKey] or 'unclaimed'
+        local status = projectedCertStatus(Target, certKey)
         local statusLabel = Config.CertStatusLabels[status] or status
         results[#results + 1] = {
             key = certKey,
             label = label,
-            hasLicence = hasLicence,
+            hasLicence = status == 'held',
             status = status,
             statusLabel = statusLabel,
         }
@@ -222,12 +277,11 @@ local function VerifyDocument(serial)
     for _, pid in ipairs(players) do
         local ply = QBCore.Functions.GetPlayer(pid)
         if ply and ply.PlayerData.citizenid == citizenid then
-            local status = (ply.PlayerData.metadata.cert_status or {})[docType]
             return {
                 valid = true,
                 type = docType,
                 citizenid = citizenid,
-                status = status or 'unknown',
+                status = projectedCertStatus(ply, docType),
             }
         end
     end

@@ -313,15 +313,6 @@
       "expires": "2027-03-31"
     },
     {
-      "name": "police:server:Impound",
-      "file": "custom-police/server/vehicle.lua",
-      "category": "already_checked",
-      "reason": "扣押/没收要求 job.type == 'leo' 且 onduty；非法调用写 custom-logs 安全日志后 return。",
-      "evidence": "vehicle.lua:37 Impound — job.type ~= 'leo' or not job.onduty → LogSecurity + return",
-      "owner": "custom-police",
-      "expires": "2027-03-31"
-    },
-    {
       "name": "police:server:KidnapPlayer",
       "file": "custom-police/server/interactions.lua",
       "category": "civilian",
@@ -336,15 +327,6 @@
       "category": "civilian",
       "reason": "把被铐/倒地目标放进车里，同上：只改客户端姿态，要求目标状态和 2.5m 距离。",
       "evidence": "interactions.lua:99 PutPlayerInVehicle — metadata['ishandcuffed'] or metadata['isdead'] + 2.5m guard",
-      "owner": "custom-police",
-      "expires": "2027-03-31"
-    },
-    {
-      "name": "police:server:SearchPlayer",
-      "file": "custom-police/server/interactions.lua",
-      "category": "already_checked",
-      "reason": "搜身要求 job.type == 'leo' + 2.5m 距离；打开的是对方背包（qb-inventory 自身再做权限）。",
-      "evidence": "interactions.lua:9 SearchPlayer — PlayerData.job.type ~= 'leo' → return",
       "owner": "custom-police",
       "expires": "2027-03-31"
     },
@@ -499,6 +481,42 @@
       "reason": "打开警局垃圾桶要求 job.type == 'leo'。",
       "evidence": "main.lua:172 trash — PlayerData.job.type ~= 'leo' → return",
       "owner": "custom-police",
+      "expires": "2027-03-31"
+    },
+    {
+      "name": "taxi:server:request",
+      "file": "[custom]/custom-quest/server/taxi_trip.lua",
+      "category": "self_scoped",
+      "reason": "乘客叫车：handler 只把 `source` 交给 TaxiTrip.Request；服务端再校验玩家在线/没有进行中的行程/不是本班司机，并做 5 秒冷却。不接受任何玩家 id 参数。",
+      "evidence": "taxi_trip.lua taxi:server:request — local src = source / TaxiTrip.Request(src) / ByPassenger[citizenid] + IsDriverOnShift 校验",
+      "owner": "custom-quest",
+      "expires": "2027-03-31"
+    },
+    {
+      "name": "taxi:server:accept",
+      "file": "[custom]/custom-quest/server/taxi_trip.lua",
+      "category": "self_scoped",
+      "reason": "司机接单：handler 只把 `source` 与 tripId 交给 TaxiTrip.Accept；服务端要求接单者就是被派单的司机、在班且空闲，tripId 只用于查内存表。",
+      "evidence": "taxi_trip.lua taxi:server:accept — local src = source / TaxiTrip.Accept(src, tripId) / offeredTo[citizenid] + IsDriverOnShift",
+      "owner": "custom-quest",
+      "expires": "2027-03-31"
+    },
+    {
+      "name": "taxi:server:cancel",
+      "file": "[custom]/custom-quest/server/taxi_trip.lua",
+      "category": "self_scoped",
+      "reason": "取消行程：handler 只把 `source` 与 tripId 交给 TaxiTrip.Cancel；服务端要求调用者是该行程的乘客或司机，否则 not_participant。",
+      "evidence": "taxi_trip.lua taxi:server:cancel — local src = source / TaxiTrip.Cancel(src, tripId) / trip.passengerCid == citizenid or trip.driverCid == citizenid",
+      "owner": "custom-quest",
+      "expires": "2027-03-31"
+    },
+    {
+      "name": "taxi:server:shiftSpawnResult",
+      "file": "[custom]/custom-quest/server/taxi_trip.lua",
+      "category": "self_scoped",
+      "reason": "客户端生成班次出租车后回报 netId（#526）。handler 只按 `source` 解析 caller；custom-vehicles 的 SpawnAtSpots 只接受该 caller 自己 pending 的 requestId，并复验实体存在 / 载具类型 / taxi 模型 / 所选车位 8 m，防登记他人车辆。",
+      "evidence": "taxi_trip.lua taxi:server:shiftSpawnResult — local src = source / TaxiTrip.HandleShiftSpawnResult(src, ...) / getPlayer(source) / exports['custom-vehicles']:HandleSpawnResult(...) / request.requestId == requestId",
+      "owner": "custom-quest",
       "expires": "2027-03-31"
     },
     {

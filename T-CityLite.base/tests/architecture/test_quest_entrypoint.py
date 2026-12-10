@@ -69,7 +69,9 @@ def receipt_export_problems(source: str) -> list[str]:
     for forbidden in ("MySQL", "TriggerClientEvent"):
         if forbidden in block:
             problems.append(f"只读导出里出现 {forbidden}")
-    if re.search(r"citizenid\s*=(?!=)", block):
+    # 入参归一化允许 `citizenid = Player.PlayerData.citizenid`（source → citizenid），
+    # 这里防的是 **DTO 里回传 citizenid**：`{ ..., citizenid = ... }`。
+    if re.search(r"[{,]\s*citizenid\s*=(?!=)", block):
         problems.append("只读导出回传了 citizenid 字段")
     return problems
 

@@ -18,6 +18,18 @@ garbage_collection / news_report / recycle）一直停在 $150–800/次，
                  （价格表从 custom-market/config.lua 现读；0.95 为市场卖出折价）
     per_hour   = (money_mid + items_val) / hours
 
+实测/标定覆盖（可选，优先级最高）：
+    模板顶层写 `travelMin = <每趟分钟数>` 时，**整趟时长直接取它**，不再用
+    距离 / 车速 + 交互 + 开销估算。两类可复核的标定依据：
+      * **真机标定**：跑一趟取结算日志的「用时」，例如公交（#570）：
+        进站减速、停稳 3 s、起步、路口让有效速度降到 ~18 km/h，而默认口径按 54 km/h
+        算，能差 2–3 倍（南环 4.4 km 实测 ≈15 min，闸门估算 5.9 min）。
+      * **设计标定**（S6f 欧卡 #589）：路线取地址池候选地址的期望单程（固定目的地取
+        destCoords）× 1.4 绕路系数，除以「设计速度 50 km/h × 实测折算 0.60」，
+        再加交互与 25 s 开销；模板注释必须写明路线来源与折算系数。
+    没有可复核依据就不要填 `travelMin`，宁可继续用默认距离估算
+    （闸门宁可偏乐观，也不要填一个编出来的数）。
+
 校准点（2026-11-14 真机，旧壳 `hotdog_vendor` 已于 #476 下线）：同一地点连做 4 步，实测 **0.9 分钟**
 （估算 0.6 分钟 = 12 s 交互 + 25 s 开销，差异是玩家操作/对话时间）。
 
@@ -53,6 +65,8 @@ REWARD_RE = re.compile(
 )
 DURATION_RE = re.compile(r"duration\s*=\s*(\d+)")
 ID_RE = re.compile(r"id\s*=\s*'([a-z0-9_]+)'")
+#: 真机标定的整趟分钟数（模板顶层字段，见模块文档字符串）
+TRAVEL_MIN_RE = re.compile(r"\btravelMin\s*=\s*([\d.]+)")
 
 #: 直线距离 → 实际路线的经验倍数
 ROAD_FACTOR = 1.4
@@ -95,6 +109,11 @@ GATED_TIERS = {
     "garbage_v1_full": "low",
     "recycle_run": "low",
     "news_report": "low",
+    # S5c：公交两条环线进闸（南环 10 站 / 西线 21 站）。中技能档（3,000–4,500）：
+    # 要求 bus 职业 + 驾照前置，不是随手可接的入门活。模板里的 money 是
+    # 「2.5 人/站、全部准点」的账单净额估算；真实发放由 bus_shift 动态结算。
+    "bus_v1_city": "mid",
+    "bus_v2_west": "mid",
     # 欧卡物流 9 条：短途/单件/无货损 → low；重型/冷链/有货损或时效 → mid
     "euro_trucking_steel": "low",
     "euro_trucking_heavy_trailer": "mid",
@@ -105,6 +124,10 @@ GATED_TIERS = {
     "euro_oversized_construction": "mid",
     "euro_timber_haul": "mid",
     "euro_multi_stop_courier": "low",
+    # S6d：分档合同（熟练/专家/资深）都是中技能档；漏登记等于闸门静默失效。
+    "euro_v2_reefer": "mid",
+    "euro_v2_hazmat": "mid",
+    "euro_v2_blackmarket": "mid",
     # 采矿：采集时长由 custom-mining 运行时决定，配置里没有 duration，估算器看不见。
     # 显式登记为 exempt，替代原来的 miner_ 前缀豁免（前缀一改就会静默放水）。
     "miner_mid": "exempt",
@@ -126,6 +149,8 @@ class QuestEcon:
     once: bool = False
     items_value_min: float = 0.0
     items_value_max: float = 0.0
+    #: 模板里写了的实测整趟分钟数；None = 走默认距离估算。
+    travel_min: float | None = None
 
     @property
     def per_hour_mid(self) -> float:
@@ -150,6 +175,15 @@ def _braced_block(text: str, open_at: int) -> str | None:
     return None
 
 
+def _fmt_step_point(point: tuple[str, str, str], duration: int | None = None) -> str:
+    """把一个 (x, y, z) 坐标写成估算器认得的 `{ coords = {...} }` 步骤。"""
+    duration_part = f", duration = {duration}" if duration else ""
+    return (
+        f"{{ coords = {{ x = {point[0]}, y = {point[1]}, z = {point[2]} }}"
+        f"{duration_part} }}"
+    )
+
+
 def load_market_base_prices(path: Path = MARKET_CONFIG) -> dict[str, float]:
     """从 custom-market/config.lua 现读商品 basePrice 表，避免工具内另抄一份价格。"""
     text = path.read_text(encoding="utf-8", errors="replace")
@@ -169,6 +203,46 @@ def load_market_base_prices(path: Path = MARKET_CONFIG) -> dict[str, float]:
     return prices
 
 
+def _expand_line_builders(text: str, call_re: re.Pattern[str]) -> str:
+    """展开 S5c 的 `steps = buildSteps(LINES.south)` 双环线模板。
+
+    配置把站表放在 `local SOUTH_STATIONS` / `local WEST_STATIONS`，`LINES` 表负责
+    把 south/west 映射到站表。站表第 1 项是总站：展开成「总站 → 各站 → 总站」，
+    与 `buildSteps` 生成的步骤顺序一致（也把 2×3000 ms 的签到/交班交互算进去）。
+    """
+    point_re = re.compile(
+        r"\{\s*x\s*=\s*(-?[\d.]+)\s*,\s*y\s*=\s*(-?[\d.]+)\s*,\s*z\s*=\s*(-?[\d.]+)"
+    )
+    lines_m = re.search(r"local\s+LINES\s*=\s*\{", text)
+    lines_block = _braced_block(text, lines_m.end() - 1) if lines_m else None
+    station_points: dict[str, list[tuple[str, str, str]]] = {}
+    if lines_block:
+        link_re = re.compile(
+            r"(\w+)\s*=\s*\{[^{}]*?\bstations\s*=\s*([A-Za-z_][A-Za-z0-9_]*)",
+            re.S,
+        )
+        for key, table_name in link_re.findall(lines_block):
+            table_m = re.search(
+                rf"local\s+{re.escape(table_name)}\s*=\s*\{{", text
+            )
+            if not table_m:
+                continue
+            table_block = _braced_block(text, table_m.end() - 1)
+            if table_block:
+                station_points[key] = point_re.findall(table_block)
+
+    def _replace(match: re.Match[str]) -> str:
+        points = station_points.get(match.group(1)) or []
+        if not points:
+            return match.group(0)
+        entries = [_fmt_step_point(points[0], 3000)]
+        entries.extend(_fmt_step_point(point) for point in points[1:])
+        entries.append(_fmt_step_point(points[0], 3000))
+        return "steps = { " + ", ".join(entries) + " }"
+
+    return call_re.sub(_replace, text)
+
+
 def expand_route_builders(text: str) -> str:
     """展开 `steps = buildSteps(N, ...)` 路线模板（quest_garbage / quest_bus）。
 
@@ -176,6 +250,10 @@ def expand_route_builders(text: str) -> str:
     `steps = buildSteps(4, ...)`。直接扫模板块会拿到 0 个坐标，所以按顶部表展开成等价
     的静态坐标与 duration 列表，再交回 `template_blocks` / `measure`。
     """
+    lines_call_re = re.compile(r"\bsteps\s*=\s*buildSteps\s*\(\s*LINES\.(\w+)\s*\)")
+    if lines_call_re.search(text):
+        return _expand_line_builders(text, lines_call_re)
+
     call_re = re.compile(r"\bsteps\s*=\s*buildSteps\s*\(\s*(\d+)(?:\s*,[^)]*)?\)")
     if not call_re.search(text):
         return text
@@ -211,17 +289,13 @@ def expand_route_builders(text: str) -> str:
         loop_durs = [int(d) for d in DURATION_RE.findall(loop_src)]
         post_durs = [int(d) for d in DURATION_RE.findall(post_src)]
 
-    def _fmt_pt(pt: tuple[str, str, str], dur: int | None = None) -> str:
-        dur_part = f", duration = {dur}" if dur else ""
-        return f"{{ coords = {{ x = {pt[0]}, y = {pt[1]}, z = {pt[2]} }}{dur_part} }}"
-
     def _replace(match: re.Match[str]) -> str:
         n = min(int(match.group(1)), len(stops))
-        entries = [_fmt_pt(depot, sum(pre_durs) if pre_durs else None)]
+        entries = [_fmt_step_point(depot, sum(pre_durs) if pre_durs else None)]
         per_stop_dur = sum(loop_durs) if loop_durs else None
         for idx in range(n):
-            entries.append(_fmt_pt(stops[idx], per_stop_dur))
-        entries.append(_fmt_pt(depot, sum(post_durs) if post_durs else None))
+            entries.append(_fmt_step_point(stops[idx], per_stop_dur))
+        entries.append(_fmt_step_point(depot, sum(post_durs) if post_durs else None))
         return "steps = { " + ", ".join(entries) + " }"
 
     return call_re.sub(_replace, text)
@@ -312,7 +386,15 @@ def measure(
     items_min, items_max = _items_value_range(block, market_prices)
     distance = sum(math.dist(points[i], points[i + 1]) for i in range(len(points) - 1))
     interact_s = sum(int(d) for d in DURATION_RE.findall(block)) / 1000.0
-    seconds = distance * ROAD_FACTOR / SPEED_MPS + interact_s + OVERHEAD_S
+    # 实测覆盖优先：模板顶层 travelMin 就是整趟分钟数（含交互与开销），有它就不再做距离估算。
+    travel_match = TRAVEL_MIN_RE.search(block)
+    travel_min = float(travel_match.group(1)) if travel_match else None
+    if travel_min is not None and travel_min <= 0:
+        travel_min = None          # 0 / 负数视为没填，回落到默认口径
+    if travel_min is not None:
+        seconds = travel_min * 60.0
+    else:
+        seconds = distance * ROAD_FACTOR / SPEED_MPS + interact_s + OVERHEAD_S
     once = ONCE_MARKER in block or "license" in name or "exam" in name
     cat = CATEGORY_RE.search(block)
     return QuestEcon(
@@ -324,6 +406,7 @@ def measure(
         once=once,
         items_value_min=items_min,
         items_value_max=items_max,
+        travel_min=travel_min,
     )
 
 
@@ -375,7 +458,8 @@ def band_violations(rows) -> list["QuestEcon"]:
 
 
 def render_table(rows: list[QuestEcon]) -> None:
-    print(f"{'任务':<28}{'点':>3}{'路程m':>7}{'交互s':>6}{'估时min':>9}"
+    # 「口径」列让人一眼看出这条用的是实测分钟数还是默认距离估算。
+    print(f"{'任务':<28}{'点':>3}{'路程m':>7}{'交互s':>6}{'时长min':>9}{'口径':>6}"
           f"{'价格':>13}{'$/h':>8}  判定")
     for row in rows:
         in_band = within_band(row)
@@ -393,8 +477,9 @@ def render_table(rows: list[QuestEcon]) -> None:
         price_str = f"${row.money_min}-{row.money_max}"
         if items_mid > 0:
             price_str += f"+{items_mid:.0f}"
+        source = "实测" if row.travel_min is not None else "距离"
         print(f"{row.name:<28}{row.points:>3}{row.distance_m:>7.0f}{row.interact_s:>6.0f}"
-              f"{row.minutes:>9.1f}{price_str:>13}"
+              f"{row.minutes:>9.1f}{source:>6}{price_str:>13}"
               f"{row.per_hour_mid:>8.0f}  {verdict}")
 
 
@@ -418,8 +503,10 @@ def run_check(rows: list[QuestEcon]) -> int:
     print(f"\n越出目标带的任务：", file=sys.stderr)
     for row in bad:
         lo, hi = band_for(row)
-        print(f"  {row.name} [{tier_of(row)}]: ${row.money_min}-{row.money_max} / {row.minutes:.1f} min "
-              f"= {row.per_hour_mid:.0f} $/h（目标 {lo:.0f}–{hi:.0f}）", file=sys.stderr)
+        source = "实测" if row.travel_min is not None else "距离估算"
+        print(f"  {row.name} [{tier_of(row)}]: ${row.money_min}-{row.money_max} / "
+              f"{row.minutes:.1f} min（{source}） = {row.per_hour_mid:.0f} $/h"
+              f"（目标 {lo:.0f}–{hi:.0f}）", file=sys.stderr)
     return 1
 
 

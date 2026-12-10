@@ -4,7 +4,7 @@ type: runbook
 status: active
 system: infra
 owner: hermes
-updated: 2026-11-07
+updated: 2026-12-05
 review_by: 2027-02-01
 ---
 
@@ -112,6 +112,17 @@ python tools/dev/fivem_console.py "start qb-inventory"                 # 对每�
 
 真机事故背景：关掉 Docker Desktop 后 MariaDB 一起没了，FXServer 照样起得来、`oxmysql` 卡在
 `connect ETIMEDOUT`，表现是"服务器在跑但所有要库的功能空转"。
+
+### 3.5.1 三个假信号（2026-12-05 补齐）
+
+| 场景 | 旧行为 | 现在 |
+|---|---|---|
+| FXServer 拉起后几秒内退出（端口冲突 / licence 429 / `server.cfg` 写错） | 打印 `已拉起（PID…）` 就往下走，端口不通时静默 `exit 0` | 拉起后等 30 秒看 30130；进程已退则打印 `exit=N` + 日志尾 20 行并 `exit 1` |
+| Docker 引擎停掉（容器与 FXServer 跟着退） | `-Status` 只报「端口不开」，看着像端口冲突 | 引擎那行直接写「引擎停 → 容器停 → FXServer 跟着退」；FXServer 段单独报进程是否存在（**只数服务端本体**：FiveM 为崩溃转储派生的 `-parentpid:<父PID>` 子进程不算第二实例） |
+| **自检脚本自己崩**（冷启动瞬间 `info.json` 形状异常 → `The property 'Count' cannot be found`） | 把「服务端已起来」报成启动失败 | `Get-ResourceList` 缺字段/连不上时返回**空数组**，调用方用 `@(...).Length` 判空；`Wait-Ready` 外面包一层 try/catch，**只有**「启动自检未通过」「服务端在 N 秒内没有响应」这两种真问题才 `exit 1`，其他异常打黄字继续 |
+| `restart <res>` 的 RCON 5 秒无回执 | 工具打印 `timed out … is rcon_password set`，像失败 | 去控制台日志尾部找 `Started resource <res>`（**先剥 ANSI 转义再比**（整行相等，或以 `] <marker>` 结尾）—— 真机原始字节是 `[38;5;125m[      rcon/resources] [0m[0mStarted resource x`，颜色码就夹在 `] ` 和正文之间；不做子串匹配，防 `custom-quest-old` 误判）；找到算成功，找不到才 `exit 5`；`--require-ack` 可强制要回执 |
+
+判定原则：**端口/日志这些「效果」才算数，PID 与 RCON 回执都不算**。
 
 ## 4. 整服重启（唯一安全的重启 qb-core 方式）
 

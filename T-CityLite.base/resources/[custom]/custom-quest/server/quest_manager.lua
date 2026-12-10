@@ -66,21 +66,56 @@ local function closeRentalFor(source, reason, questId)
         print(('[quest-manager] ⚠️ closeRentalFor: 取不到玩家 (source=%s)'):format(tostring(source)))
         return
     end
-    local ok, result = pcall(QuestRental.Close, Player, reason, os.time(), questId)
-    if ok and result and not result.idempotent then
-        QuestPrint('🏁 rental closed (%s): refund=$%s rent=$%s %smin',
-            tostring(reason), tostring(result.refund), tostring(result.rent), tostring(result.minutes))
-        return result
-    elseif not ok then
-        QuestPrint('⚠️ rental close failed: %s (%s)', tostring(reason), tostring(result))
+    -- QuestRental.Close 是两返回值 (ok, receipt)；pcall 会多返回一个 ok，
+    -- 只接两个变量会把 success 当 receipt → `attempt to index a boolean value`，
+    -- 完成路径的押金结算从这里中断（真机 #495：日志里没有一行 rental closed）。
+    local ok, success, receipt = pcall(QuestRental.Close, Player, reason, os.time(), questId)
+    if not ok then
+        -- pcall 本身失败：success 是错误串，receipt 为 nil
+        print(('[quest-manager] ❌ rental close error (%s): %s'):format(
+            tostring(reason), tostring(success)))
+        return nil
     end
-    return nil
+    if not success then
+        -- 业务失败：QuestRental.Close 返回 (false, { reason = ... })
+        local why = type(receipt) == 'table' and receipt.reason or receipt
+        print(('[quest-manager] ⚠️ rental close failed (%s): %s'):format(
+            tostring(reason), tostring(why)))
+        return nil
+    end
+    if type(receipt) ~= 'table' or receipt.idempotent then
+        -- 幂等（会话已关 / 任务不符）：不重复退钱，也不打 warn
+        return nil
+    end
+    print(('[quest-manager] 🏁 rental closed (%s): refund=$%s rent=$%s %smin'):format(
+        tostring(reason), tostring(receipt.refund), tostring(receipt.rent), tostring(receipt.minutes)))
+    return receipt
 end
 local function clearLogisticsFor(citizenid, questId)
     if type(ClearLogisticsBinding) ~= 'function' then return end
     local ok, err = pcall(ClearLogisticsBinding, citizenid, questId)
     if not ok then
         QuestPrint('⚠️ ClearLogisticsBinding failed: %s → %s (%s)', citizenid, questId, tostring(err))
+    end
+end
+
+-- S6a：物流押金在 bind 步扣，完成/失败/放弃都要退（幂等由 validators 的账本保证）。
+-- 与 clearLogisticsFor 分开：那个清的是载具绑定，这个动的是钱。
+local function settleLogisticsFor(citizenid, questId, reason)
+    if type(SettleLogisticsDeposit) ~= 'function' then return end
+    local ok, err = pcall(SettleLogisticsDeposit, citizenid, questId, reason or 'terminal')
+    if not ok then
+        QuestPrint('⚠️ SettleLogisticsDeposit failed: %s → %s (%s)',
+            citizenid, questId, tostring(err))
+    end
+end
+
+local function clearLogisticsManifestFor(citizenid, questId)
+    if type(ClearLogisticsManifest) ~= 'function' then return end
+    local ok, err = pcall(ClearLogisticsManifest, citizenid, questId)
+    if not ok then
+        QuestPrint('⚠️ ClearLogisticsManifest failed: %s → %s (%s)',
+            citizenid, questId, tostring(err))
     end
 end
 -- 摊位实体回收：登记在 QuestEntityRegistry 里的 netId 必须在这里一起清，
@@ -150,14 +185,32 @@ local function issueSettleReceipt(src, citizenid, questId, rentalResult, vendorS
         if ok then template = resolved end
     end
 
+    -- S5b：dynamic 模板由班次模块自己出账单（bus 的 6 行由 server/bus_shift.lua 发）。
+    -- 这里再发一张 0 元回执会让玩家看到两张互相矛盾的「本班账单」。
+    if type(template) == 'table' and type(template.rewards) == 'table'
+        and template.rewards.dynamic == true then
+        return
+    end
+
     local routeSummary = (QuestRouteValidators and type(QuestRouteValidators.GetSessionSummary) == 'function')
         and QuestRouteValidators.GetSessionSummary(citizenid, questId) or nil
     local hasRouteItems = type(routeSummary) == 'table'
         and type(routeSummary.loadedItems) == 'table'
         and next(routeSummary.loadedItems) ~= nil
 
+    -- S6a：物流运费单。GrantRewards 先把真实随机运费和三层验收扣减算好写进 settlement，
+    -- 这里只取同一份数字出行，绝不在账单里重算（否则账单与实发会各算一套）。
+    local logisticsSettlement = nil
+    if type(GetLogisticsSettlement) == 'function' then
+        local ok, value = pcall(GetLogisticsSettlement, citizenid, questId)
+        if ok then logisticsSettlement = value end
+    end
+
     local receipt
-    if hasRouteItems and type(QuestSettle.ComputeRoute) == 'function' and not vendorSummary and not rentalResult then
+    if type(logisticsSettlement) == 'table'
+        and type(QuestSettle.ComputeFreight) == 'function' then
+        receipt = QuestSettle.ComputeFreight(logisticsSettlement)
+    elseif hasRouteItems and type(QuestSettle.ComputeRoute) == 'function' and not vendorSummary and not rentalResult then
         local itemPrices = {}
         for itemName in pairs(routeSummary.loadedItems) do
             itemPrices[itemName] = marketSellPriceOf(itemName)
@@ -185,17 +238,25 @@ local function issueSettleReceipt(src, citizenid, questId, rentalResult, vendorS
 
     -- 账单上下文：手机端只渲染这些字段，不自己算钱、也不自己格式化金额。
     -- Compute 保持纯钱计算；展示所需的事实由调用方组装（A19 的净额口径不受影响）。
+    local logisticsAcceptance = type(logisticsSettlement) == 'table'
+        and logisticsSettlement.acceptance or nil
     receipt.context = {
         quest_title = (type(template) == 'table' and template.title) or questId,
-        minutes = rentalResult and tonumber(rentalResult.minutes) or 0,
+        minutes = logisticsAcceptance and tonumber(logisticsAcceptance.elapsedMin)
+            or (rentalResult and tonumber(rentalResult.minutes)) or 0,
         sold_count = vendorSummary and tonumber(vendorSummary.sold) or 0,
         leftover = vendorSummary and vendorSummary.stock or nil,
         raw_count = vendorSummary and tonumber(vendorSummary.raw) or 0,
-        -- 只有真的开了摊 / 真的结算了租借 / 按站产出了废料，才算一张「已结算」历史账单；
-        -- 纯剧情任务的 0 元回执仍进聊天框，但不进 Recent 列表。
+        -- 只有真的开了摊 / 真的结算了租借 / 按站产出了废料 / 真的交付了货单，
+        -- 才算一张「已结算」历史账单；纯剧情任务的 0 元回执仍进聊天框，但不进 Recent 列表。
         billable = (vendorSummary ~= nil)
             or (type(rentalResult) == 'table' and rentalResult.idempotent == false)
-            or hasRouteItems,
+            or hasRouteItems
+            or (type(logisticsSettlement) == 'table'),
+        -- 手机端只读渲染这些事实，不参与件数/品质/时限判定。
+        manifest = type(logisticsSettlement) == 'table' and logisticsSettlement.manifest or nil,
+        quality = logisticsAcceptance and tonumber(logisticsAcceptance.quality) or nil,
+        delivered_units = logisticsAcceptance and tonumber(logisticsAcceptance.deliveredUnits) or nil,
     }
 
     local runToken = settleRunToken(citizenid, questId, rentalResult)
@@ -206,12 +267,14 @@ local function issueSettleReceipt(src, citizenid, questId, rentalResult, vendorS
     local lines = { '**本班账单**' }
     for _, row in ipairs(issued.rows) do
         local sign = row.amount < 0 and '-' or '+'
-        local text = ('%s  %s$%s'):format(row.label, sign,
+        local label = row.label
+        if row.detail then label = ('%s（%s）'):format(label, row.detail) end
+        local text = ('%s  %s$%s'):format(label, sign,
             type(QuestMoney) == 'function' and QuestMoney(math.abs(row.amount)) or tostring(math.abs(row.amount)))
         if row.counted == false then
             text = text .. '   （已付现，不计入净额）'
         elseif row.muted then
-            text = text .. '   （未启用）'
+            text = text .. (row.id == 'tax' and '   （未启用）' or '   （未触发）')
         end
         lines[#lines + 1] = text
     end
@@ -230,6 +293,13 @@ local function issueSettleReceipt(src, citizenid, questId, rentalResult, vendorS
 
     QuestPrint('🧾 settle issued: %s | %s | net=$%s | sold=$%s',
         tostring(citizenid), tostring(questId), tostring(issued.net), tostring(issued.soldTotal))
+end
+
+--- 租赁超时账单（#509）：任务已失败，但玩家仍应看到与正常完成同一张 6 行回执
+--- （押金退回 0、租金 = 全额押金）。收摊汇总由 quest_rental.HandleTimeout 先取好传进来，
+--- 避免 FailQuest 内部的第二次 CloseFor 把桥的一次性缓存消费掉。
+function QuestManager.IssueRentalTimeoutReceipt(source, citizenid, questId, rentalResult, vendorSummary)
+    issueSettleReceipt(source, citizenid, questId, rentalResult, vendorSummary)
 end
 local function closeVendorFor(citizenid, questId, reason)
     if type(QuestVendorBridge) ~= 'table' or type(QuestVendorBridge.CloseFor) ~= 'function' then return nil end
@@ -444,6 +514,13 @@ local REASON_ZH = {
     entity_tracking_violation = '运输违规（载具被毁或远离路线）',
     validation_exhausted = '校验多次失败',
     vehicle_destroyed = '载具被毁',
+    rental_timeout = '租借超时，押金已没收',
+    shift_timeout = '班次超时未收班，押金已没收',
+    deposit_missing = '押金不足，班次未发车',
+    bus_spawn_failed = '班次车辆没准备好',
+    cargo_rejected = '货物品质不达标，收货方拒收（押金已退）',
+    delivery_overdue = '超过硬性时限，收货方拒收（押金已退）',
+    cargo_hijacked = '货物被劫，货单作废（押金不退）',
     unknown = '未知原因',
 }
 local function reasonZh(reason)
@@ -500,7 +577,8 @@ local function takeRunElapsed(citizenid, questId)
     return (os.time() - startedAt) / 60
 end
 
-function QuestManager.TriggerQuest(source, questId)
+---@param options table|nil 手机任务卡附加选项（S6c: { insured = boolean }）
+function QuestManager.TriggerQuest(source, questId, options)
     local citizenid = getCidFromSource(source)
     if not citizenid then
         return false, 'Player not found'
@@ -794,6 +872,18 @@ function QuestManager.TriggerQuest(source, questId)
         end
     end
 
+    -- 3b. S6d 货运档位（trucker 四档）：未达 logistics_tier 的合同在接单时拒绝。
+    -- 手机列表用同一套 QuestLogisticsTiers 描述差额，玩家不会点下去才知道接不了。
+    if type(template.logistics_tier) == 'string'
+        and type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.CheckAccess) == 'function' then
+        local Player = QBCore.Functions.GetPlayer(source)
+        local allowed, tierMessage = QuestLogisticsTiers.CheckAccess(Player, template)
+        if not allowed then
+            return false, tierMessage
+        end
+    end
+
     -- 4. 警察数量条件（同步）
     if template.conditions and template.conditions.min_police then
         local policeCount = QBCore.Functions.GetDutyCount('police')
@@ -816,6 +906,27 @@ function QuestManager.TriggerQuest(source, questId)
             local licenseLabels = { heavy = '重型载具执照', pilot = '飞行执照', boat = '船舶执照', driver = '驾照' }
             local label = licenseLabels[licenseType] or licenseType
             return false, ('接单失败：你需要持有 %s 且处于激活状态！'):format(label)
+        end
+    end
+
+    -- 4b2. S6c 危险品许可：manifest.hazard >= 2 的货单必须持 hazmat 许可。
+    -- 在接单时拒绝（而不是装货点），玩家不会白跑一趟。
+    -- 查询复用 custom-certificates:HasLicense；许可由 custom-career 的 certs 体系授予
+    -- （hazmat_license ↔ licences.hazmat，迁移/回滚见
+    -- docs/plan/jobs-content/20-euro-s6c-hazmat-migration.md）。
+    local manifestCfg = type(template.logistics_manifest) == 'table'
+        and template.logistics_manifest or nil
+    local hazardLevel = manifestCfg and (tonumber(manifestCfg.hazard) or 0) or 0
+    if hazardLevel >= 2 then
+        local hasHazmat = false
+        if exports['custom-certificates'] then
+            local ok, result = pcall(function()
+                return exports['custom-certificates']:HasLicense(source, 'hazmat')
+            end)
+            if ok then hasHazmat = result == true end
+        end
+        if not hasHazmat then
+            return false, '需要危险品运输许可（hazmat）'
         end
     end
 
@@ -890,14 +1001,8 @@ function QuestManager.TriggerQuest(source, questId)
         end
     end
 
-    -- 5. 活跃任务数 + 重复检查（缓存优先，异步 DB fallback）
-    local activeQuests = QuestCache.GetActiveQuests(citizenid, function(cid)
-        local result = {}
-        QuestDB.GetActiveQuests(cid, function(quests)
-            result = quests or {}
-        end)
-        return result
-    end)
+    -- 5. 活跃任务数 + 重复检查（DB 行是唯一真相；DB 不可用时回退内存缓存）
+    local activeQuests = QuestManager.GetActiveQuests(source) or {}
 
     if activeQuests then
         -- 最大活跃数检查
@@ -947,6 +1052,32 @@ function QuestManager.TriggerQuest(source, questId)
             return false, rejectReason or 'Failed to create group'
         end
         print(('[quest-manager] Group instance created: %s'):format(instanceId or 'unknown'))
+    end
+
+    -- 7b. S6c：物流货单的保险勾选（手机任务卡）。选择先记在服务端内存，
+    -- bind 步生成 manifest 时写入 manifest.insured=true；任务终结时随货单账本清掉。
+    -- 每次接单都显式覆盖（包括取消勾选），避免上一趟的残留选择带进来。
+    if type(template.logistics_manifest) == 'table'
+        and type(SetLogisticsInsurance) == 'function' then
+        local wantInsurance = type(options) == 'table' and options.insured == true
+        local ok, err = pcall(SetLogisticsInsurance, citizenid, questId, wantInsurance)
+        if not ok then
+            QuestPrint('⚠️ SetLogisticsInsurance failed: %s → %s (%s)',
+                citizenid, questId, tostring(err))
+        end
+    end
+
+    -- 7c. S6d：运费系数在**接单时**快照。bind 生成 manifest 时写进去，结算只读 manifest；
+    -- 接单之后 rep 升/降都不影响这一趟（"在结算时按实时 rep 算"是明确的反向用例）。
+    if type(template.logistics_manifest) == 'table'
+        and type(QuestLogisticsTiers) == 'table'
+        and type(QuestLogisticsTiers.SnapshotAccept) == 'function' then
+        local Player = QBCore.Functions.GetPlayer(source)
+        local ok, err = pcall(QuestLogisticsTiers.SnapshotAccept, citizenid, Player, questId)
+        if not ok then
+            QuestPrint('⚠️ SnapshotAccept failed: %s → %s (%s)',
+                citizenid, questId, tostring(err))
+        end
     end
 
     -- 8. 创建任务记录（锁成功后）
@@ -1108,8 +1239,13 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
             if QuestManager._completing[lockKey] == lockToken then
                 QuestManager._completing[lockKey] = nil
             end
-            -- 任务已终结（无论本次是否迁移成功），内存当前步骤一并清理
+            -- 任务已终结（无论本次是否迁移成功）：先把内存里的"进行中"清掉，再跑副作用。
+            -- DB 行已是唯一真相 —— 结算/奖励/播报任何一步抛错都不能让 Quests 页继续
+            -- 声称任务在跑（真机 #491：行是 completed，缓存却还留着 in_progress）。
             QuestManager._currentSteps[lockKey] = nil
+            QuestManager._resolvedTemplates[lockKey] = nil
+            QuestCache.UnindexEvent(citizenid, questId)
+            QuestCache.InvalidateActive(citizenid)
 
             if not affected or affected <= 0 then
                 print(('[quest-manager] ⚠️ CompleteQuest affected=0, side effects skipped: %s / %s'):format(
@@ -1137,7 +1273,8 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
                 local vendorSummary = closeVendorFor(citizenid, questId, 'completed')
                 closeBoothFor(citizenid, questId, 'completed')
                 local rentalResult = closeRentalFor(src, 'returned', questId)
-                issueSettleReceipt(src, citizenid, questId, rentalResult, vendorSummary)
+                -- S6a：押金在出账前退，账单才能同时看到「押金扣除/押金退回」两行。
+                settleLogisticsFor(citizenid, questId, 'completed')
                 if QuestRouteValidators and QuestRouteValidators.ResetSession then
                     QuestRouteValidators.ResetSession(citizenid, questId)
                 end
@@ -1151,6 +1288,10 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
                 if not rewardOk then
                     print(('[quest-manager] ❌ GrantRewards failed: %s'):format(tostring(rewardErr)))
                 end
+
+                -- S6a：奖励先算出真实扣减（GrantRewards 写入 settlement），再出账单。
+                -- 顺序反了的话账单读不到本趟运费/扣减，只剩一张 0 元回执。
+                issueSettleReceipt(src, citizenid, questId, rentalResult, vendorSummary)
 
                 -- J-3：完成的唯一一条屏上回执（原来的 client/main.lua 与 quest_rewards 各发一条是重复）
                 TriggerClientEvent('QBCore:Notify', src,
@@ -1172,9 +1313,6 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
                     (template.conditions.limit_type) or 'daily')
             end
 
-            -- v0.7.0: 清理事件反向索引
-            QuestCache.UnindexEvent(citizenid, questId)
-
             -- v1.0.0: 释放排他锁 + 清理节点
             -- 注意: 此处必须用独立变量，避免遮蔽上面地址池解析后的 template
             local registryTemplate = QuestRegistry.GetTemplate(questId)
@@ -1185,10 +1323,6 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
                 -- 清理客户端节点
                 if src then QuestNodes.CancelAllNodes(src, questId) end
             end
-
-            -- 缓存失效
-            QuestCache.InvalidateActive(citizenid)
-            QuestManager._resolvedTemplates[lockKey] = nil
 
             -- v0.7.0: 广播任务完成事件
             TriggerEvent('quest:server:onQuestCompleted', citizenid, questId)
@@ -1245,17 +1379,27 @@ function QuestManager.AdvanceStep(citizenid, questId, stepId, data)
                     end
                 end
                 if originCoords then
+                    -- 方案 B：货种决定泊位（manifest.cargo → 泊位 cargo 分类）；
+                    -- 无 manifest 的旧任务传 nil，GenerateDropZone 会退化为「最近泊位」。
+                    local manifest = type(template.logistics_manifest) == 'table'
+                        and template.logistics_manifest or nil
                     local zone = QuestEntityPlacement.GenerateDropZone(
                         originCoords,
                         dropzoneCfg.search_radius and dropzoneCfg.search_radius.min or 15,
                         dropzoneCfg.search_radius and dropzoneCfg.search_radius.max or 40,
-                        dropzoneCfg.zone_radius or 10.0
+                        dropzoneCfg.zone_radius or 10.0,
+                        manifest and manifest.cargo or nil
                     )
                     if zone then
+                        -- 客户端要用 dockId/length/width 画旋转矩形与判定颜色；这里只下发
+                        -- 客户端需要的字段（0 新 net event，沿用 nodePlacement 的 payload）。
                         nodePayload.dropzone = {
                             x = zone.x, y = zone.y, z = zone.z,
                             heading = zone.heading,
                             radius = zone.radius,
+                            dockId = zone.dockId,
+                            length = zone.length,
+                            width = zone.width,
                         }
                         QuestEntityPlacement.CacheDropZone(citizenid, questId, zone)
                         print(('[quest-manager] 📍 DropZone cached for %s | %s'):format(citizenid, questId))
@@ -1423,7 +1567,9 @@ function QuestManager.FailQuest(source, questId, reason)
     QuestManager._completing[citizenid .. '_' .. questId] = nil
     closeVendorFor(citizenid, questId, 'failed')
     closeBoothFor(citizenid, questId, 'failed')
+    settleLogisticsFor(citizenid, questId, reason or 'failed')
     clearLogisticsFor(citizenid, questId)
+    clearLogisticsManifestFor(citizenid, questId)
     closeRentalFor(source, 'failed', questId)
     if QuestRouteValidators and QuestRouteValidators.ResetSession then
         QuestRouteValidators.ResetSession(citizenid, questId)
@@ -1447,29 +1593,69 @@ function QuestManager.FailQuest(source, questId, reason)
     return true, ('Quest failed: %s'):format(reason)
 end
 
+--- AbandonQuest 在「不在活跃列表」时的原因判定。
+--- 读 player_quests 行区分「已经结束」和「根本没有这单」；DB 不可用时不谎报 not found。
+---@param citizenid string
+---@param questId string
+---@return string message
+---@return string code
+local function abandonedQuestReason(citizenid, questId)
+    local latest, dbOk = nil, false
+    if type(QuestDB) == 'table' and type(QuestDB.GetLatestQuestStatusSync) == 'function' then
+        latest, dbOk = QuestDB.GetLatestQuestStatusSync(citizenid, questId)
+    end
+    if not dbOk then
+        return 'Quest service unavailable', 'unavailable'
+    end
+    if latest == 'completed' then
+        return 'Quest already completed', 'not_active'
+    elseif latest == 'abandoned' then
+        return 'Quest already abandoned', 'not_active'
+    elseif latest == 'failed' then
+        return 'Quest already failed', 'not_active'
+    elseif not latest then
+        return 'Quest not found', 'not_found'
+    end
+    return 'Quest is not active', 'not_active'
+end
+
 --- 放弃任务
 ---@param source number
 ---@param questId string
 ---@return boolean success
----@return string message
+---@return string message 可读原因（手机侧原样展示；非 active 时不抛异常）
+---@return string|nil code 机器可读原因：not_active / not_found / unavailable / bad_id
 -- 说明：这里**只能有一份** AbandonQuest。历史上有两份同名定义，后一份静默覆盖前一份，
 -- 前一份里的入参校验（questId 类型 / 是否真的在进行中）就此失效 —— 传 nil 也会走到 QuestDB。
 -- 已合并为一份：保留校验 + 保留日志。
+--
+-- 四态（active / completed / abandoned / 不存在）都必须返回 (false, 可读原因)，
+-- 不能把 Lua 异常抛给调用方：手机 appQuery/appAction 只能把异常折成一句 "rejected"，
+-- 玩家看到的是空白错误。判定与 GetActiveQuests 读同一份真相：player_quests 行。
 function QuestManager.AbandonQuest(source, questId)
     local citizenid = getCidFromSource(source)
     if not citizenid then
-        return false, 'Player not found'
+        return false, 'Player not found', 'bad_id'
     end
     if type(questId) ~= 'string' or questId == '' then
-        return false, 'Invalid quest'
+        return false, 'Invalid quest', 'bad_id'
     end
     if not QuestManager.IsQuestActive(source, questId) then
-        return false, 'Quest is not active'
+        local message, code = abandonedQuestReason(citizenid, questId)
+        return false, message, code
     end
 
     takeRunElapsed(citizenid, questId)  -- 清掉单趟计时（放弃也要清，否则内存留垃圾）
-    QuestDB.AbandonQuest(citizenid, questId)
-    QuestDB.LogEvent(citizenid, questId, 'abandon', nil, {})
+    -- 写状态必须失败可见：手机 action 是同步调用，DB（oxmysql）不可用时若让异常穿透，
+    -- 玩家只会看到 "An error occurred while calling export"。宁可回一句可读的原因。
+    local writeOk, writeErr = pcall(function()
+        return QuestDB.AbandonQuest(citizenid, questId)
+    end)
+    if not writeOk then
+        print(('[quest-manager] ⚠️ AbandonQuest DB write failed: %s'):format(tostring(writeErr)))
+        return false, 'Quest service unavailable', 'unavailable'
+    end
+    pcall(function() QuestDB.LogEvent(citizenid, questId, 'abandon', nil, {}) end)
 
     -- v1.0.0: 释放排他锁 + 清理节点
     local template = QuestRegistry.GetTemplate(questId)
@@ -1489,7 +1675,9 @@ function QuestManager.AbandonQuest(source, questId)
     QuestManager._completing[citizenid .. '_' .. questId] = nil
     closeVendorFor(citizenid, questId, 'abandoned')
     closeBoothFor(citizenid, questId, 'abandoned')
+    settleLogisticsFor(citizenid, questId, 'abandoned')
     clearLogisticsFor(citizenid, questId)
+    clearLogisticsManifestFor(citizenid, questId)
     closeRentalFor(source, 'abandoned', questId)
     if QuestRouteValidators and QuestRouteValidators.ResetSession then
         QuestRouteValidators.ResetSession(citizenid, questId)
@@ -1502,6 +1690,11 @@ function QuestManager.AbandonQuest(source, questId)
         })
     end
 
+    -- 服务端内部事件（**不是** net event）：手机 App 的放弃走
+    -- exports['custom-quest']:AbandonQuest，不经过 quest:server:abandon 的 net handler；
+    -- 班次模块（server/bus_shift.lua）靠这条事件收车并按「主动放弃退半」结算押金。
+    TriggerEvent('quest:server:onQuestAbandoned', citizenid, questId)
+
     QuestPrint('🏳️ Quest abandoned: %s → %s', citizenid, questId)
     return true, 'Quest abandoned'
 end
@@ -1511,31 +1704,41 @@ end
 -- ==============================================================
 
 --- 获取玩家活跃任务列表
+--- 单一真相源是 player_quests 行（status='in_progress'）；DB 不可用时才回退内存缓存。
+--- 为什么不能反过来：MySQL.Async.* 的回调要等查询函数返回后才执行，把它当同步
+--- fallback 用永远是空表 —— 活跃列表只剩缓存，重启后读不到进行中的任务，
+--- 旧缓存也不会被 DB 纠正（#491 任务已完成却仍显示进行中）。
 ---@param source number
 ---@return table[] quests
 function QuestManager.GetActiveQuests(source)
     local citizenid = getCidFromSource(source)
     if not citizenid then return {} end
 
-    local quests = QuestCache.GetActiveQuests(citizenid, function(cid)
-        local result = {}
-        QuestDB.GetActiveQuests(cid, function(rows)
-            for _, row in ipairs(rows or {}) do
-                local tmpl = QuestRegistry.GetTemplate(row.quest_id)
-                table.insert(result, {
-                    quest_id = row.quest_id,
-                    title = tmpl and tmpl.title or row.quest_id,
-                    status = row.status,
-                    current_step = row.current_step,
-                    progress_data = row.progress_data,
-                    started_at = row.started_at,
-                })
-            end
-        end)
-        return result
-    end)
+    local rows = type(QuestDB) == 'table' and type(QuestDB.GetActiveQuestsSync) == 'function'
+        and QuestDB.GetActiveQuestsSync(citizenid) or nil
+    if rows then
+        local quests = {}
+        for _, row in ipairs(rows) do
+            local tmpl = QuestRegistry.GetTemplate(row.quest_id)
+            quests[#quests + 1] = {
+                quest_id = row.quest_id,
+                title = tmpl and tmpl.title or row.quest_id,
+                status = row.status,
+                current_step = row.current_step,
+                progress_data = row.progress_data,
+                started_at = row.started_at,
+            }
+        end
+        -- 缓存跟着真相走：节点校验、死亡失败扫描等缓存读者看到的是同一份列表。
+        if type(QuestCache) == 'table' and type(QuestCache.SetActiveQuests) == 'function' then
+            QuestCache.SetActiveQuests(citizenid, quests)
+        end
+        return quests
+    end
 
-    return quests or {}
+    local cached = type(QuestCache) == 'table' and type(QuestCache.GetActiveQuests) == 'function'
+        and QuestCache.GetActiveQuests(citizenid) or nil
+    return cached or {}
 end
 
 --- 获取指定任务进度
@@ -1592,19 +1795,10 @@ function QuestManager.IsQuestActive(source, questId)
     local citizenid = getCidFromSource(source)
     if not citizenid then return false end
 
-    local quests = QuestCache.GetActiveQuests(citizenid, function(cid)
-        local result = {}
-        QuestDB.GetActiveQuests(cid, function(rows)
-            result = rows or {}
-        end)
-        return result
-    end)
-
-    if quests then
-        for _, q in ipairs(quests) do
-            if q.quest_id == questId then
-                return true
-            end
+    -- 与 GetActiveQuests 共用同一条 DB 真相读路径，避免"列表说没有、放弃说在跑"。
+    for _, q in ipairs(QuestManager.GetActiveQuests(source)) do
+        if q.quest_id == questId then
+            return true
         end
     end
     return false
@@ -1618,19 +1812,9 @@ function QuestManager.GetQuestStep(source, questId)
     local citizenid = getCidFromSource(source)
     if not citizenid then return nil end
 
-    local quests = QuestCache.GetActiveQuests(citizenid, function(cid)
-        local result = {}
-        QuestDB.GetActiveQuests(cid, function(rows)
-            result = rows or {}
-        end)
-        return result
-    end)
-
-    if quests then
-        for _, q in ipairs(quests) do
-            if q.quest_id == questId then
-                return q.current_step
-            end
+    for _, q in ipairs(QuestManager.GetActiveQuests(source)) do
+        if q.quest_id == questId then
+            return q.current_step
         end
     end
     return nil

@@ -1,13 +1,80 @@
--- quest_entity_placement.lua — 实体放置节点客户端 (v0.10)
+-- quest_entity_placement.lua — 实体放置节点客户端 (v0.11)
 --
 -- 职责:
 --   1. 接收 quest:client:nodePlacement 事件
---   2. GPS 导航 + 原生 Checkpoint 光圈 + blip 可视化
---   3. 检测货柜（而非拖头）进入回收区 → 自动弹进度条
+--   2. GPS 导航 + blip + 旋转矩形泊位标记（DrawMarker，红/琥珀/绿三态）
+--   3. 检测货柜（而非拖头）进入泊位矩形且朝向对齐 → 自动弹进度条
 --   4. 脱钩 + 冻结 + 无敌 → 上报服务端
 --   5. 服务端回收后清理本地标记
 
 local QBCore = exports['qb-core']:GetCoreObject()
+
+-- ==============================================================
+-- 泊位判定（与服务端 QuestEntityPlacement.CheckDockBay 同公式）
+-- ==============================================================
+
+local DOCK_ALIGN_TOLERANCE_DEG = 20.0
+local DOCK_DRAW_DISTANCE_M = 120.0
+
+--- 朝向差（0–180°）。与服务端 QuestEntityPlacement.HeadingDelta 同公式。
+function QuestPlacementHeadingDelta(headingA, headingB)
+    local a = tonumber(headingA) or 0.0
+    local b = tonumber(headingB) or 0.0
+    return math.abs((((a - b) + 180.0) % 360.0) - 180.0)
+end
+
+--- 挂车中心相对泊位旋转矩形的位置 + 朝向差。
+--- 公式与服务端 server/quest_entity_placement.lua 的 QuestEntityPlacement.CheckDockBay
+--- 完全一致（test_dock_bay.py 两端对照）：localX 沿泊位长轴，localY 沿横轴。
+--- 没有 heading/length/width 的旧数据退回圆判定（radius + 8 m 挂车半长余量）。
+---@param coords table {x, y, z}
+---@param heading number 挂车/车头朝向（度）
+---@param zone table {x, y, z, radius, heading?, length?, width?}
+---@return boolean inside
+---@return boolean aligned
+---@return number deltaDeg
+---@return number shortfallM
+function QuestPlacementDockState(coords, heading, zone)
+    if type(zone) ~= 'table' then return false, false, 0.0, 0.0 end
+    if zone.heading ~= nil and zone.length ~= nil and zone.width ~= nil then
+        local dx, dy = coords.x - zone.x, coords.y - zone.y
+        -- 与服务端同一约定：GTA 朝向 0°=北、90°=东 → 前向 = (sin h, cos h)
+        local hRad = math.rad(zone.heading or 0.0)
+        local sinH, cosH = math.sin(hRad), math.cos(hRad)
+        local localX = dx * sinH + dy * cosH    -- 沿泊位长轴（车头方向）
+        local localY = dx * cosH - dy * sinH    -- 横轴
+        local halfLength = zone.length / 2 + 1.0
+        local halfWidth = zone.width / 2 + 0.75
+        local inside = math.abs(localX) <= halfLength
+            and math.abs(localY) <= halfWidth
+        local overX = math.max(0.0, math.abs(localX) - halfLength)
+        local overY = math.max(0.0, math.abs(localY) - halfWidth)
+        local shortfall = math.sqrt(overX * overX + overY * overY)
+        local delta = QuestPlacementHeadingDelta(heading, zone.heading)
+        -- 双向容差（与服务端 CheckDockBay 同口径）：0° 与 180° 是同一条长轴，
+        -- 倒进去 / 一把开进去都算对齐。
+        local aligned = delta <= DOCK_ALIGN_TOLERANCE_DEG
+            or delta >= (180.0 - DOCK_ALIGN_TOLERANCE_DEG)
+        return inside, aligned, delta, shortfall
+    end
+
+    -- 旧数据：圆判定 + 挂车半长余量（与服务端兜底口径一致）
+    local dx = coords.x - zone.x
+    local dy = coords.y - zone.y
+    local dz = (coords.z or 0.0) - (zone.z or 0.0)
+    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    local tolerance = (zone.radius or 10.0) + 8.0
+    return dist <= tolerance, true, 0.0, math.max(0.0, dist - tolerance)
+end
+
+--- 标记颜色：矩形外红 / 矩形内未摆正琥珀 / 矩形内且对齐绿。
+--- 三态必须齐全：只有两态时「快到了」和「已就位」玩家分不出来（反向用例会盯住）。
+function QuestPlacementDockColor(zone, coords, heading)
+    local inside, aligned = QuestPlacementDockState(coords, heading, zone)
+    if not inside then return 'red', 220, 55, 48 end
+    if not aligned then return 'amber', 242, 180, 45 end
+    return 'green', 76, 220, 105
+end
 
 -- ==============================================================
 -- 放置节点状态
@@ -17,41 +84,25 @@ local PlacementNode = {
     active = false,
     questId = nil,
     stepId = nil,
-    zone = nil,          -- { x, y, z, radius }
+    zone = nil,          -- { x, y, z, radius, heading?, length?, width?, dockId? }
     action = nil,        -- 'detach_trailer' etc.
     label = 'Placing...',
     duration = 5000,
     inVehicle = true,
     cooldownUntil = 0,
-    checkpoint = nil,    -- CreateCheckpoint 返回的 handle
+    circleLogged = false, -- 旧数据圆判定日志只打一次
     blip = nil,
 }
 
 -- ==============================================================
--- 客户端可视化: Checkpoint 光圈 + blip + GPS 导航
+-- 客户端可视化: blip + GPS 导航 + 每帧旋转矩形标记
 -- ==============================================================
 
 local function CreateDropZoneVisuals(zone)
-    -- 1. 原生 Checkpoint 光圈（游戏内可见的立体圆柱标记）
-    --    类型 45 = 大环形光圈，类型 4 = 标准圆柱+Checker
-    if PlacementNode.checkpoint then
-        DeleteCheckpoint(PlacementNode.checkpoint)
-    end
-    PlacementNode.checkpoint = CreateCheckpoint(
-        45,                                  -- checkpointType: 大环形
-        zone.x, zone.y, zone.z - 0.5,       -- 略低于地面
-        zone.x, zone.y, zone.z,             -- 目标方向（同点）
-        zone.radius,                         -- 半径
-        0, 255, 100, 150,                    -- RGBA: 绿色半透明
-        0                                    -- reserved
-    )
-    -- 设置光圈始终可见（不受距离限制）
-    SetCheckpointCylinderHeight(PlacementNode.checkpoint, 2.0, 2.0, zone.radius)
-
-    -- 2. GPS 导航点
+    -- 1. GPS 导航点
     SetNewWaypoint(zone.x, zone.y)
 
-    -- 3. 地图 Blip
+    -- 2. 地图 Blip
     if PlacementNode.blip then
         RemoveBlip(PlacementNode.blip)
     end
@@ -63,19 +114,107 @@ local function CreateDropZoneVisuals(zone)
     SetBlipRoute(PlacementNode.blip, true)
     SetBlipRouteColour(PlacementNode.blip, 2)
     BeginTextCommandSetBlipName('STRING')
-    AddTextComponentString('卸货区')
+    AddTextComponentString('卸货泊位')
     EndTextCommandSetBlipName(PlacementNode.blip)
+
+    -- 不再用 CreateCheckpoint 圆柱：矩形 DrawMarker 与 blip 同一位置，两套标记会打架。
 end
 
 local function ClearDropZoneVisuals()
-    if PlacementNode.checkpoint then
-        DeleteCheckpoint(PlacementNode.checkpoint)
-        PlacementNode.checkpoint = nil
-    end
     if PlacementNode.blip then
         RemoveBlip(PlacementNode.blip)
         PlacementNode.blip = nil
     end
+end
+
+--- 长轴单位向量（与 QuestPlacementDockState 的 localX 轴一致，公式推导见该函数）
+local function DockAxis(zone)
+    local rad = math.rad(zone.heading or 0.0)
+    return math.sin(rad), math.cos(rad)      -- GTA 朝向：0°=北 → (0,1)
+end
+
+--- 泊位局部坐标 → 世界坐标（与判定用的逆变换一致：dx = lx*cos - ly*sin, dy = lx*sin + ly*cos）
+local function DockLocalToWorld(zone, lx, ly)
+    local rad = math.rad(zone.heading or 0.0)
+    local sinH, cosH = math.sin(rad), math.cos(rad)
+    -- 局部→世界（判定变换的逆）：长轴 (sin, cos)、横轴 (cos, -sin)
+    return zone.x + lx * sinH + ly * cosH,
+           zone.y + lx * cosH - ly * sinH
+end
+
+--- 画泊位。**不能用一个大 DrawMarker 画矩形**：type 1 是圆柱，scaleX/scaleY 是圆的直径，
+--- rotZ 对圆柱不起作用 —— 传 (14, 4) 只会得到一个 14 米大的圆盘（真机截图就是一坨绿色），
+--- 而 DrawLine 只有 1 px，远看就是一条细线。
+--- 所以这里用小圆点阵列拼矩形：浅填充 + 亮边框 + 四角立柱（立柱让朝向一眼可读）。
+local function DrawDockMarker(zone, r, g, b)
+    -- 贴地但不沉下去：道路节点的 z 就是路面，压到 -0.9 会被地面吃掉（点阵看不见）
+    local z = (zone.z or 0.0) + 0.03
+    if zone.heading == nil or zone.length == nil or zone.width == nil then
+        -- 旧数据：半径圆（type 1 的 scaleX/Y 本来就是直径，这里是对的）
+        local radius = zone.radius or 10.0
+        DrawMarker(1, zone.x, zone.y, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            radius * 2, radius * 2, 1.0,
+            r, g, b, 110, false, false, 0, false, nil, nil, false)
+        return
+    end
+
+    local halfLength = zone.length / 2
+    local halfWidth = zone.width / 2
+    local STEP = 2.5      -- 点阵间距（米）：按米布点，泊位加长后不会变稀疏
+
+    --- 一个泊位点（小圆盘）。alpha 由调用方决定粗细。
+    local function dot(lx, ly, scale, height, alpha)
+        local wx, wy = DockLocalToWorld(zone, lx, ly)
+        DrawMarker(1, wx, wy, z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            scale, scale, height, r, g, b, alpha, false, false, 0, false, nil, nil, false)
+    end
+
+    -- ① 内部浅填充：整块地面都能看出「这是泊位」，不再靠脑补
+    local rows = math.max(2, math.floor(zone.width / STEP))
+    local cols = math.max(2, math.floor(zone.length / STEP))
+    for i = 0, cols do
+        local lx = -halfLength + zone.length * (i / cols)
+        for j = 0, rows do
+            local ly = -halfWidth + zone.width * (j / rows)
+            dot(lx, ly, 2.6, 0.18, 30)
+        end
+    end
+
+    -- ② 边框：沿两条长边 / 两条短边按米布点（亮点，轮廓清晰）
+    for i = 0, cols do
+        local lx = -halfLength + zone.length * (i / cols)
+        dot(lx, -halfWidth, 1.1, 0.4, 170)
+        dot(lx, halfWidth, 1.1, 0.4, 170)
+    end
+    for j = 1, rows - 1 do
+        local ly = -halfWidth + zone.width * (j / rows)
+        dot(-halfLength, ly, 1.1, 0.4, 170)
+        dot(halfLength, ly, 1.1, 0.4, 170)
+    end
+
+    -- ③ 四角立柱：远处一眼看出这是一条「带子」而不是一个圈
+    for _, lx in ipairs({ -halfLength, halfLength }) do
+        for _, ly in ipairs({ -halfWidth, halfWidth }) do
+            dot(lx, ly, 0.55, 2.6, 200)
+        end
+    end
+
+    -- ④ 车头朝向指引：入口端画 3 个 V 形箭头（从外指向里），两端都画，
+    --    因为判定双向接受（倒进去 / 开进去都行）。
+    local function chevron(outerLx, dir)
+        for k = 0, 2 do
+            local lx = outerLx + dir * (k * 1.6)
+            local spread = halfWidth * (0.85 - k * 0.18)
+            local scale = 1.0 - k * 0.15
+            dot(lx, -spread, scale, 0.5, 210)
+            dot(lx, spread, scale, 0.5, 210)
+        end
+    end
+    chevron(-halfLength - 5.0, 1)
+    chevron(halfLength + 5.0, -1)
+
+    -- 中线不再用 DrawLine（只有 1 px，远看就是一条细线）：
+    -- 长度方向的中线由 ① 的填充点阵体现，方向感由 ④ 的 chevron 提供。
 end
 
 -- ==============================================================
@@ -101,12 +240,13 @@ RegisterNetEvent('quest:client:nodePlacement', function(data)
     PlacementNode.duration = data.duration or 5000
     PlacementNode.inVehicle = data.inVehicle ~= false
     PlacementNode.cooldownUntil = 0
+    PlacementNode.circleLogged = false
 
     CreateDropZoneVisuals(zone)
 
-    QBCore.Functions.Notify('📦 卸货区已标记 (GPS导航 + 绿色光圈)，请将挂车驶入圈内', 'primary')
-    print(('[placement-client] 📍 Node activated: quest=%s step=%s zone=(%.1f,%.1f) radius=%.1f'):format(
-        data.questId, data.stepId, zone.x, zone.y, zone.radius))
+    QBCore.Functions.Notify('📦 卸货泊位已标记 (GPS导航)，请把挂车倒进矩形并对准朝向', 'primary')
+    print(('[placement-client] 📍 Node activated: quest=%s step=%s zone=(%.1f,%.1f) dock=%s radius=%.1f'):format(
+        data.questId, data.stepId, zone.x, zone.y, tostring(zone.dockId or 'circle'), zone.radius))
 end)
 
 -- ==============================================================
@@ -141,20 +281,31 @@ Citizen.CreateThread(function()
             end
         end
 
-        -- ══ 用货柜坐标判定是否进入回收区 ══
+        -- ══ 用货柜坐标 + 朝向判定是否进泊位 ══
         local zone = PlacementNode.zone
         if not zone then goto placement_end end
 
-        local checkCoords
+        local checkEntity
         if trailer and trailer ~= 0 and DoesEntityExist(trailer) then
-            checkCoords = GetEntityCoords(trailer)
+            checkEntity = trailer
         else
-            checkCoords = GetEntityCoords(veh)  -- fallback
+            checkEntity = veh  -- fallback
         end
 
-        local dist = #(checkCoords - vector3(zone.x, zone.y, zone.z))
-        local inside = dist <= zone.radius
+        local checkCoords = GetEntityCoords(checkEntity)
+        local checkHeading = GetEntityHeading(checkEntity)
 
+        if zone.heading == nil or zone.length == nil or zone.width == nil then
+            -- 旧数据：圆判定（与服务端 radius + 8 口径一致）
+            if not PlacementNode.circleLogged then
+                PlacementNode.circleLogged = true
+                print(('[placement-client] 📍 泊位缺少朝向/尺寸，zone=circle (radius=%.1f)'):format(
+                    zone.radius or 0.0))
+            end
+        end
+
+        -- 只判「在区内」（朝向不拦交付；对齐只影响标记颜色与提示）
+        local inside = QuestPlacementDockState(checkCoords, checkHeading, zone)
         if not inside then
             goto placement_end
         end
@@ -243,8 +394,11 @@ Citizen.CreateThread(function()
                     }
                 )
 
-                PlacementNode.active = false
-                ClearDropZoneVisuals()
+                -- 不要在这里关节点：服务端还要按挂车实际位置复核，可能拒绝
+                -- （真机 2026-12-08：dist=16.1 / radius=15 被拒，而客户端已经把节点关了，
+                --  玩家再倒回去也不会重新判定 → 卡在交付步）。
+                -- 节点由服务端的 entityRecycled / nodeCancel / clearAllNodes 清。
+                -- 冷却已经在上面设了 10 秒，不会原地刷进度条。
             end)
         else
             -- 无 progressbar: 简单延迟
@@ -284,11 +438,52 @@ Citizen.CreateThread(function()
                 }
             )
 
-            PlacementNode.active = false
-            ClearDropZoneVisuals()
+            -- 同上：节点留给服务端清（服务端可能按挂车位置拒绝、要求重新倒入）。
         end
 
         ::placement_end::
+    end
+end)
+
+-- ==============================================================
+-- 标记绘制线程: 旋转矩形 + 三色状态（红=矩形外 / 琥珀=在矩形内没摆正 / 绿=对齐）
+-- 距离 > 120 m 不画（远处交给 blip），每帧只画一个泊位，开销可忽略。
+-- ==============================================================
+
+Citizen.CreateThread(function()
+    while true do
+        Citizen.Wait(0)
+
+        if not PlacementNode.active or type(PlacementNode.zone) ~= 'table' then
+            Citizen.Wait(300)
+            goto dock_draw_end
+        end
+
+        local zone = PlacementNode.zone
+        local pedCoords = GetEntityCoords(PlayerPedId())
+        local dx, dy = pedCoords.x - zone.x, pedCoords.y - zone.y
+        if math.sqrt(dx * dx + dy * dy) > DOCK_DRAW_DISTANCE_M then
+            Citizen.Wait(200)
+            goto dock_draw_end
+        end
+
+        -- 状态取自「挂车 > 玩家所在载具 > 行人」，与判定线程保持同一个优先级
+        local ped = PlayerPedId()
+        local veh = GetVehiclePedIsIn(ped, false)
+        local entity = ped
+        if veh and veh ~= 0 then
+            entity = veh
+            local trailer = GetVehicleTrailerVehicle(veh)
+            if trailer and trailer ~= 0 and DoesEntityExist(trailer) then
+                entity = trailer
+            end
+        end
+
+        local _, colorR, colorG, colorB = QuestPlacementDockColor(
+            zone, GetEntityCoords(entity), GetEntityHeading(entity))
+        DrawDockMarker(zone, colorR, colorG, colorB)
+
+        ::dock_draw_end::
     end
 end)
 
@@ -322,7 +517,7 @@ RegisterNetEvent('quest:client:clearAllNodes', function(data)
     end
 end)
 
-print('[quest-entity-placement-client] ✅ v0.10: placement 节点 (GPS+Checkpoint+货柜坐标判定) 已就绪')
+print('[quest-entity-placement-client] ✅ v0.11: placement 节点 (GPS+旋转矩形泊位+三色判定) 已就绪')
 
 -- ==============================================================
 -- 🔬 /testplacement — 可视化预览命令

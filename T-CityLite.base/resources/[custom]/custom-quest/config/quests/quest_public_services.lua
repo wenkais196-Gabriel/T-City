@@ -12,10 +12,15 @@
 
 return {
     -- ==========================================================
-    -- 任务 1：出租车司机 (Taxi)
+    -- 任务 1：出租车司机 (Taxi) —— 旧壳，已下架
     -- ==========================================================
+    -- S4 / #480 起由 config/quests/taxi_shift.lua 的正式班次取代：
+    -- 乘客是另一个在线玩家，里程由服务端采样，车费按 6 行账单结算。
+    -- 旧壳保留在这里（deprecated = true，不进 catalog）：quest_econ 的受闸清单
+    -- 仍以它为低技能带的基准，删掉会让 test_quest_wiring 解析不到 taxi_fare。
     {
         id = 'taxi_fare',
+        deprecated = true,
         title = '出租车载客',
         description = '驾驶出租车前往接客点，将乘客安全送达目的地。',
         category = 'civilian',
@@ -81,10 +86,17 @@ return {
     },
 
     -- ==========================================================
-    -- 任务 2：公交司机 (Bus)
+    -- 任务 2：公交司机 (Bus) —— 旧壳，已下架（S5 / #553）
     -- ==========================================================
+    -- 由 config/quests/quest_bus.lua 的两条环线（bus_v1_city / bus_v2_west）取代：有班次车、押金、
+    -- 到站判定（停稳 + ≤10 m + 停靠 3 s）、准点率与 6 行账单。
+    -- 2026-12-07 真机：它当时**没有** deprecated 标记，所以还挂在手机任务板上，
+    -- 玩家接了它 → 没有班次车（旧壳本来就要自己找一辆 bus 停在 (430,-650)）→
+    -- 报「接任务后没有生成公交车」。留着只为 quest_econ 的低技能基准，
+    -- 用 deprecated = true 让它彻底离开 catalog。
     {
         id = 'bus_route',
+        deprecated = true,
         title = '公交线路运营',
         description = '驾驶公交沿指定线路运行，在公交站打卡上下客。',
         category = 'civilian',
@@ -232,10 +244,13 @@ return {
     },
 
     -- ==========================================================
-    -- 任务 4：环卫工人 (Garbage)
+    -- 任务 4：环卫工人 (Garbage) —— 旧壳，已下架（S2 / #477）
     -- ==========================================================
+    -- 由 garbage_v1_city / district / full 取代（按件产出 metalscrap/glass + 废料变现）。
+    -- 与 taxi_fare / bus_route 同样保留做 quest_econ 的低技能基准。
     {
         id = 'garbage_collection',
+        deprecated = true,
         title = '垃圾收集',
         description = '驾驶垃圾车沿收运路线收集垃圾袋。',
         category = 'civilian',

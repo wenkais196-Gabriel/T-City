@@ -112,7 +112,14 @@ PoliceEvidenceWriter = { Register = insertEvidence, Chain = chain }
 
 function EV.Register(source, params)
     local actor = pd(source)
-    local allowed, reason = PolicePolicy.Can(actor, 'evidence.register')
+    -- S6：证据一般挂在案件/现场上；有 subject_citizenid 时按目标坐标判辖区。
+    local targetData = nil
+    if type(params) == 'table' and type(params.subject_citizenid) == 'string'
+        and params.subject_citizenid ~= '' then
+        local targetPlayer = QBCore.Functions.GetPlayerByCitizenId(params.subject_citizenid)
+        targetData = targetPlayer and targetPlayer.PlayerData or nil
+    end
+    local allowed, reason = PolicePolicy.Can(actor, 'evidence.register', targetData)
     if not allowed then return false, reason end
 
     local result, why = insertEvidence(actor.citizenid, params)

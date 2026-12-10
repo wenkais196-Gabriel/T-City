@@ -30,10 +30,13 @@ local PendingRefunds = {}
 
 --- 计算账单：超过免租期才开始计费，按「满分钟」向上取整，封顶 max_minutes。
 --- 用向上取整是因为玩家侧体验：59 秒按 1 分钟算，比按 0 分钟算更不容易被钻空子。
+--- `reason == 'timeout'` 是唯一改变结算口径的分支：到期没收时不再按分钟计租，
+--- 押金全额抵扣租金（refund = 0）；returned / abandoned / failed / dropped 保持原算法。
 ---@param session table 会话（含 startedAt / deposit / ratePerMin / graceSec / maxMinutes）
 ---@param now number 当前时间（os.time）
+---@param reason string|nil 关闭原因；缺省按 'returned' 处理
 ---@return RentalReceipt
-function QuestRental.ComputeReceipt(session, now)
+function QuestRental.ComputeReceipt(session, now, reason)
     local elapsed = math.max(0, (now or os.time()) - (session.startedAt or 0))
     local grace = tonumber(session.graceSec) or 0
     local billable = math.max(0, elapsed - grace)
@@ -44,9 +47,14 @@ function QuestRental.ComputeReceipt(session, now)
         minutes = maxMinutes
         capped = true
     end
+    local deposit = tonumber(session.deposit) or 0
+    -- 到期没收：押金全部算作租金，退款 0。金额上限由开租时的押金决定，
+    -- 不读分钟租金，避免「超时反而只扣 20 分钟租金」。
+    if reason == 'timeout' then
+        return { minutes = minutes, rent = deposit, refund = 0, capped = true }
+    end
     local rate = tonumber(session.ratePerMin) or 0
     local rent = minutes * rate
-    local deposit = tonumber(session.deposit) or 0
     -- 押金不足抵扣租金时退款为 0，绝不倒扣玩家余额（差额由调用方决定是否追缴）
     local refund = math.max(0, deposit - rent)
     return { minutes = minutes, rent = rent, refund = refund, capped = capped }
@@ -145,6 +153,17 @@ function QuestRental.Open(player, questId, nodeId, cfg)
         return false, 'journal_unavailable'
     end
 
+    -- 到期定时器（#509）：到 max_minutes 强制收摊。一次性 SetTimeout，不新开
+    -- while true 轮询；回调会重新校验「会话还在且还是这一班」（questId + startedAt），
+    -- 玩家提前还车 / 放弃 / 换任务时不会误杀。
+    if session.maxMinutes > 0 and SetTimeout then
+        local expiringPlayer = player
+        local expiringStartedAt = session.startedAt
+        SetTimeout(session.maxMinutes * 60000, function()
+            QuestRental.HandleTimeout(expiringPlayer, questId, expiringStartedAt)
+        end)
+    end
+
     return true, session
 end
 
@@ -174,7 +193,7 @@ function QuestRental.Close(player, reason, now, questId)
         return true, { refund = 0, rent = 0, minutes = 0, idempotent = true, reason = 'quest_mismatch' }
     end
 
-    local receipt = QuestRental.ComputeReceipt(session, now or os.time())
+    local receipt = QuestRental.ComputeReceipt(session, now or os.time(), reason)
     if receipt.refund > 0 then
         player.Functions.AddMoney('bank', receipt.refund, 'quest-rental-refund')
     end
@@ -203,6 +222,66 @@ function QuestRental.Close(player, reason, now, questId)
         -- Session 关闭后被清掉，所以这里必须往外带一份（quest_manager 的 runToken 依赖它）。
         startedAt = session.startedAt,
     }
+end
+
+--- 到期回调（#509）：到 max_minutes 强制收摊 —— 押金全额没收、任务失败、照常出账单。
+--- 幂等 + 防误杀：只有「会话还在、且就是排定时捕获的那一班」才结算。
+--- 玩家已经还车（returned）/ 放弃 / 断线 / 换任务时，这里只返回幂等结果，
+--- 不扣钱、不失败任务（旧定时器不能误杀新会话）。
+--- 必须先 Close('timeout') 再 FailQuest：FailQuest 内部也会关租，
+--- 顺序反了会按 'failed' 结算，押金会退回去，超时没收就不成立。
+---@param player table
+---@param questId string
+---@param startedAt number|nil 排定时捕获的会话起点；nil 时只按 questId 比对
+---@param now number|nil
+---@return boolean ok
+---@return table result QuestRental.Close 的 receipt（未结算时 idempotent = true）
+function QuestRental.HandleTimeout(player, questId, startedAt, now)
+    if type(player) ~= 'table' or type(player.PlayerData) ~= 'table' then
+        return false, { reason = 'no_player' }
+    end
+    local citizenid = player.PlayerData.citizenid
+    local session = Sessions[citizenid]
+    if not session
+        or (questId and session.questId ~= questId)
+        or (startedAt and session.startedAt ~= startedAt) then
+        return true, { refund = 0, rent = 0, minutes = 0, idempotent = true, reason = 'timeout' }
+    end
+
+    local ok, receipt = QuestRental.Close(player, 'timeout', now or os.time(), questId)
+    if not ok or type(receipt) ~= 'table' or receipt.idempotent then
+        return ok, receipt
+    end
+
+    print(('[vendor] 超时收摊 %s | %s | 押金=$%s 租金=$%s 退款=$%s'):format(
+        tostring(citizenid), tostring(questId), tostring(session.deposit),
+        tostring(receipt.rent), tostring(receipt.refund)))
+
+    -- 摊位会话 + 摊位/推车实体回收：与 quest_manager.closeVendorFor / closeBoothFor
+    -- 同一顺序、同一套公开 API（CloseFor → TakeLastSummary 兜底 → RemoveBooth）。
+    -- 先取汇总，账单的售出 / 成品 / 原料行才不会因为 FailQuest 再关一次而丢。
+    local vendorSummary = nil
+    if type(QuestVendorBridge) == 'table' and type(QuestVendorBridge.CloseFor) == 'function' then
+        local okClose, summary = pcall(QuestVendorBridge.CloseFor, citizenid, questId, 'timeout')
+        if okClose then vendorSummary = summary end
+        if not vendorSummary and type(QuestVendorBridge.TakeLastSummary) == 'function' then
+            local okCached, cached = pcall(QuestVendorBridge.TakeLastSummary, citizenid, questId)
+            if okCached then vendorSummary = cached end
+        end
+    end
+    if type(QuestBooth) == 'table' and type(QuestBooth.RemoveBooth) == 'function' then
+        pcall(QuestBooth.RemoveBooth, citizenid, questId, 'timeout')
+    end
+
+    -- 任务失败 + 照常发 6 行账单（FailQuest 内部的关租/关摊此时都已幂等）。
+    local source = tonumber(player.PlayerData.source)
+    if source and type(QuestManager) == 'table' and type(QuestManager.FailQuest) == 'function' then
+        QuestManager.FailQuest(source, questId, 'rental_timeout')
+        if type(QuestManager.IssueRentalTimeoutReceipt) == 'function' then
+            QuestManager.IssueRentalTimeoutReceipt(source, citizenid, questId, receipt, vendorSummary)
+        end
+    end
+    return true, receipt
 end
 
 --- 断线时关租：此刻玩家实体已经不可用，**不能**直接 AddMoney（会写到已销毁的 Player 上）。

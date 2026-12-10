@@ -21,6 +21,9 @@ __state = {
     arc_enabled = true,
     story_missing = false,
     metadata = {},
+    -- 活跃任务列表 + 模拟的 DB 读次数（QuestManager 的两个入口在生产里都同步读库）
+    active_list = {},
+    db_reads = 0,
 }
 
 exports = setmetatable({}, {
@@ -66,23 +69,49 @@ QBCore = {
     },
 }
 
-QuestManager = { IsQuestActive = function(_, _) return __state.active end }
+-- QuestManager 的两个查询入口在生产中都同步读 player_quests；这里各计一次 DB 读。
+-- IsQuestActive 计 1（它内部就是一次 GetActiveQuests → 一条 SQL，不要重复计成 2）。
+QuestManager = {
+    GetActiveQuests = function(_, _)
+        __state.db_reads = __state.db_reads + 1
+        return __state.active_list
+    end,
+    IsQuestActive = function(_, _, questId)
+        __state.db_reads = __state.db_reads + 1
+        for _, quest in ipairs(__state.active_list or {}) do
+            if quest.quest_id == questId then return true end
+        end
+        return __state.active
+    end,
+}
 QuestCooldown = { IsOnCooldown = function(_, _) return __state.on_cooldown, __state.remaining end }
 
-QuestRegistry = {
-    GetCategorizedList = function()
-        return {
-            civilian = {
-                { id = 'q_free', title = 'free quest', description = 'd', category = 'civilian', level = 1 },
-                { id = 'q_cop', title = 'needs police', description = 'd', category = 'civilian', level = 2 },
-            },
+-- 目录刻意放大到 12 条：List 逐条 Evaluate 时的 N+1 才能被计数抓出来（1 条看不见）。
+local BULK_COUNT = 10
+local function catalog()
+    local civilian = {
+        { id = 'q_free', title = 'free quest', description = 'd', category = 'civilian', level = 1 },
+        { id = 'q_cop', title = 'needs police', description = 'd', category = 'civilian', level = 2 },
+    }
+    for index = 1, BULK_COUNT do
+        civilian[#civilian + 1] = {
+            id = 'q_bulk_' .. index,
+            title = 'bulk quest ' .. index,
+            description = 'd',
+            category = 'civilian',
+            level = 1,
         }
-    end,
+    end
+    return { civilian = civilian }
+end
+
+QuestRegistry = {
+    GetCategorizedList = catalog,
     GetTemplate = function(questId)
         if questId == 'q_cop' then
             return { id = 'q_cop', title = 'needs police', conditions = { min_police = 2, cooldown_hours = 3 } }
         end
-        return { id = 'q_free', title = 'free quest', conditions = {} }
+        return { id = questId, title = 'free quest', conditions = {} }
     end,
 }
 
@@ -102,6 +131,8 @@ local function reset()
     __state.arc_enabled = true
     __state.story_missing = false
     __state.metadata = {}
+    __state.active_list = {}
+    __state.db_reads = 0
 end
 
 -- 1. all conditions met
@@ -243,5 +274,22 @@ for _, req in ipairs(req18 or {}) do
     if req.kind == 'tags' and req.met == true then rankMetText = req.text end
 end
 emit('rep_rank_ok', ok18 == true, tostring(#(req18 or {})), rankMetText)
+
+-- 17. N+1 回归：一次 List 只允许 1 次 DB 读（12 条目录逐条查 = 12 次）
+reset()
+__state.active_list = {
+    { quest_id = 'q_cop', status = 'in_progress', current_step = 's1' },
+}
+__state.db_reads = 0
+local listN = QuestAvailability.List(1)
+local copFromSet = false
+for _, row in ipairs(listN or {}) do
+    if row.id == 'q_cop' then
+        copFromSet = (row.available == false and row.reason == 'active')
+    end
+end
+-- 次数放 msg（code 留给原因码），测试/报告都直接读这个数字
+emit('list_db_reads', __state.db_reads == 1, nil, tostring(__state.db_reads))
+emit('list_active_from_set', copFromSet, nil)
 
 print(table.concat(__cases, "\n"))

@@ -34,6 +34,15 @@
     master: '大师',
   };
 
+  const TAXI_PHASE_LABELS: Record<string, string> = {
+    requested: '等待司机接单',
+    accepted: '司机已接单',
+    arrived: '司机已到达',
+    on_trip: '行程中',
+    completed: '行程已结束',
+    cancelled: '行程已取消',
+  };
+
   const NEXT_RANK_LABELS: Record<string, string> = {
     apprentice: '熟练',
     journeyman: '专家',
@@ -64,6 +73,42 @@
   );
   const isProfessional = $derived(profile?.professional === true);
 
+  // S6d：分档合同（冷链 / 危险品 / 黑市）的服务端档位投影。
+  // UI 不自己算阈值，只渲染 required/required_rep/remaining/unlocked。
+  type ContractTier = {
+    required?: string;
+    required_label?: string;
+    required_rep?: number;
+    current?: string;
+    current_label?: string;
+    rep?: number;
+    remaining?: number;
+    unlocked?: boolean;
+    multiplier?: number;
+    text?: string;
+  };
+  type TruckerContract = {
+    id?: string;
+    title?: string;
+    tier?: string;
+    tier_label?: string;
+    required_rep?: number;
+    unlocked?: boolean;
+    remaining?: number;
+  };
+  type TruckerTier = {
+    job?: string;
+    rank?: string;
+    rank_label?: string;
+    rep?: number;
+    multiplier?: number;
+    next_rank?: string;
+    next_rank_label?: string;
+    next_threshold?: number | null;
+    remaining?: number;
+    contracts?: TruckerContract[];
+    unlocked_contracts?: string[];
+  };
   type Row = {
     id: string;
     title?: string;
@@ -71,11 +116,15 @@
     category?: string;
     level?: number;
     available?: boolean;
+    /** 服务端标记：该模板带物流货单，接单页显示保险开关 */
+    insurance_available?: boolean;
     reason?: string;
     reason_text?: string;
     remaining_minutes?: number;
     /** 服务端算好的需求清单：每一条都带"满足没有"，UI 只负责显示 */
     requirements?: { kind?: string; text?: string; met?: boolean }[];
+    /** S6d：分档合同的档位信息（未达档位也要显示，不许隐藏） */
+    contract_tier?: ContractTier | null;
   };
   type ActiveRow = {
     quest_id: string;
@@ -112,6 +161,13 @@
     context?: ReceiptContext;
     replayed?: boolean;
   };
+  // 出租车状态由 custom-quest 的 TaxiStatus 导出计算；前端只显示，不自己判断在班。
+  type TaxiOffer = { trip_id?: string; distance_m?: number; passenger_name?: string };
+  type TaxiTripPhase = { trip_id?: string; phase?: string };
+  type TaxiStatus = {
+    driver?: { on_shift?: boolean; trip_id?: string; phase?: string; offer?: TaxiOffer };
+    passenger?: TaxiTripPhase;
+  };
 
   let tab: 'available' | 'active' | 'settled' = $state('available');
   // 'stack'=单列（手机，行为与改造前一致）；'grid'=两栏（平板）
@@ -122,17 +178,55 @@
   let active: ActiveRow[] = $state([]);
   let receipts: Receipt[] = $state([]);
   let receiptsError = $state('');
+  let taxiStatus: TaxiStatus = $state({});
+  let taxiBusy = $state(false);
+  // S6d：货运身份档案（可接合同 / 下一档差额）。服务端 GetTruckerTier 的只读投影；
+  // 初次渲染用手机数据里的快照兜底，进任务页后由 quests/trucker 查询刷新。
+  let truckerTier = $state<TruckerTier | null>(null);
+  const trucker = $derived(
+    truckerTier ?? (($playerData?.career?.trucker_tier as TruckerTier | undefined) ?? null),
+  );
+  const unlockedContractNames = $derived(
+    (trucker?.contracts ?? [])
+      .filter((contract) => contract.unlocked === true)
+      .map((contract) => contract.title ?? contract.id ?? '')
+      .filter((name) => name !== ''),
+  );
+  const truckerNextDeficit = $derived.by(() => {
+    if (!trucker || trucker.next_threshold === null || trucker.next_threshold === undefined) return null;
+    const remaining = Number(trucker.remaining);
+    if (Number.isFinite(remaining)) return Math.max(0, Math.ceil(remaining));
+    return Math.max(0, Math.ceil(Number(trucker.next_threshold) - Number(trucker.rep ?? 0)));
+  });
   // 手机上展开的是 list 内联账单卡（detail pane 在手机上不渲染）。
   let expandedReceiptId = $state<string | null>(null);
   let loading = $state(false);
   let error = $state('');
   let feedback = $state('');
   let busyId: string | null = $state(null);
+  // S6c：物流任务的保险勾选（quest id → 是否勾选）。服务端只认显式 true；
+  // 保费/理赔口径全在服务端，前端这里只负责把选择带上去。
+  let insuranceChoice = $state<Record<string, boolean>>({});
 
   // 只认明确可接的：进行中的任务没有 available 字段，宽松判断会把它当可接（右栏就长出"接取"按钮）。
   const canAccept = (row: Row) => row.available === true;
   // 不可接的整行不摆出来（4615b03），但需求仍逐条摊在可接的任务上（绿勾 = 你满足了）。
   const acceptable = $derived(rows.filter(canAccept));
+  // S6d：分档合同未达档位时**不隐藏** —— 单独一栏灰显并写明差额 rep。
+  // 只收「档位没解锁」的行；因冷却/进行中等其它原因不可接的仍按旧口径不摆出来。
+  const lockedContracts = $derived(
+    rows.filter(
+      (row) => row.available !== true && row.contract_tier != null && row.contract_tier.unlocked !== true,
+    ),
+  );
+  const taxiOnShift = $derived(taxiStatus.driver?.on_shift === true);
+  const taxiOffer = $derived(taxiStatus.driver?.offer as TaxiOffer | undefined);
+  const taxiDriverActive = $derived(
+    typeof taxiStatus.driver?.trip_id === 'string' && taxiStatus.driver.trip_id !== '',
+  );
+  const taxiPassengerActive = $derived(
+    typeof taxiStatus.passenger?.trip_id === 'string' && taxiStatus.passenger.trip_id !== '',
+  );
   // 可发现性：告诉玩家"还有内容，只是条件没满足"，而不是让他面对一片空白。
   const blockedCount = $derived(rows.length - acceptable.length);
 
@@ -143,6 +237,8 @@
     sold: '售出收入',
     leftover: '成品回收',
     raw: '原料回收',
+    overload_fine: '超载罚款',
+    insurance: '保险费',
     tax: '税',
   };
 
@@ -248,10 +344,12 @@
   async function refresh() {
     loading = true;
     error = '';
-    const [list, running, bills] = await Promise.all([
+    const [list, running, bills, taxi, tier] = await Promise.all([
       queryApp('quests', 'list'),
       queryApp('quests', 'active'),
       queryApp('quests', 'receipts'),
+      queryApp('quests', 'taxi'),
+      queryApp('quests', 'trucker'),
     ]);
     if (list && list.success && list.data && Array.isArray(list.data.rows)) {
       rows = list.data.rows as Row[];
@@ -272,15 +370,42 @@
       receipts = [];
       receiptsError = (bills && bills.error) || 'receipt_unavailable';
     }
+    taxiStatus = taxi && taxi.success && taxi.data ? (taxi.data as TaxiStatus) : {};
+    const tierData = tier && tier.success ? (tier.data as TruckerTier | undefined) : undefined;
+    truckerTier = tierData && typeof tierData.rank === 'string' ? tierData : null;
     loading = false;
+  }
+
+  // 出租车动作：服务端仍是唯一权威（在班/派单/付款都在 custom-quest 里判定）。
+  async function taxiAction(kind: 'request' | 'accept' | 'cancel', tripId?: string) {
+    if (taxiBusy) return;
+    taxiBusy = true;
+    feedback = '';
+    const params = tripId ? { trip_id: tripId } : {};
+    const res = await appAction('quests', `taxi_${kind}`, params);
+    if (res && res.success) {
+      feedback =
+        kind === 'request' ? '已叫车，等待司机接单' : kind === 'accept' ? '已接单，去接客吧' : '已取消';
+      await refresh();
+    } else {
+      const detail = (res && (res.detail || res.error)) || 'unknown';
+      feedback = `出租车操作失败：${detail}`;
+    }
+    taxiBusy = false;
+  }
+
+  function setInsurance(id: string, checked: boolean) {
+    insuranceChoice[id] = checked;
   }
 
   async function accept(id: string) {
     busyId = id;
     feedback = '';
-    const res = await appAction('quests', 'accept', { quest_id: id });
+    // 保险开关只对物流任务显示；其它任务不发这个字段，服务端也不会记。
+    const insured = insuranceChoice[id] === true;
+    const res = await appAction('quests', 'accept', { quest_id: id, insured });
     if (res && res.success) {
-      feedback = '已接取，打开地图看目标';
+      feedback = insured ? '已接取（含货损保险），打开地图看目标' : '已接取，打开地图看目标';
       await refresh();
     } else {
       const detail = (res && (res.detail || res.error)) || 'unknown';
@@ -293,8 +418,17 @@
     busyId = id;
     feedback = '';
     const res = await appAction('quests', 'abandon', { quest_id: id });
-    feedback = res && res.success ? '已放弃' : `取消失败：${(res && (res.detail || res.error)) || 'unknown'}`;
-    if (res && res.success) await refresh();
+    if (res && res.success) {
+      feedback = '已放弃';
+      await refresh();
+    } else if (res && (res.error === 'not_active' || res.error === 'not_found')) {
+      // 服务端按 player_quests 行判定：行已经结束（完成/失败/放弃）或根本不存在。
+      // 这不是"操作失败"，把话说清楚，并刷新一次让列表回到 DB 真相。
+      feedback = res.error === 'not_found' ? '任务不存在' : '任务已结束';
+      await refresh();
+    } else {
+      feedback = `取消失败：${(res && (res.detail || res.error)) || 'unknown'}`;
+    }
     busyId = null;
   }
 
@@ -403,6 +537,62 @@
         已达最高档位（大师）
       {/if}
     </div>
+    <!-- S6d：货运身份与「可接合同」——档位已解锁的合同名 + 下一档差额 rep。
+         数据来自服务端 GetTruckerTier；前端只渲染，不算阈值。 -->
+    {#if trucker}
+      <div class="profile-contracts">
+        <span class="contracts-label">可接合同：</span>
+        {#if unlockedContractNames.length > 0}
+          <span class="contracts-names">{unlockedContractNames.join('、')}</span>
+        {:else}
+          <span class="contracts-names muted">暂无（先攒货运声望）</span>
+        {/if}
+        {#if truckerNextDeficit !== null}
+          <span class="contracts-next">
+            距下一档（{trucker.next_rank_label} {trucker.next_threshold}）还差 {truckerNextDeficit} rep
+          </span>
+        {:else}
+          <span class="contracts-next">已达最高档位（资深）</span>
+        {/if}
+      </div>
+    {/if}
+  </section>
+
+  <!-- 出租车卡片：叫车（乘客）/ 接单（司机，仅在班时可见）。不是新 App，就在任务页里。 -->
+  <section class="taxi-card" aria-label="出租车">
+    <div class="taxi-head">
+      <strong>🚕 出租车</strong>
+      <span class="chip">
+        {taxiDriverActive ? '司机行程中' : taxiOnShift ? '司机在班' : taxiPassengerActive ? '叫车中' : '可叫车'}
+      </span>
+    </div>
+    <p class="taxi-sub">
+      {#if taxiDriverActive}
+        载客中 · {TAXI_PHASE_LABELS[taxiStatus.driver?.phase ?? ''] ?? '行程进行中'}
+      {:else if taxiOnShift}
+        {taxiOffer ? `新单 · 距离 ${taxiOffer.distance_m ?? 0} m` : '在班 · 等待派单'}
+      {:else if taxiPassengerActive}
+        {TAXI_PHASE_LABELS[taxiStatus.passenger?.phase ?? ''] ?? '行程进行中'}
+      {:else}
+        呼叫一位在线出租车司机
+      {/if}
+    </p>
+    <div class="taxi-actions">
+      {#if taxiDriverActive}
+        <button class="ghost" onclick={() => taxiAction('cancel', taxiStatus.driver?.trip_id)}
+                disabled={taxiBusy}>取消行程</button>
+      {:else if taxiOnShift}
+        <button class="primary" onclick={() => taxiAction('accept', taxiOffer?.trip_id)}
+                disabled={taxiBusy || !taxiOffer}>
+          {taxiOffer ? '接单' : '等待派单'}
+        </button>
+      {:else if taxiPassengerActive}
+        <button class="ghost" onclick={() => taxiAction('cancel', taxiStatus.passenger?.trip_id)}
+                disabled={taxiBusy}>取消叫车</button>
+      {:else}
+        <button class="primary" onclick={() => taxiAction('request')} disabled={taxiBusy}>叫车</button>
+      {/if}
+    </div>
   </section>
 
   <div class="tabs">
@@ -423,7 +613,7 @@
         {#if loading}
           <p class="empty">加载中…</p>
         {:else if tab === 'available'}
-          {#if acceptable.length === 0}
+          {#if acceptable.length === 0 && lockedContracts.length === 0}
             <p class="empty">现在没有能接的任务 —— 换个身份、换个时间段再来看看</p>
           {:else}
             <ul class="list">
@@ -445,19 +635,50 @@
                       {/each}
                     </ul>
                   {/if}
+                  {#if row.insurance_available === true}
+                    <label class="insurance-opt">
+                      <input type="checkbox" checked={insuranceChoice[row.id] === true}
+                             onchange={(event) => setInsurance(row.id, event.currentTarget.checked)} />
+                      <span>货损保险：运费 8%，货损扣减减半</span>
+                    </label>
+                  {/if}
                   <button class="primary" onclick={() => accept(row.id)} disabled={busyId === row.id}>
                     {busyId === row.id ? '接取中…' : '接取'}
                   </button>
                 </li>
               {/each}
             </ul>
+            {#if lockedContracts.length > 0}
+              <!-- S6d：未达档位的合同灰显 + 写明差额 rep（不是隐藏）。 -->
+              <p class="locked-title">未解锁合同</p>
+              <ul class="list locked-list">
+                {#each lockedContracts as row (row.id)}
+                  <li class="blocked">
+                    <div class="row-head">
+                      <strong>{row.title ?? row.id}</strong>
+                      <span class="chip">
+                        {row.contract_tier?.required_label ?? '档位'} {row.contract_tier?.required_rep ?? ''}
+                      </span>
+                    </div>
+                    {#if row.description}<p class="desc">{row.description}</p>{/if}
+                    <p class="reason">
+                      需 {row.contract_tier?.required_label ?? ''} 档
+                      （rep {row.contract_tier?.required_rep ?? 0}），
+                      当前 rep {row.contract_tier?.rep ?? 0}，
+                      还差 {row.contract_tier?.remaining ?? 0} rep
+                    </p>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
           {/if}
         {:else if tab === 'settled'}
           {#if receiptsErrorText}
             <p class="err">{receiptsErrorText}</p>
-          {:else if receipts.length === 0}
+          {:else if receipts.length === 0 && !receiptsError}
             <p class="empty">还没有已结算的班次</p>
             <p class="empty-sub">收摊结算后，这里会留下一张本班账单。</p>
+            <p class="empty-sub">账单仅保留本次服务器运行期间的最近 5 单</p>
           {:else}
             <ul class="list receipts-list">
               {#each receipts as receipt, index (`${receiptKey(receipt)}#${index}`)}
@@ -523,6 +744,13 @@
               {/each}
             </ul>
           {/if}
+          {#if selectedAvailable.insurance_available === true}
+            <label class="insurance-opt">
+              <input type="checkbox" checked={insuranceChoice[selectedAvailable.id] === true}
+                     onchange={(event) => setInsurance(selectedAvailable.id, event.currentTarget.checked)} />
+              <span>货损保险：运费 8%，货损扣减减半</span>
+            </label>
+          {/if}
           <button class="primary" onclick={() => accept(selectedAvailable.id)}
                   disabled={busyId === selectedAvailable.id}>
             {busyId === selectedAvailable.id ? '接取中…' : '接取'}
@@ -574,6 +802,21 @@
   .pro-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: rgba(34,197,94,.16); color: #86efac; }
   .profile-rep { margin-left: auto; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .profile-next { font-size: 10.5px; opacity: 0.7; }
+  .profile-contracts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px;
+    font-size: 10.5px; line-height: 1.5; }
+  .contracts-label { opacity: 0.7; }
+  .contracts-names { color: #bfdbfe; }
+  .contracts-names.muted { color: #9ca3af; }
+  .contracts-next { margin-left: auto; opacity: 0.7; }
+  .locked-title { margin: 10px 0 0; font-size: 11px; opacity: 0.65; }
+  .locked-list li.blocked { opacity: 0.55; filter: grayscale(1); cursor: default; }
+  .locked-list .reason { margin-top: 4px; }
+  .taxi-card { background: rgba(251,191,36,.07); border: 1px solid rgba(251,191,36,.22);
+    border-radius: 10px; padding: 9px 10px; margin-bottom: 8px; }
+  .taxi-head { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .taxi-sub { font-size: 11px; opacity: 0.75; margin: 5px 0 7px; line-height: 1.4; }
+  .taxi-actions { display: flex; gap: 6px; }
+  .taxi-actions button { flex: 1; }
   .tabs { display: flex; gap: 6px; margin: 8px 0 12px; }
   .tabs button { flex: 1; font-size: 12px; padding: 7px 0; border-radius: 9px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.04); color: inherit; }
   .tabs button.active { background: rgba(37,99,235,.35); border-color: rgba(37,99,235,.6); }
@@ -588,6 +831,9 @@
   .reqs { list-style: none; margin: 6px 0 8px; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 6px; }
   .req { font-size: 10px; padding: 2px 7px; border-radius: 6px; background: rgba(34,197,94,.14); color: #86efac; }
   .req.unmet { background: rgba(239,68,68,.16); color: #fca5a5; }
+  .insurance-opt { display: flex; align-items: center; gap: 6px; margin: 2px 0 8px;
+    font-size: 11px; opacity: 0.85; cursor: pointer; }
+  .insurance-opt input { accent-color: #2563eb; }
   .primary { border: 0; border-radius: 9px; padding: 7px 14px; background: #2563eb; color: #fff; font-size: 12px; }
   .primary:disabled { opacity: 0.55; }
   .ghost { border: 1px solid rgba(255,255,255,.2); border-radius: 9px; padding: 6px 12px; background: transparent; color: inherit; font-size: 12px; }

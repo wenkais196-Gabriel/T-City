@@ -280,6 +280,7 @@ RegisterNetEvent(Config.Quest.Events.QUEST_COMPLETED, function(data)
     activeNode = nil
     ClearBlip()
     ClearZone()
+    TriggerEvent('quest:client:clearAllNodes')   -- 其它节点模块（公交站内提示等）一起收尾
     CheckpointManager.Clear()  -- v0.11
     activeQuest = nil
     -- J-3：完成回执由服务端发，客户端只清理状态
@@ -293,6 +294,7 @@ RegisterNetEvent(Config.Quest.Events.QUEST_FAILED, function(data)
     activeNode = nil
     ClearBlip()
     ClearZone()
+    TriggerEvent('quest:client:clearAllNodes')   -- 其它节点模块（公交站内提示等）一起收尾
     CheckpointManager.Clear()  -- v0.11
     activeQuest = nil
     -- J-3：失败由服务端 FailQuest 统一发（带中文原因），客户端只清理状态
@@ -306,6 +308,7 @@ RegisterNetEvent(Config.Quest.Events.QUEST_ABANDONED, function(data)
     activeNode = nil
     ClearBlip()
     ClearZone()
+    TriggerEvent('quest:client:clearAllNodes')   -- 其它节点模块（公交站内提示等）一起收尾
     CheckpointManager.Clear()  -- v0.11
     activeQuest = nil
     QBCore.Functions.Notify('Quest abandoned', 'primary')

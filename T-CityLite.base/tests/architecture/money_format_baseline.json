@@ -1,8 +1,5 @@
 {
   "$comment": "金额格式化债：`$` 紧跟 `%d` 的字面量基线。只允许减少，不允许增加；修好一处就同步删一条（双向相等，删多了也会红）。",
-  "owner": "hermes",
-  "expires": "2027-03-31",
-  "total": 59,
   "entries": {
     "[custom]/custom-police/server/citations.lua\u0000'$%d %s'": 1,
     "[custom]/custom-police/server/p1.lua\u0000'$%d — %s（罚单 #%d，警官 %s）'": 1,
@@ -17,10 +14,6 @@
     "[standalone]/core-framework/services/economy_service.lua\u0000'**%s** (%s) | +$%d (%s) | Scale: %.2fx'": 1,
     "[standalone]/core-framework/services/security_service.lua\u0000'Single %s change ($%d) exceeds max ($%d)'": 1,
     "[system]/core_economy/server/main.lua\u0000'Large reward: $%d via %s (mult=%.2f)'": 1,
-    "[system]/economy-dashboard/server/main.lua\u0000'  %d. %s — %d × ($%d)'": 1,
-    "[system]/economy-dashboard/server/main.lua\u0000'%d. %s — %d completions ($%d total)'": 1,
-    "[system]/economy-dashboard/server/main.lua\u0000'[Dashboard] 📊 Hourly snapshot #%d | In: $%d | Out: $%d | Sink: $%d'": 1,
-    "[system]/economy-dashboard/server/main.lua\u0000'💰 Cash Flow: In $%d | Out $%d | Net $%d | Sink %.1f%%'": 1,
     "[system]/production-freeze/locales/locales.lua\u0000'%s price set to $%d'": 1,
     "[system]/production-freeze/locales/locales.lua\u0000'%s repaired to full durability for $%d'": 1,
     "[system]/production-freeze/locales/locales.lua\u0000'%s 价格已设为 $%d'": 1,
@@ -63,5 +56,8 @@
     "[system]/production-freeze/locales/locales_scan.lua\u0000'Minimum laundering amount: $%d'": 1,
     "[system]/production-freeze/locales/locales_scan.lua\u0000'最低洗钱金额为 $%d'": 1,
     "[system]/production-freeze/locales/locales_scan.lua\u0000'洗钱成功！$%d 已转入银行（折旧率: %.0f%%，损失: $%d）'": 1
-  }
+  },
+  "expires": "2027-03-31",
+  "owner": "hermes",
+  "total": 55
 }

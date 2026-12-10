@@ -16,13 +16,19 @@ os = setmetatable({ time = function() return clock end, date = os.date }, { __in
 
 local state = {
     added = {},
-    removed = 0,
+    removed = {},       -- RemoveItem 回滚调用
+    refunded = {},      -- AddMoney 退款调用
     mails = {},
     jobs = {},
     money = {},
+    licenses = {},      -- GrantLicense 调用（不是玩家持证状态）
     players = {},
     notifications = {},
+    events = {},        -- 事件序列：money / add / license / refund / remove
     coords = nil,
+    refuseMoney = false,
+    addItemResult = nil,
+    grantResult = nil,
 }
 
 local function makePlayer(source, citizenid)
@@ -40,9 +46,15 @@ local function makePlayer(source, citizenid)
         SetMetaData = function(key, value) player.PlayerData.metadata[key] = value end,
         RemoveMoney = function(kind, amount)
             state.money[#state.money + 1] = { kind = kind, amount = amount }
+            state.events[#state.events + 1] = 'money'
+            if state.refuseMoney then return false end
             return true
         end,
-        AddMoney = function() return true end,
+        AddMoney = function(kind, amount, reason)
+            state.refunded[#state.refunded + 1] = { kind = kind, amount = amount, reason = reason }
+            state.events[#state.events + 1] = 'refund'
+            return true
+        end,
         SetJob = function(name, grade) state.jobs[#state.jobs + 1] = { name = name, grade = grade } end,
     }
     return player
@@ -94,6 +106,12 @@ SetTimeout = function() end
 Wait = function() end
 GetGameTimer = function() return clock end
 GetConvar = function(_, default) return default end
+local convars = { pilot_exam_required = 0 }
+GetConvarInt = function(name, default)
+    local value = convars[name]
+    if value == nil then return default end
+    return value
+end
 GetPlayerName = function(source) return 'player' .. tostring(source) end
 GetPlayerPed = function(source) return source end
 
@@ -127,16 +145,38 @@ exports = setmetatable({}, {
             return {
                 AddItem = function(_, src, item, amount)
                     state.added[#state.added + 1] = { src = src, item = item, amount = amount }
+                    state.events[#state.events + 1] = 'add'
                     return state.addItemResult ~= false
+                end,
+                RemoveItem = function(_, src, item, amount)
+                    state.removed[#state.removed + 1] = { src = src, item = item, amount = amount }
+                    state.events[#state.events + 1] = 'remove'
+                    return true
                 end,
             }
         end
         if name == 'custom-certificates' then
-            return { GrantLicense = function(_, src, kind)
-                state.licenses = state.licenses or {}
-                state.licenses[#state.licenses + 1] = { src = src, kind = kind }
-                return true, 'ok'
-            end }
+            return {
+                GetLicenseStatus = function(_, src, kind)
+                    local player = state.players[tonumber(src) or -1]
+                    if not player then return nil end
+                    -- 与 custom-certificates 的 GetProjectedStatus 一致：
+                    -- 没有行 = unclaimed（不是 nil）。
+                    local certStatus = player.PlayerData.metadata.cert_status
+                    return certStatus and certStatus[kind] or 'unclaimed'
+                end,
+                GrantLicense = function(_, src, kind)
+                    state.licenses[#state.licenses + 1] = { src = src, kind = kind }
+                    state.events[#state.events + 1] = 'license'
+                    if state.grantResult == false then return false, 'stub grant failed' end
+                    local player = state.players[tonumber(src) or -1]
+                    if player then
+                        player.PlayerData.metadata.cert_status[kind] = 'held'
+                        player.PlayerData.metadata.licences[kind] = true
+                    end
+                    return true, 'ok'
+                end,
+            }
         end
         if name == 'qb-phone' then
             return { sendNewMailToOffline = function(_, cid) state.mails[#state.mails + 1] = cid end }
@@ -227,6 +267,133 @@ state.coords = vec3(5000.0, 5000.0, 0.0)
 state.jobs = {}
 fireAs(1, 'qb-cityhall:server:ApplyJob', 'trucker', vec3(5000.0, 5000.0, 0.0))
 emit('APPLY_JOB_REMOTE_REJECTED', tostring(#state.jobs == 0))
+
+-- ── 5. 证件申领：先校验状态 → 扣费 → 发物 → 授权；任一步失败都回滚 ──
+local function resetCertScenario(certStatus, licences)
+    state.money = {}
+    state.licenses = {}
+    state.added = {}
+    state.refunded = {}
+    state.removed = {}
+    state.events = {}
+    state.refuseMoney = false
+    state.addItemResult = nil
+    state.grantResult = nil
+    state.players[1].PlayerData.items = {}
+    state.players[1].PlayerData.metadata.cert_status = certStatus or {}
+    state.players[1].PlayerData.metadata.licences = licences or {}
+end
+
+local function countEvents(name)
+    local n = 0
+    for _, ev in ipairs(state.events) do
+        if ev == name then n = n + 1 end
+    end
+    return n
+end
+
+emit('SCENARIO', 'cert-request-id')
+
+-- 1. 未持有 + 拒付：不能先授权，也不能发物
+resetCertScenario()
+state.refuseMoney = true
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('PILOT_NO_MONEY_NO_LICENCE',
+    tostring(#state.added == 0 and #state.licenses == 0 and #state.money == 1
+        and countEvents('refund') == 0 and countEvents('remove') == 0
+        and state.players[1].PlayerData.metadata.cert_status.pilot == nil))
+
+-- 2. 有钱：先扣费、再发物、最后只授权一次
+resetCertScenario()
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+local moneyAt, licenseAt = nil, nil
+for index, ev in ipairs(state.events) do
+    if ev == 'money' and not moneyAt then moneyAt = index end
+    if ev == 'license' and not licenseAt then licenseAt = index end
+end
+emit('PILOT_PAID_THEN_GRANTED_ONCE',
+    tostring(#state.money == 1 and #state.licenses == 1 and #state.added == 1
+        and moneyAt ~= nil and licenseAt ~= nil and moneyAt < licenseAt
+        and state.players[1].PlayerData.metadata.cert_status.pilot == 'held'))
+
+-- 3. 发物失败：退款一次，授权不调用
+resetCertScenario()
+state.addItemResult = false
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('PILOT_ADD_ITEM_FAIL_REFUNDED',
+    tostring(#state.refunded == 1 and #state.licenses == 0 and #state.removed == 0
+        and state.players[1].PlayerData.metadata.cert_status.pilot == nil))
+
+-- 4. 授权失败：退回物品 + 退款，状态不变
+resetCertScenario()
+state.grantResult = false
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('PILOT_GRANT_FAIL_ROLLED_BACK',
+    tostring(#state.licenses == 1 and #state.removed == 1 and #state.refunded == 1
+        and #state.money == 1 and state.removed[1].item == 'pilot_license'
+        and state.players[1].PlayerData.metadata.cert_status.pilot == nil))
+
+-- 5. revoked / suspended：扣费之前就拒绝，状态不变（吊销不可自助买回）
+resetCertScenario({ pilot = 'revoked' }, { pilot = false })
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('REVOKED_REJECTED_BEFORE_CHARGE',
+    tostring(#state.money == 0 and #state.licenses == 0 and #state.added == 0
+        and countEvents('refund') == 0 and countEvents('remove') == 0))
+emit('REVOKED_STILL_REVOKED',
+    tostring(state.players[1].PlayerData.metadata.cert_status.pilot == 'revoked'))
+
+resetCertScenario({ pilot = 'suspended' }, { pilot = false })
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('SUSPENDED_REJECTED_BEFORE_CHARGE',
+    tostring(#state.money == 0 and #state.licenses == 0 and #state.added == 0))
+emit('SUSPENDED_STILL_SUSPENDED',
+    tostring(state.players[1].PlayerData.metadata.cert_status.pilot == 'suspended'))
+
+-- 6. held 补办：发卡但不再授权（GrantLicense 对 held 必然 already_held）
+resetCertScenario({ pilot = 'held' }, { pilot = true })
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('HELD_REISSUE_NO_REGRANT',
+    tostring(#state.licenses == 0 and #state.added == 1 and #state.money == 1
+        and state.players[1].PlayerData.metadata.cert_status.pilot == 'held'))
+
+-- ── 7. S9b：pilot 首次申领的航校考试闸门 ──
+-- 默认 pilot_exam_required=0 完全保持现状；=1 时 unclaimed 在扣费之前拒绝。
+emit('SCENARIO', 'pilot-exam-gate')
+
+convars.pilot_exam_required = 0
+resetCertScenario()
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('CITYHALL_EXAM_FLAG_OFF_UNCLAIMED_ALLOWED',
+    tostring(#state.money == 1 and #state.added == 1 and #state.licenses == 1))
+
+convars.pilot_exam_required = 1
+resetCertScenario()
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+local examNotify = state.notifications[#state.notifications]
+emit('CITYHALL_EXAM_FLAG_ON_UNCLAIMED_BLOCKED',
+    tostring(#state.money == 0 and #state.added == 0 and #state.licenses == 0
+        and countEvents('refund') == 0 and countEvents('remove') == 0))
+emit('CITYHALL_EXAM_FLAG_ON_NOTIFY_HAS_FLIGHT_SCHOOL',
+    tostring(examNotify ~= nil and examNotify.args[1] ~= nil
+        and tostring(examNotify.args[1]):lower():find('flight exam', 1, true) ~= nil))
+
+-- held 补卡不受考试闸门影响（也不重新授权）。
+resetCertScenario({ pilot = 'held' }, { pilot = true })
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('CITYHALL_EXAM_FLAG_ON_HELD_REISSUE_ALLOWED',
+    tostring(#state.money == 1 and #state.added == 1 and #state.licenses == 0))
+
+-- 非 pilot 证件不受影响。
+resetCertScenario()
+fireAs(1, 'qb-cityhall:server:requestId', 'driver_license', 1)
+emit('CITYHALL_EXAM_FLAG_ON_OTHER_CERT_ALLOWED',
+    tostring(#state.money == 1 and #state.added == 1 and #state.licenses == 1))
+
+-- revoked/suspended 仍走原来的 reinstatement 拒绝，不被误报成 exam_required。
+resetCertScenario({ pilot = 'revoked' }, { pilot = false })
+fireAs(1, 'qb-cityhall:server:requestId', 'pilot_license', 1)
+emit('CITYHALL_EXAM_FLAG_ON_REVOKED_STILL_REINSTATE',
+    tostring(#state.money == 0 and #state.added == 0 and #state.licenses == 0))
 
 emit('SCENARIO', 'done')
 io.write(table.concat(OUT, '\n'), '\n')

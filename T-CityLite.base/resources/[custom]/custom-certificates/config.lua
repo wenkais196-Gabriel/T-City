@@ -26,6 +26,14 @@ Config.CertificateTypes = {
         cost = 150,
         vehicleClasses = { 10, 11, 17, 19, 20 },
     },
+    -- 欧卡危险品货单（S6c #586）的准入查询：`HasLicense(src, 'hazmat')`。
+    -- 不在白名单里 = IsValidCertType 为假 = 全城发不出这个证，危险品单永久锁死。
+    hazmat = {
+        label = 'Hazardous Materials License',
+        item = 'hazmat_license',
+        cost = 150,
+        vehicleClasses = {}, -- 不绑定载具类别，按货种判定
+    },
     weapon = {
         label = 'Weapon License',
         item = 'weaponlicense',

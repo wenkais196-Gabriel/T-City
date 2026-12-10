@@ -23,8 +23,11 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from lua_probe import parse_output, prepare_mutant, run_probe_process
+
 BASE = Path(__file__).resolve().parents[3]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
+INVENTORY = BASE / "resources" / "[qb]" / "qb-inventory"
 
 
 def _run() -> dict[str, str]:
@@ -104,3 +107,56 @@ def test_snowball_is_rate_limited_and_self_scoped():
     """雪球只动自己的玩具武器，且已有 2 秒冷却。"""
     data = _run()
     assert data["SNOWBALL_NO_CRASH"] == "true", "snowball handler 抛错"
+
+
+def test_purchase_callback_rechecks_weapon_license():
+    """S4b 补丁：购买回包必须复验武器许可。
+
+    qb-shops 只在 openShop 时过滤商品；玩家保持商店界面（或改过的客户端）仍能对旧注册
+    列表发 attemptPurchase。吊销后必须在这里拒绝，而不是只信打开商店时的过滤。
+    """
+    data = _run()
+    assert data["SHOP_ITEM_LICENSE_COPIED"] == "true", (
+        "SetupShopItems 没有把 item.requiredLicense 复制进 RegisteredShops"
+    )
+    for key in (
+        "PURCHASE_UNCLAIMED_BLOCKED",
+        "PURCHASE_PROJECTION_MISSING_ROW_BLOCKED",
+        "PURCHASE_SUSPENDED_BLOCKED",
+        "PURCHASE_REVOKED_BLOCKED",
+        "PURCHASE_UNLICENSED_BLOCKED",
+    ):
+        assert data[key] == "true", f"{key}={data[key]}（拒绝路径没有拦住或扣了钱）"
+    for key in (
+        "PURCHASE_ACTIVE_ALLOWED",
+        "PURCHASE_LEGACY_HELD_ALLOWED",
+        "PURCHASE_LEGACY_LICENCE_ALLOWED",
+        "PURCHASE_UNRESTRICTED_ALLOWED",
+    ):
+        assert data[key] == "true", f"{key}={data[key]}（放行路径被过度收紧）"
+
+
+def test_reverse_injection_purchase_license_check_removed_is_red(tmp_path):
+    """删掉购买回包里的许可复核后，吊销玩家买枪用例必须红。"""
+    old = "    if not purchaseLicenseAllows(Player, shopItem.requiredLicense) then"
+    new = ("    if false and not purchaseLicenseAllows(Player, shopItem.requiredLicense) then")
+    root = prepare_mutant(
+        tmp_path,
+        [
+            (INVENTORY / "config" / "config.lua", "config/config.lua"),
+            (INVENTORY / "config" / "vehicles.lua", "config/vehicles.lua"),
+            (INVENTORY / "server" / "main.lua", "server/main.lua"),
+            (INVENTORY / "server" / "functions.lua", "server/functions.lua"),
+        ],
+        mutate_src=INVENTORY / "server" / "main.lua",
+        mutate_relative="server/main.lua",
+        old=old,
+        new=new,
+    )
+    proc = run_probe_process(FIXTURES / "inventory_probe.lua", root)
+    assert proc.returncode == 0, f"变异探针失败：{proc.stderr}\n{proc.stdout}"
+    data = parse_output(proc.stdout)
+    assert "HANDLER_ERROR" not in data, f"handler 抛错：{data.get('HANDLER_ERROR')}"
+    assert data["PURCHASE_REVOKED_BLOCKED"] == "false", (
+        "删掉购买回包许可复核后，吊销玩家仍能买枪（用例没有区分度）"
+    )

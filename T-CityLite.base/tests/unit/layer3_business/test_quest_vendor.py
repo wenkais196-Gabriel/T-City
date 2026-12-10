@@ -171,8 +171,8 @@ def test_cooking_consumes_raw_before_adding_stock():
     结果就是「原料 0 还能一直做出热狗」。
     """
     bridge = BRIDGE.read_text(encoding="utf-8")
-    consume = bridge.index("local consumed = QuestVendor.ConsumeRaw(citizenid)")
-    add = bridge.index("local added = QuestVendor.AddStock(citizenid, result.tier, 1)")
+    consume = bridge.index("local consumed, rawLeft = QuestVendor.ConsumeRaw(citizenid)")
+    add = bridge.index("local added, stockCount = QuestVendor.AddStock(citizenid, result.tier, 1)")
     assert consume < add, "顺序反了：必须先扣原料"
     assert "if not consumed then" in bridge[consume:add], "扣原料失败必须提前返回"
 
@@ -274,7 +274,10 @@ def test_closing_the_stand_does_not_report_a_stale_step_id():
     assert "local function vendorStepIdOf" in bridge, "服务端必须自己找 vendor 步骤"
     close_block = bridge[bridge.index("if action == 'close' then"):]
     close_block = close_block[:close_block.index("\n    end\n")]
-    assert "QuestManager.AdvanceStep(citizenid, booth.questId, stepId, {})" in close_block
+    assert "QuestManager.AdvanceStep(citizenid, booth.questId, stepId, {" in close_block
+    # #500：收摊统计必须随第 4 参进 quest_event_log / progress_data，不能再传空表。
+    for key in ("sold", "revenue", "rejects", "stock_left"):
+        assert f"{key} =" in close_block, f"收摊统计缺 {key}"
 
 
 def test_chinese_text_uses_a_bundled_font():
@@ -344,3 +347,107 @@ def test_probe_goes_red_when_vendor_step_regains_interaction_data():
     assert "FAIL vendor_does_not_start_interact_thread" in proc.stdout, (
         f"期望通用交互线程被启动而变红，实际输出：\n{proc.stdout}"
     )
+
+
+# ---------------------------------------------------------------------------
+# #500 热狗钱路零日志：成交 / 拒单 / 制作 / 结算都必须可 grep，
+# 且售出统计必须进 AdvanceStep 的第 4 参（quest_event_log + progress_data）。
+# ---------------------------------------------------------------------------
+
+AUDIT_PROBE = (
+    Path(__file__).resolve().parent / "fixtures" / "vendor_audit_log_probe.lua"
+)
+AUDIT_RESOURCE = BASE / "resources/[custom]/custom-quest"
+AUDIT_VENDOR = AUDIT_RESOURCE / "server/quest_vendor.lua"
+
+#: 成交成功那一行（一次成交只能有一行）。删掉它，探针必须红。
+SALE_PRINT_BLOCK = """        print(('[vendor] 售出 %s ×%s $%s%s 成品 %s'):format(
+            tostring(result.item), tostring(result.count),
+            QuestMoney(result.price or result.total or 0), cashText,
+            tostring(result.stock or 0)))
+"""
+
+#: 收摊时传给 AdvanceStep 的 data。改回 {} 后核心断言必须红。
+CLOSE_DATA_BLOCK = """            local advanced, msg = QuestManager.AdvanceStep(citizenid, booth.questId, stepId, {
+                sold = sold,
+                revenue = revenue,
+                rejects = rejects,
+                stock_left = stockLeft,
+            })"""
+
+
+def _run_audit_probe(resource: Path = AUDIT_RESOURCE) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [LUA, str(AUDIT_PROBE), str(resource)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+    )
+
+
+def _copy_audit_resource(dst: Path, bridge: str | None = None) -> Path:
+    """复制探针需要的两个服务端文件到临时资源目录（做变异用）。"""
+    target = dst / "custom-quest"
+    (target / "server").mkdir(parents=True)
+    shutil.copy(AUDIT_VENDOR, target / "server" / "quest_vendor.lua")
+    text = bridge if bridge is not None else BRIDGE.read_text(encoding="utf-8")
+    (target / "server" / "quest_vendor_bridge.lua").write_text(text, encoding="utf-8")
+    return target
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_sale_log_reports_exactly_one_line_per_settlement():
+    """成交成功 → 恰好一行 `[vendor] 售出`，金额 / 现金 / 成品与真实返回值一致。"""
+    proc = _run_audit_probe()
+    assert proc.returncode == 0, f"探针失败：\n{proc.stdout}\n{proc.stderr}"
+    assert "OK   sale_log_reports_one_line_and_fields" in proc.stdout, proc.stdout
+    assert "OK   sale_pays_once_with_fixed_reason" in proc.stdout, proc.stdout
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_settle_failure_reports_reject_reason_without_sale_line():
+    """insufficient_stock → 出现一行 `拒单`，且绝不出现 `售出`（失败不能伪装成交）。"""
+    proc = _run_audit_probe()
+    assert proc.returncode == 0, f"探针失败：\n{proc.stdout}\n{proc.stderr}"
+    assert "OK   settle_failure_rejects_without_sale_line" in proc.stdout, proc.stdout
+    assert "OK   settle_failure_does_not_pay" in proc.stdout, proc.stdout
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_close_reports_vendor_stats_into_advance_step_data():
+    """收摊 → 结算行 + AdvanceStep 第 4 参带 sold/revenue/rejects/stock_left。"""
+    proc = _run_audit_probe()
+    assert proc.returncode == 0, f"探针失败：\n{proc.stdout}\n{proc.stderr}"
+    assert "OK   close_log_reports_summary" in proc.stdout, proc.stdout
+    assert "OK   advance_data_matches_summary" in proc.stdout, proc.stdout
+    assert "OK   advance_data_keys_are_fixed" in proc.stdout, proc.stdout
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_audit_probe_detects_a_removed_sale_print(tmp_path: Path):
+    """反向控制：删掉成交 print，探针必须红（日志捕获桩要真的在数行）。"""
+    src = BRIDGE.read_text(encoding="utf-8")
+    assert src.count(SALE_PRINT_BLOCK) == 1, (
+        "成交日志块不唯一或已被改名：先更新 SALE_PRINT_BLOCK，否则反向校验会失效")
+    mutant = src.replace(SALE_PRINT_BLOCK, "", 1)
+    proc = _run_audit_probe(_copy_audit_resource(tmp_path, mutant))
+    assert proc.returncode != 0, "删掉成交日志后探针仍然通过"
+    assert any("sale_log_reports_one_line_and_fields" in line
+               for line in proc.stdout.splitlines() if "FAIL" in line), proc.stdout
+
+
+@pytest.mark.skipif(LUA is None, reason="需要 lua5.4")
+def test_close_data_mutation_rejects_an_empty_payload(tmp_path: Path):
+    """反向控制（核心）：把 AdvanceStep 第 4 参改回 {}，data 断言必须红。"""
+    src = BRIDGE.read_text(encoding="utf-8")
+    assert src.count(CLOSE_DATA_BLOCK) == 1, (
+        "AdvanceStep 的 data 块不唯一或已被改名：先更新 CLOSE_DATA_BLOCK")
+    mutant = src.replace(
+        CLOSE_DATA_BLOCK,
+        "            local advanced, msg = QuestManager.AdvanceStep("
+        "citizenid, booth.questId, stepId, {})",
+        1,
+    )
+    proc = _run_audit_probe(_copy_audit_resource(tmp_path, mutant))
+    assert proc.returncode != 0, "第 4 参改回 {} 后探针仍然通过 —— 售出统计又在任务记录里丢了"
+    failed = [line for line in proc.stdout.splitlines() if "FAIL" in line]
+    assert any("advance_data_matches_summary" in line for line in failed), proc.stdout
+    assert any("advance_data_keys_are_fixed" in line for line in failed), proc.stdout

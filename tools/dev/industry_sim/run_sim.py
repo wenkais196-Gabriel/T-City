@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -647,6 +648,15 @@ do
         local workstations = row and number(row.workstations) or 0
         local workstationCost = Facility.WorkstationCost('@@FACILITY@@', workstations)
         local upgradeCost = Facility.StockUpgradeCost('@@FACILITY@@', stockLevel)
+        local facilityConfig = Config.Industry.Facilities['@@FACILITY@@'] or {}
+        -- 配置里设施建设成本的字段是 baseCost（config/facility.lua）；buildCost 只是
+        -- 允许未来改名时的优先读法。两者都没有就按 0 处理，不猜价格。
+        local facilityCost = tonumber(facilityConfig.buildCost or facilityConfig.baseCost) or 0
+        -- 设施行是否存在以 Facility.Get 为准：季度结算会 DELETE 整行。
+        local facilityRow, facilityErr = Facility.Get(ORG)
+        if facilityErr and facilityErr ~= 'not_built' then
+            error('facility get failed at hour ' .. hour .. ': ' .. tostring(facilityErr))
+        end
         local ctx = {
             week = math.floor((hour - 1) / HOURS) + 1,
             hour = hour,
@@ -665,9 +675,34 @@ do
             workstation_cap = number(Config.Industry.Facilities['@@FACILITY@@'].workstationCap),
             workstation_cost = workstationCost and number(workstationCost) or 0,
             stock_upgrade_cost = upgradeCost and number(upgradeCost) or -1,
-            has_facility = row ~= nil,
+            facility_cost = facilityCost,
+            has_facility = facilityRow ~= nil,
         }
         local action = decide(ctx)
+
+        -- 季度软重置会 DELETE 设施行（settlement.lua 的清分清单第一条）。非 idle
+        -- 策略在设施缺失时重建，并补回 bootstrap 口径的第一工位；ref 带季度号，
+        -- 同一季度重试幂等、跨季度可复现。idle 是对照臂，不重建。
+        if not ctx.has_facility and POLICY ~= 'idle' then
+            local rebuiltOk, rebuiltErr = Facility.Build(ORG, '@@FACILITY@@', {
+                ref = ('sim:rebuild:q%d'):format(ctx.quarter),
+            })
+            if not rebuiltOk then
+                error('facility rebuild failed at hour ' .. hour .. ': ' .. tostring(rebuiltErr))
+            end
+            local rebuiltRow = __facilities[ORG]
+            if not rebuiltRow then error('facility row missing after rebuild') end
+            -- 真库默认值：stock_level = 0；last_tick_at = current_timestamp。
+            rebuiltRow.stock_level = 0
+            rebuiltRow.last_tick_epoch = __simNow
+            local hiredOk, hiredErr = Facility.AddWorkstation(ORG, {
+                ref = ('sim:hire:q%d:1'):format(ctx.quarter),
+            })
+            if not hiredOk then
+                error('rebuild workstation failed at hour ' .. hour
+                    .. ': ' .. tostring(hiredErr))
+            end
+        end
 
         -- 建工位：decide 只说数量；余额/上限由真实 Facility.AddWorkstation 裁决。
         for index = 1, math.max(0, number(action.build)) do
@@ -868,6 +903,37 @@ def write_jsonl(rows: list[dict], out_path: Path) -> None:
             handle.write("\n")
 
 
+def _safe_output_path(raw: Path) -> Path:
+    """把 CLI 传来的路径（--out / --write-baseline / --baseline）收敛到「工作目录或系统临时目录」之下。
+
+    仿真器虽是本地工具，但 `--out` / `--write-baseline` 直接 open() 会被 Sonar 的
+    taint 分析判成 Path Traversal（参数可以带 ../ 或任意绝对路径）。白名单两个根：
+    当前工作目录、tempfile.gettempdir()（pytest 的 tmp_path 就落在这里）。
+    """
+    path = Path(raw).expanduser().resolve()
+    roots = (Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve())
+    if not any(path == root or root in path.parents for root in roots):
+        raise SystemExit(
+            f"[sim] 输出路径必须位于工作目录或临时目录之下：{path}"
+            f"（允许的根：{', '.join(str(root) for root in roots)}）"
+        )
+    return path
+
+
+def _compare_metric(key: str, expected, actual, tolerance: float) -> str | None:
+    """单个指标的偏离描述；未超阈值返回 None。"""
+    if not isinstance(actual, (int, float)):
+        return f"{key}: 仿真结果缺这个字段"
+    if expected == 0:
+        deviation = 0.0 if actual == 0 else float("inf")
+    else:
+        deviation = abs(actual - expected) / abs(expected)
+    if deviation <= tolerance:
+        return None
+    shown = "∞" if deviation == float("inf") else f"{deviation:+.1%}"
+    return f"{key}: baseline={expected} actual={actual} 偏离 {shown}（阈值 ±{tolerance:.0%}）"
+
+
 def compare_to_baseline(
     summary: dict, baseline: dict, tolerance: float = 0.10
 ) -> list[str]:
@@ -878,20 +944,9 @@ def compare_to_baseline(
         if key not in metrics:
             problems.append(f"{key}: 基线缺这个字段")
             continue
-        expected = metrics[key]
-        actual = summary.get(key)
-        if not isinstance(actual, (int, float)):
-            problems.append(f"{key}: 仿真结果缺这个字段")
-            continue
-        if expected == 0:
-            deviation = 0.0 if actual == 0 else float("inf")
-        else:
-            deviation = abs(actual - expected) / abs(expected)
-        if deviation > tolerance:
-            shown = "∞" if deviation == float("inf") else f"{deviation:+.1%}"
-            problems.append(
-                f"{key}: baseline={expected} actual={actual} 偏离 {shown}（阈值 ±{tolerance:.0%}）"
-            )
+        problem = _compare_metric(key, metrics[key], summary.get(key), tolerance)
+        if problem:
+            problems.append(problem)
     return problems
 
 
@@ -950,7 +1005,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     records = weekly + [summary]
-    write_jsonl(records, args.out)
+    write_jsonl(records, _safe_output_path(args.out))
 
     print(
         f"[sim] policy={summary['policy']} weeks={summary['weeks']} "
@@ -961,17 +1016,19 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.write_baseline is not None:
         payload = _baseline_payload(summary, args.weeks, args.sale_price)
-        args.write_baseline.parent.mkdir(parents=True, exist_ok=True)
-        with args.write_baseline.open("w", encoding="utf-8", newline="\n") as handle:
+        baseline_out = _safe_output_path(args.write_baseline)
+        baseline_out.parent.mkdir(parents=True, exist_ok=True)
+        with baseline_out.open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(json.dumps(payload, ensure_ascii=False, indent=2))
             handle.write("\n")
-        print(f"[sim] 基线已写入 {args.write_baseline}")
+        print(f"[sim] 基线已写入 {baseline_out}")
 
     if args.baseline is not None:
-        if not args.baseline.is_file():
-            print(f"[sim] 基线不存在：{args.baseline}", file=sys.stderr)
+        baseline_path = _safe_output_path(args.baseline)
+        if not baseline_path.is_file():
+            print(f"[sim] 基线不存在：{baseline_path}", file=sys.stderr)
             return 1
-        baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
         problems = compare_to_baseline(summary, baseline, args.tolerance)
         if problems:
             print("BASELINE MISMATCH:")

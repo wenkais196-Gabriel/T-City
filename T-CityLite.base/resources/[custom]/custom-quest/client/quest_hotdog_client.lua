@@ -25,8 +25,10 @@
 --   hints 只能让服务端判得更严，绝不能放宽 —— 所以这里绝不把 true 改写成 false。
 -- ==============================================================
 
--- 中文必须用自带字体：GTA 内置字体没有 CJK 字形（真机实测：预览提示整排 □）
--- 与 quest_hotdog_vendor_client.lua 用同一份子集字体，见 tools/dev/build_quest_font.py
+-- 中文一律走 NUI（预览提示由 html/vendor.html 的 CEF 用系统字体渲染）。
+-- 本 build 不支持 RegisterFontFile：真机实测调用只回 FiveM 的 unknown font file，
+-- 原生 DrawText 画中文仍是方块；字体注册只留给将来支持该 API 的 build。
+-- 字体子集见 tools/dev/build_quest_font.py，不要因为这条已知限制删字体文件。
 --- 预览提示的 NUI 镜像（只记上次发出去的文案，避免每帧发消息）
 local PreviewText = { last = nil }
 
@@ -36,6 +38,8 @@ local function HidePreviewText()
     SendNUIMessage({ action = 'preview', visible = false })
 end
 
+-- 本 build 不支持 RegisterFontFile（真机只回 unknown font file）；中文一律走 NUI，
+-- 别指望 DrawText。注册调用保留给将来支持该 API 的 build，失败不打印告警。
 local UI_FONT = 4
 CreateThread(function()
     local ok, id = pcall(function() return RegisterFontFile('fonts/hotdog_ui.ttf') end)

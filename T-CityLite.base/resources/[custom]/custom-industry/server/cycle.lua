@@ -362,6 +362,7 @@ local function fallbackState()
         warning_done = false,
         settled_cycle_no = 0,
         result_announced_cycle = 0,
+        updated_epoch = 0,
         production = 1,
         price = 1,
         quota = 1,
@@ -377,6 +378,7 @@ local STATE_SELECT =
         .. 'UNIX_TIMESTAMP(phase_ends_at) AS ends_epoch, '
         .. '(warning_announced_at IS NOT NULL) AS warning_done, '
         .. 'settled_cycle_no, result_announced_cycle, '
+        .. 'UNIX_TIMESTAMP(updated_at) AS updated_epoch, '
         .. 'quarter_no, season, season_no, '
         .. 'UNIX_TIMESTAMP(season_started_at) AS season_started_epoch, '
         .. 'UNIX_TIMESTAMP(season_ends_at) AS season_ends_epoch, '
@@ -442,6 +444,7 @@ function IndustryCycle.Current()
             settled_cycle_no = math.max(0, math.floor(tonumber(row.settled_cycle_no) or 0)),
             result_announced_cycle = math.max(
                 0, math.floor(tonumber(row.result_announced_cycle) or 0)),
+            updated_epoch = tonumber(row.updated_epoch) or 0,
             production = tonumber(seasonCfg.production) or 1,
             price = tonumber(seasonCfg.price) or 1,
             quota = tonumber(seasonCfg.quota) or 1,
@@ -467,6 +470,7 @@ function IndustryCycle.Current()
         settled_cycle_no = math.max(0, math.floor(tonumber(row.settled_cycle_no) or 0)),
         result_announced_cycle = math.max(
             0, math.floor(tonumber(row.result_announced_cycle) or 0)),
+        updated_epoch = tonumber(row.updated_epoch) or 0,
         production = tonumber(cfg.production) or 1,
         price = tonumber(cfg.price) or 1,
         quota = tonumber(cfg.quota) or 1,
@@ -832,6 +836,46 @@ local function tickTwoClock(state, now)
     return true, nil, info
 end
 
+-- ── #426 失败可见性：日志 + 审计共用同一个四元组节流 ────────────────
+-- 键 = (reason, cycle_no, phase, season_no)。同一四元组 60 秒内最多留痕一次；
+-- 换任一维度立刻重开 —— 死锁卡在同一个点时不会每 30 秒刷一行，但相位/周期
+-- 真的变了必须马上可见。payload 只放这四个排查字段，不含玩家/组织 PII。
+
+local TICK_FAILURE_LOG_SECONDS = 60
+local tickFailureLoggedAt = {}
+
+---@param reason string|nil
+---@param state table|nil 本次 tick 开始时读到的权威状态（可能为 nil：读库失败）
+---@param now number epoch 秒
+local function recordTickFailure(reason, state, now)
+    local reasonCode = tostring(reason or 'unknown')
+    local cycleNo = math.max(0, math.floor(tonumber(state and state.cycle_no) or 0))
+    local phase = tostring(state and state.phase or 'unknown')
+    local seasonNo = math.max(0, math.floor(tonumber(state and state.season_no) or 0))
+
+    local key = ('%s|%d|%s|%d'):format(reasonCode, cycleNo, phase, seasonNo)
+    local last = tickFailureLoggedAt[key]
+    if last and now - last < TICK_FAILURE_LOG_SECONDS then return end
+
+    -- 顺手清掉过期键：周期号持续增长，不清的话进程内这张表只增不减。
+    for staleKey, loggedAt in pairs(tickFailureLoggedAt) do
+        if now - loggedAt >= TICK_FAILURE_LOG_SECONDS then
+            tickFailureLoggedAt[staleKey] = nil
+        end
+    end
+    tickFailureLoggedAt[key] = now
+
+    print(('[custom-industry] cycle tick not ok reason=%s cycle=%d phase=%s season=%s'):format(
+        reasonCode, cycleNo, phase, seasonNo))
+
+    if not IndustryAudit or not IndustryAudit.Write then return end
+    -- reason/phase 是内部错误码；仍按审计白名单收一遍，避免手工拼 JSON 被注入。
+    local safeReason = reasonCode:gsub('[^%w_%-]', '_')
+    local safePhase = phase:gsub('[^%w_%-]', '_')
+    IndustryAudit.Write('*', nil, 'cycle.tick_failed', ('{"reason":"%s","cycle_no":%d,'
+        .. '"phase":"%s","season_no":%d}'):format(safeReason, cycleNo, safePhase, seasonNo))
+end
+
 local ticking = false
 
 --- 单次推进。一次 tick 最多推进一个阶段；跨边界停机由后续 tick 依次补推。
@@ -846,6 +890,12 @@ function IndustryCycle.Tick(now)
     if not called then
         print(('[custom-industry] CRITICAL cycle tick crashed: %s'):format(tostring(ok)))
         return false, 'db_error'
+    end
+    if ok ~= true then
+        -- 失败路径才多读一次库：节流键要的是「本次 tick 开始时」的状态。
+        -- 读库本身失败时 state 为 nil，recordTickFailure 会按 unknown 留痕。
+        local state = IndustryCycle.Current()
+        recordTickFailure(err, state, now)
     end
     return ok, err, info
 end

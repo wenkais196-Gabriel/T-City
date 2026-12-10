@@ -135,20 +135,13 @@
       "owner": "qb-vehicleshop",
       "methods": {
         "CalculateFinance": {
-          "args": [
-            "vehiclePrice",
-            "downPayment",
-            "paymentCount"
-          ],
+          "args": [],
           "returns": "unverified",
           "failure": "unverified",
           "reviewed": false
         },
         "CheckLicense": {
-          "args": [
-            "player",
-            "vehicleModel"
-          ],
+          "args": [],
           "returns": "unverified",
           "failure": "unverified",
           "reviewed": false
@@ -160,17 +153,13 @@
           "reviewed": false
         },
         "GetLicenseName": {
-          "args": [
-            "vehicleModel"
-          ],
+          "args": [],
           "returns": "unverified",
           "failure": "unverified",
           "reviewed": false
         },
         "GetShopConfig": {
-          "args": [
-            "shopName"
-          ],
+          "args": [],
           "returns": "unverified",
           "failure": "unverified",
           "reviewed": false
@@ -188,10 +177,7 @@
           "reviewed": false
         },
         "RecalculateFinance": {
-          "args": [
-            "paymentAmount",
-            "vehData"
-          ],
+          "args": [],
           "returns": "unverified",
           "failure": "unverified",
           "reviewed": false
@@ -283,6 +269,282 @@
             "toCitizenId",
             "amount",
             "reason"
+          ],
+          "returns": "unverified",
+          "failure": "unverified",
+          "reviewed": false
+        }
+      }
+    },
+    "identity": {
+      "status": "implemented",
+      "owner": "core-identity",
+      "methods": {
+        "AppointOffice": {
+          "args": [
+            "citizenid",
+            "agency",
+            "rankName",
+            "issuer",
+            "ref",
+            "jurisdiction",
+            "expiresAt",
+            "evidenceRef"
+          ],
+          "returns": "true, 'active', officeId",
+          "failure": "false, 'bad_citizenid'|'unknown_agency'|'unknown_rank'|'bad_jurisdiction'|'missing_issuer'|'duplicate'|'ref_conflict'|'already_active'|'use_reinstate'|'orphan_office'|'conflict'|<db_error>",
+          "reviewed": true
+        },
+        "Can": {
+          "args": [
+            "source",
+            "verb",
+            "target",
+            "ctx"
+          ],
+          "returns": "'allow'|'deny'|'not_policy', reason",
+          "failure": "'deny', 'no_player'（玩家离线/无 PlayerData）；未登记 verb 返回 'not_policy'",
+          "reviewed": true
+        },
+        "ExamAbort": {
+          "args": [
+            "sessionId",
+            "reason"
+          ],
+          "returns": "true, normalizedReason（白名单外的 reason 落 'aborted'）",
+          "failure": "false, 'not_found'|'passed'|'failed'|'aborted'|'expired'",
+          "reviewed": true
+        },
+        "ExamCheckpoint": {
+          "args": [
+            "sessionId",
+            "x",
+            "y",
+            "z"
+          ],
+          "returns": "'active', { checkpoint = n }|nil；'passed', { duration_s, speed }；'failed', reason",
+          "failure": "nil, 'not_found'|'rate_limited'|'exam_unavailable'|'failed'|'aborted'|'expired'|'passed'（终态）；非字符串 sessionId 走纯函数分支，不影响真实会话",
+          "reviewed": true
+        },
+        "ExamGet": {
+          "args": [
+            "sessionId"
+          ],
+          "returns": "table|nil（会话内存表；含 session_token，只给受信服务端调用）",
+          "failure": "nil（未知/非法 sessionId）",
+          "reviewed": true
+        },
+        "ExamStart": {
+          "args": [
+            "source",
+            "citizenid"
+          ],
+          "returns": "examId, session_token（成功；航校不需要 token）",
+          "failure": "false, 'bad_source'|'bad_citizenid'|'exam_unavailable'|'citizenid_mismatch'|'player_not_found'|'already_qualified'|'qual_needs_reinstate'|'rate_limited'|'exam_active'|'exam_capacity'|'db_error'",
+          "reviewed": true
+        },
+        "Get": {
+          "args": [
+            "source"
+          ],
+          "returns": "table|nil（metadata.identity 投影；未投影时用 legacy 资质现算，不写库）",
+          "failure": "nil（玩家离线 / 无 PlayerData）",
+          "reviewed": true
+        },
+        "GetOffice": {
+          "args": [
+            "target"
+          ],
+          "returns": "table|nil（在线优先 metadata.identity.office；离线回退 DB 有效行）",
+          "failure": "nil（无玩家/无 citizenid/没有可用 office）",
+          "reviewed": true
+        },
+        "GetOrgMembership": {
+          "args": [
+            "source",
+            "orgId"
+          ],
+          "returns": "{ member=bool, rank=string|nil, level=number, post=string|nil, is_primary=bool, source='db'|'legacy' }",
+          "failure": "{ member=false, level=0 }（无玩家/未知 org/DB 未命中且 legacy 不匹配；调用方 pcall 并回退 legacy）",
+          "reviewed": true
+        },
+        "GetQualification": {
+          "args": [
+            "target",
+            "qualId"
+          ],
+          "returns": "table|nil（资质行；status 已按 DB NOW() 判定过期）",
+          "failure": "nil（无玩家/非法入参/DB 错误）",
+          "reviewed": true
+        },
+        "GrantQualification": {
+          "args": [
+            "citizenid",
+            "qualId",
+            "issuer",
+            "ref",
+            "expiresAt",
+            "evidenceRef"
+          ],
+          "returns": "true, 'active'",
+          "failure": "false, 'bad_citizenid'|'unknown_qual'|'missing_issuer'|'bad_ref'|'bad_expires'|'already_active'|'use_reinstate'|'duplicate'|'ref_conflict'|'conflict'|<db_error>",
+          "reviewed": true
+        },
+        "ListMemberships": {
+          "args": [
+            "citizenid"
+          ],
+          "returns": "unverified",
+          "failure": "unverified",
+          "reviewed": false
+        },
+        "ListOffices": {
+          "args": [
+            "citizenid"
+          ],
+          "returns": "table[]（含历史行；status 已按 DB NOW() 判定过期）",
+          "failure": "{}, <db_error>（非法入参返回空表）",
+          "reviewed": true
+        },
+        "ListQualifications": {
+          "args": [
+            "target"
+          ],
+          "returns": "table[]（按 qual_id 排序；status 已按 DB NOW() 判定过期）",
+          "failure": "{}, <db_error>（无玩家/非法入参返回空表）",
+          "reviewed": true
+        },
+        "Mode": {
+          "args": [],
+          "returns": "'off'|'shadow'（S1/S2；enforce 未实现）",
+          "failure": "-",
+          "reviewed": true
+        },
+        "RecordLegalAction": {
+          "args": [
+            "source",
+            "verb",
+            "decision",
+            "reason",
+            "opts"
+          ],
+          "returns": "true, nil",
+          "failure": "false, 'bad_verb'|'bad_decision'|'no_player'|<db_error>",
+          "reviewed": true
+        },
+        "ReinstateOffice": {
+          "args": [
+            "officeId",
+            "issuer",
+            "reason",
+            "ref",
+            "expiresAt",
+            "evidenceRef"
+          ],
+          "returns": "true, 'active'",
+          "failure": "false, 'missing_issuer'|'missing_reason'|'missing_ref'|'stale_ref'|'removed'|'expired'|'already_active'|'orphan_office'|'conflict'|'bad_expires'|<db_error>",
+          "reviewed": true
+        },
+        "ReinstateQualification": {
+          "args": [
+            "citizenid",
+            "qualId",
+            "issuer",
+            "ref",
+            "evidenceRef",
+            "expiresAt"
+          ],
+          "returns": "true, 'active'",
+          "failure": "false, 'missing_issuer'|'missing_evidence'|'missing_ref'|'stale_ref'|'already_active'|'no_row'|'duplicate'|'ref_conflict'|'conflict'|'bad_expires'|<db_error>",
+          "reviewed": true
+        },
+        "RemoveOffice": {
+          "args": [
+            "officeId",
+            "issuer",
+            "reason"
+          ],
+          "returns": "true, 'removed'",
+          "failure": "false, 'missing_issuer'|'missing_reason'|'no_row'|'removed'|'expired'|'conflict'|<db_error>",
+          "reviewed": true
+        },
+        "RevokeQualification": {
+          "args": [
+            "citizenid",
+            "qualId",
+            "issuer",
+            "reason"
+          ],
+          "returns": "true, 'revoked'",
+          "failure": "false, 'no_row'|'expired'|'already_revoked'|<db_error>",
+          "reviewed": true
+        },
+        "SetDuty": {
+          "args": [
+            "citizenid",
+            "onDuty"
+          ],
+          "returns": "true, nil（只更新同步缓存，不写 police_units）",
+          "failure": "false, 'bad_citizenid'|'bad_duty'",
+          "reviewed": true
+        },
+        "Shadow": {
+          "args": [
+            "src",
+            "verb",
+            "legacyAllowed",
+            "legacyReason",
+            "target",
+            "ctx"
+          ],
+          "returns": "'allow'|'deny'|'not_policy', reason（nil）",
+          "failure": "nil（探针失败只打日志，不改变旧判定）",
+          "reviewed": true
+        },
+        "SkillConsume": {
+          "args": [
+            "citizenid",
+            "skillKey",
+            "units",
+            "limit"
+          ],
+          "returns": "true, nil, used, limit（used = 扣减后当天用量）",
+          "failure": "false, 'daily_limit'|'bad_citizenid'|'bad_skill'|'bad_units'|'no_limit'|'db_error', used, limit",
+          "reviewed": true
+        },
+        "SkillUsage": {
+          "args": [
+            "citizenid",
+            "skillKey"
+          ],
+          "returns": "number（当天已用单位；无行 = 0）, nil",
+          "failure": "nil, 'bad_citizenid'|'bad_skill'|<db_error>",
+          "reviewed": true
+        },
+        "SuspendOffice": {
+          "args": [
+            "officeId",
+            "issuer",
+            "reason"
+          ],
+          "returns": "true, 'suspended'",
+          "failure": "false, 'missing_issuer'|'missing_reason'|'no_row'|'removed'|'expired'|'already_suspended'|'conflict'|<db_error>",
+          "reviewed": true
+        },
+        "SuspendQualification": {
+          "args": [
+            "citizenid",
+            "qualId",
+            "issuer",
+            "reason"
+          ],
+          "returns": "true, 'suspended'",
+          "failure": "false, 'no_row'|'revoked'|'expired'|'already_suspended'|<db_error>",
+          "reviewed": true
+        },
+        "SyncMember": {
+          "args": [
+            "target"
           ],
           "returns": "unverified",
           "failure": "unverified",
@@ -526,6 +788,24 @@
           "returns": "unverified",
           "failure": "unverified",
           "reviewed": false
+        },
+        "GetSupply": {
+          "args": [
+            "cargo"
+          ],
+          "returns": "table（{ cargo=string, supply=number（1.00 均衡；<1 缺货）, trend=number（最近注入百分点）}）",
+          "failure": "无失败返回（未知 cargo 返回 supply=1.00 / trend=0）",
+          "reviewed": true
+        },
+        "InjectSupply": {
+          "args": [
+            "cargo",
+            "deltaPercent",
+            "opts"
+          ],
+          "returns": "true, effectiveDelta:number（实际生效百分点；供给顶到上下限时可能小于请求值）, nil",
+          "failure": "false, 0, 'invalid_cargo' | 'forbidden_caller' | 'invalid_delta' | 'daily_cap'",
+          "reviewed": true
         },
         "Sell": {
           "args": [
@@ -946,7 +1226,8 @@
         "TriggerQuest": {
           "args": [
             "source",
-            "questId"
+            "questId",
+            "options"
           ],
           "returns": "unverified",
           "failure": "unverified",
@@ -1170,9 +1451,9 @@
           "args": [
             "orgId"
           ],
-          "returns": "unverified",
-          "failure": "unverified",
-          "reviewed": false
+          "returns": "table|nil（{ label, type, jobs|gang, storage = { maxSlots, maxWeight } }）",
+          "failure": "nil（组织不存在）",
+          "reviewed": true
         },
         "GetOrgStorage": {
           "args": [
@@ -1186,9 +1467,9 @@
           "args": [
             "orgId"
           ],
-          "returns": "unverified",
-          "failure": "unverified",
-          "reviewed": false
+          "returns": "string（orgstorage-<orgId>）",
+          "failure": "无失败返回（任何 orgId 都会格式化）",
+          "reviewed": true
         },
         "ListAllStorages": {
           "args": [],
@@ -1426,9 +1707,9 @@
             "region_id",
             "state_key"
           ],
-          "returns": "unverified",
-          "failure": "unverified",
-          "reviewed": false
+          "returns": "any|nil（缓存命中值；未命中返回 nil 并后台预热）",
+          "failure": "nil（类型不对/未命中；不抛错）",
+          "reviewed": true
         },
         "GetRegionStateAsync": {
           "args": [
@@ -1448,9 +1729,9 @@
             "changed_by",
             "cb"
           ],
-          "returns": "unverified",
-          "failure": "unverified",
-          "reviewed": false
+          "returns": "true, nil（已写入缓存，落盘异步）；false, <code>",
+          "failure": "false, 'invalid_region'|'invalid_state_key'|'invalid_value'|'encode_failed'|'save_failed'",
+          "reviewed": true
         }
       }
     },
@@ -1511,7 +1792,13 @@
       }
     }
   },
-  "planned_services": [],
+  "planned_services": [
+    "chronicle",
+    "cosmetics",
+    "funnel",
+    "governance",
+    "reputation"
+  ],
   "dynamic_exports": {
     "qb-core": {
       "mode": "resource",
@@ -1584,17 +1871,19 @@
     "reason": "全仓 0 个 Bus.Plugin.Register 调用"
   },
   "review": {
-    "external_call_sites": 38,
+    "external_call_sites": 70,
     "allowlisted_call_sites": 11,
     "services": [
       "atmosphere",
       "cartel",
       "economy",
+      "identity",
       "job",
       "market",
       "notify",
       "security",
       "storage",
+      "world_state",
       "world_trace"
     ]
   }

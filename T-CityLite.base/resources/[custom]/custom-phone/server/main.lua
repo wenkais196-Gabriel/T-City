@@ -190,6 +190,23 @@ QBCore.Functions.CreateCallback('phone:server:getPhoneData', function(source, cb
 
     local identity = PhoneIdentity.Resolve(source)
 
+    -- S6d：货运档位是「当前身份之外」的维度（unemployed 也能跑欧卡），单独取一份
+    -- 给 JobBoard/Quests 的职业档案卡渲染「可接合同」。资源缺失/导出异常时保持 nil。
+    -- 注意：custom-career 的 GetPlayerIdentity 返回的是它自己的 CareerCache 引用，
+    -- 直接挂字段会污染另一个资源的缓存（而且 job 更新后不会跟着刷新）——
+    -- 这里浅拷贝一份再附加。
+    if type(identity) == 'table' then
+        local okTier, tier = pcall(function()
+            return exports['custom-quest']:GetTruckerTier(source)
+        end)
+        if okTier and type(tier) == 'table' then
+            local career = {}
+            for key, value in pairs(identity) do career[key] = value end
+            career.trucker_tier = tier
+            identity = career
+        end
+    end
+
     local data = {
         success = true,
         playerData = {
@@ -1569,12 +1586,14 @@ RegisterNetEvent('phone:server:appActionRequest', function(requestId, data)
             { success = false, error = 'rate_limited' })
         return
     end
-    local ok, result = PhoneApps.Action(src, tostring(data.app_id or ''), tostring(data.action or ''), data.params)
+    local ok, result, detail = PhoneApps.Action(src, tostring(data.app_id or ''), tostring(data.action or ''), data.params)
     diagDone(src, requestId, ok and 'ok' or 'app_error')
     if ok then
         replyAppRequest('phone:client:appActionResponse', src, requestId, { success = true, data = result })
     else
-        replyAppRequest('phone:client:appActionResponse', src, requestId, { success = false, error = tostring(result) })
+        -- detail 是给玩家看的原因（例如「任务已结束」）：只回 error code 会让 UI 一片空白。
+        replyAppRequest('phone:client:appActionResponse', src, requestId,
+            { success = false, error = tostring(result), detail = detail })
     end
 end)
 -- [phone-app-protocol] end
@@ -1600,9 +1619,9 @@ QBCore.Functions.CreateCallback('phone:server:appAction', function(source, cb, a
     if not PhoneRateLimit.Allow(appRateKey(source, 'action'), APP_ACTION_RATE, APP_ACTION_BURST) then
         return cb({ success = false, error = 'rate_limited' })
     end
-    local ok, result = PhoneApps.Action(source, tostring(appId or ''), tostring(actionName or ''), params)
+    local ok, result, detail = PhoneApps.Action(source, tostring(appId or ''), tostring(actionName or ''), params)
     if ok then cb({ success = true, data = result })
-    else cb({ success = false, error = tostring(result) }) end
+    else cb({ success = false, error = tostring(result), detail = detail }) end
 end)
 
 

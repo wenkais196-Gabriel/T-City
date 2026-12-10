@@ -294,7 +294,7 @@ export function createWorld() {
         id: 'police_mdt',
         label: 'MDT',
         icon: '🛡️',
-        queries: ['units', 'incidents', 'me'],
+        queries: ['units', 'incidents', 'me', 'officers'],
         actions: ['set_status', 'assign', 'clear', 'alert'],
       },
     ],
@@ -302,6 +302,8 @@ export function createWorld() {
       { citizenid: 'COP001', name: 'Alice Adams', callsign: UNIT_ALPHA, dept: 'LSPD', status: 'available', incident_id: null },
       { citizenid: 'COP002', name: 'Bob Brown', callsign: UNIT_BRAVO, dept: 'LSPD', status: 'busy', incident_id: 6 },
     ],
+    /** S8b：officers query 的 office 快照（按需在场景里注入）。 */
+    officers: [],
     incidents: [],
     /** 通知托盘：测试里注入坏时间戳，验证界面不会渲染 NaN。 */
     notifications: [],
@@ -316,6 +318,10 @@ export function createWorld() {
     industry: null,
     /** 非空时 snapshot 查询带结构化 error 返回（success 仍为 true）。 */
     industrySnapshotError: null,
+    /** 市政厅 App 的假快照（cityhall snapshot 查询的原样投影）。 */
+    cityhall: null,
+    /** 非空时 cityhall snapshot 查询走**失败**返回（success=false，模拟 no_response/timeout）。 */
+    cityhallFail: null,
     /** One-shot query failures; consumed so the next refresh succeeds. */
     failQueries: new Set(),
     failStatus: 500,
@@ -339,6 +345,10 @@ function queryData(world, query) {
   switch (query) {
     case 'units':
       return { rows: world.units, count: world.units.length };
+    case 'officers': {
+      const rows = world.officers ?? [];
+      return { rows, count: rows.length };
+    }
     case 'incidents':
       return { rows: world.incidents, count: world.incidents.length };
     case 'me':
@@ -370,6 +380,18 @@ function questData(world, query) {
   }
 }
 
+/** 市政厅 App 的假后端：只读 snapshot。 */
+function cityhallData(world) {
+  if (world.cityhall) return world.cityhall;
+  return {
+    profile: {},
+    quals: [],
+    records: [],
+    generated_at: 0,
+    error: 'identity_unavailable',
+  };
+}
+
 /** 产业 App 的假后端：snapshot / snapshot_estimate。 */
 function industryData(world, payload) {
   if (payload?.query === 'snapshot_estimate') {
@@ -392,6 +414,43 @@ function industryData(world, payload) {
     return { rows: [], count: 0, error: world.industrySnapshotError };
   }
   return { rows: [], count: world.industry ? 1 : 0, snapshot: world.industry ?? undefined };
+}
+
+/** appQuery 的假后端（按 app_id 分派，再落到 world 的一次性失败/中止/挂起开关）。
+ *  单独成函数是因为 handleNui 的认知复杂度已经超 15（Sonar S3776），
+ *  同一条 switch 里再堆分支会把任何触及本文件的小改动都判红。 */
+function appQueryResponse(world, payload) {
+  const query = payload?.query;
+  if (payload?.app_id === 'quests') {
+    return ok({ success: true, data: questData(world, query) });
+  }
+  if (payload?.app_id === 'industry') {
+    return ok({ success: true, data: industryData(world, payload) });
+  }
+  if (payload?.app_id === 'cityhall') {
+    // 冷审 #644 遗留：transport 失败（no_response/timeout）必须可被 NUI 用例构造，
+    // 否则「错误态」永远只有 data.error 那一条路，失败态无覆盖。
+    if (world.cityhallFail) {
+      return {
+        status: world.cityhallFail.status ?? 500,
+        body: { success: false, error: world.cityhallFail.error ?? 'no_response' },
+      };
+    }
+    return ok({ success: true, data: cityhallData(world) });
+  }
+  if (world.failQueries.has(query)) {
+    world.failQueries.delete(query);
+    return { status: world.failStatus, body: { success: false, error: world.failError } };
+  }
+  if (world.abortQueries.has(query)) {
+    world.abortQueries.delete(query);
+    return { abort: true };
+  }
+  if (world.hangQueries.has(query)) {
+    world.hangQueries.delete(query);
+    return { hang: true };
+  }
+  return ok({ success: true, data: queryData(world, query) });
 }
 
 export function handleNui(world, callback, payload) {
@@ -420,26 +479,7 @@ export function handleNui(world, callback, payload) {
       world.clientErrors.push(payload);
       return ok({ ok: true });
     case 'appQuery': {
-      const query = payload?.query;
-      if (payload?.app_id === 'quests') {
-        return ok({ success: true, data: questData(world, query) });
-      }
-      if (payload?.app_id === 'industry') {
-        return ok({ success: true, data: industryData(world, payload) });
-      }
-      if (world.failQueries.has(query)) {
-        world.failQueries.delete(query);
-        return { status: world.failStatus, body: { success: false, error: world.failError } };
-      }
-      if (world.abortQueries.has(query)) {
-        world.abortQueries.delete(query);
-        return { abort: true };
-      }
-      if (world.hangQueries.has(query)) {
-        world.hangQueries.delete(query);
-        return { hang: true };
-      }
-      return ok({ success: true, data: queryData(world, query) });
+      return appQueryResponse(world, payload);
     }
     case 'appAction': {
       const action = payload?.action;
@@ -524,7 +564,12 @@ export async function installGameGlobals(page) {
 export async function openPhone(page, surface = 'phone') {
   // surface 是宿主（Lua）决定的形态；测试里直接指定它，模拟 SurfaceRules 的结论。
   for (let attempt = 0; attempt < 40; attempt += 1) {
-    await page.evaluate((id) => window.postMessage({ action: 'phone:open', surface: id }, '*'), surface);
+    // targetOrigin 用页面自身 origin（harness 从 127.0.0.1 起本地静态服务），
+    // 不用 '*'：Sonar S2819 会把通配 targetOrigin 判成安全漏洞。
+    await page.evaluate(
+      (id) => window.postMessage({ action: 'phone:open', surface: id }, window.location.origin),
+      surface,
+    );
     if (await page.locator('.phone-wrapper').isVisible().catch(() => false)) return;
     await page.waitForTimeout(50);
   }
@@ -620,6 +665,29 @@ export async function openIndustry(page, surface = 'phone') {
   }
 }
 
+/** 打开手机里的「市政厅」瓦片（服务端注册的 cityhall app）。 */
+export async function openCityHall(page, surface = 'phone') {
+  await openPhone(page, surface);
+  const tile = page.locator('button[aria-label="市政厅"]');
+  try {
+    await tile.waitFor({ state: 'visible', timeout: 10000 });
+  } catch {
+    throw new CheckError('手机主页没有市政厅图标', {
+      期望: 'getPhoneApps 返回 cityhall 后渲染一个 aria-label="市政厅" 的按钮',
+      实际: '5s 内没有找到 button[aria-label="市政厅"]',
+    });
+  }
+  await tile.click();
+  try {
+    await waitLoaded(page, '.cityhall-app', '市政厅 App');
+  } catch {
+    throw new CheckError('点击市政厅图标后没有进入市政厅页', {
+      期望: '出现 .cityhall-app（appRegistry 里 cityhall → CityHall.svelte）',
+      实际: '5s 内 .cityhall-app 不可见（DynamicApp 兜底？组件没注册？）',
+    });
+  }
+}
+
 export async function openDispatchTab(page, label) {
   const tab = page.locator('.mdt .tabs.sub-tabs button', { hasText: label });
   // 平板（grid）上两栏并排，分段切换没有意义也不渲染 —— 这时"切页"是空操作
@@ -658,6 +726,29 @@ export async function openNotifications(page) {
   }
   await tile.click();
   await page.locator('.notifications-app').waitFor({ state: 'visible', timeout: 5000 });
+}
+
+/** 打开手机里的 Job Board（首页 📋 瓦片）。 */
+export async function openJobBoard(page, surface = 'phone') {
+  await openPhone(page, surface);
+  const tile = page.locator('button[aria-label="Job Board"]');
+  try {
+    await tile.waitFor({ state: 'visible', timeout: 10000 });
+  } catch {
+    throw new CheckError('手机主页没有 Job Board 图标', {
+      期望: '出现 aria-label="Job Board" 的按钮',
+      实际: '5s 内找不到该按钮',
+    });
+  }
+  await tile.click();
+  try {
+    await page.locator('.jobboard-app').waitFor({ state: 'visible', timeout: 5000 });
+  } catch {
+    throw new CheckError('点击 Job Board 图标后没有进入任务板', {
+      期望: '出现 .jobboard-app',
+      实际: '5s 内 .jobboard-app 不可见',
+    });
+  }
 }
 
 /** 打开手机里的「热线」页（报警入口在那儿）。 */

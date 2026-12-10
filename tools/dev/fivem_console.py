@@ -22,7 +22,7 @@
     FIVEM_RCON_PASSWORD  必填（Rcon 密码在 server.cfg 里，不入库）
     FIVEM_NPX            npx 可执行文件路径；默认自动探测
 
-退出码：0 成功、2 initialize 失败、3 工具调用失败、4 环境缺失。
+退出码：0 成功、2 initialize 失败、3 工具调用失败、4 环境缺失、5 回执超时且未证实生效。
 """
 
 from __future__ import annotations
@@ -31,11 +31,13 @@ import argparse
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 DEFAULT_NPX_CANDIDATES = [
     os.environ.get("FIVEM_NPX", ""),
@@ -109,6 +111,112 @@ def find_npx() -> str:
     raise SystemExit("找不到 npx：设置 FIVEM_NPX 指向 npx.cmd")
 
 
+# ── RCON 无回执 ≠ 命令没生效 ────────────────────────────────────────────────
+# fivem-mcp-server 的 RCON 读超时是 5s，而 `restart <res>` 经常 5s 内回不了执。
+# 2026-12-05 实测：每次 `restart custom-quest` 都打印
+#   rcon command "restart custom-quest" timed out after 5000ms — is rcon_password set ...
+# 而资源其实已经起来了 —— 假警报会让运维脚本（和看日志的人）误判成失败。
+TIMEOUT_RE = re.compile(r"timed out after \d+ms")
+
+
+def expected_markers(command: str) -> list[str]:
+    """命令生效后控制台日志里应该出现的**整行**（用于无回执时复核）。"""
+    parts = command.strip().split()
+    if not parts:
+        return []
+    verb = parts[0].lower()
+    target = parts[1] if len(parts) > 1 else ""
+    if verb in ("restart", "ensure", "start") and target:
+        return [f"Started resource {target}"]
+    if verb == "stop" and target:
+        return [f"Stopping resource {target}"]
+    if verb == "quit":
+        return ["Shutting down", "Shutting down server"]
+    return []
+
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def line_matches(line: str, marker: str) -> bool:
+    """日志行是否**就是**这条效果行。
+
+    真实形态（`cat -v` 实测，2026-12-05）：
+        `\\x1b[38;5;125m[      rcon/resources] \\x1b[0m\\x1b[0mStarted resource custom-quest`
+    —— 既有来源前缀，又有 **ANSI 颜色转义**，而且转义就夹在 `] ` 和正文之间。
+    所以先剥 ANSI 再比：允许「整行相等」或「以 `] <marker>` 结尾」；
+    **不做子串匹配** —— 否则 `Started resource custom-quest-old` 会误判成功。
+    """
+    text = ANSI_RE.sub("", line).strip()
+    return text == marker or text.endswith("] " + marker)
+
+
+def confirm_effect(command: str, log_path: str, wait_seconds: float = 20.0) -> bool:
+    """轮询日志尾部，看命令的效果行是否出现。"""
+    markers = expected_markers(command)
+    if not markers:
+        return False
+    path = Path(log_path)
+    deadline = time.time() + wait_seconds
+    while time.time() < deadline:
+        try:
+            # 日志可能几 MB；只读尾部，避免每次轮询整份文件
+            with path.open("r", encoding="utf-8", errors="ignore") as fh:
+                tail = fh.readlines()[-400:]
+        except OSError:
+            tail = []
+        if any(line_matches(line, marker) for line in tail for marker in markers):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+# ── restart 连带停掉依赖资源 → 自动补回 ────────────────────────────────────
+# FiveM 的 `restart X` 只重启 X；依赖 X 的资源会被**停掉且不自动拉起**，
+# 控制台只留一句 `Stopping resource`、不报错。2026-12-08 两次实测：
+# `restart custom-quest` 之后在线从 87 掉到 83（story-engine / custom-vehicles /
+# custom-director / qb-mechanicjob 全停），玩家侧表现是「功能突然没了」。
+# 规矩：只要发的是 restart/stop，就顺手按 boot.json 顺序把缺的补回来并打印补了哪些。
+SWEEP_VERBS = ("restart", "stop")
+SWEEP_ENV_GUARD = "TCITY_NO_AUTO_SWEEP"
+
+
+def should_auto_sweep(command: str, environ: dict | None = None) -> bool:
+    """这条命令之后要不要自动 restart_sweep。
+
+    只认 restart/stop；`start` 不能再触发（restart_sweep 内部就是发 `start X`，
+    否则无限递归）。环境变量 TCITY_NO_AUTO_SWEEP 是给嵌套调用留的保险。
+    """
+    env = os.environ if environ is None else environ
+    if env.get(SWEEP_ENV_GUARD):
+        return False
+    parts = command.strip().split()
+    if not parts:
+        return False
+    return parts[0].lower() in SWEEP_VERBS
+
+
+def auto_sweep() -> None:
+    """跑 restart_sweep.py，只回显结论行（在线数 / start 结果 / 补完之后）。"""
+    sweep = Path(__file__).with_name("restart_sweep.py")
+    if not sweep.is_file():
+        return
+    env = dict(os.environ)
+    env[SWEEP_ENV_GUARD] = "1"
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(sweep)],
+            capture_output=True, text=True, env=env, timeout=600,
+        )
+    except (OSError, subprocess.SubprocessError) as error:  # 补不上也不该让重启判失败
+        print(f"[console] 自动补资源失败：{error}", file=sys.stderr)
+        return
+    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    for line in output.splitlines():
+        if line.startswith(("在线", "  start", "补完之后")):
+            print(f"[sweep] {line}")
+
+
 def call_tool(tool: str, arguments: dict, timeout: float) -> str:
     address = os.environ.get("FIVEM_RCON_ADDRESS", "127.0.0.1:30130")
     password = os.environ.get("FIVEM_RCON_PASSWORD", "")
@@ -144,6 +252,10 @@ def main() -> int:
     parser.add_argument("--hold-ms", type=int, default=80, help="按键保持毫秒（默认 80）")
     parser.add_argument("--wait", type=float, default=0.0, help="命令发出后再等几秒收输出")
     parser.add_argument("--timeout", type=float, default=60.0, help="单次工具调用超时")
+    parser.add_argument("--verify-within", type=float, default=20.0,
+                        help="回执超时后，最多等几秒在日志里找效果行（默认 20）")
+    parser.add_argument("--require-ack", action="store_true",
+                        help="强制要求 RCON 回执；超时即失败（默认会用日志复核效果）")
     args = parser.parse_args()
 
     if not args.command and not args.key:
@@ -156,8 +268,23 @@ def main() -> int:
 
     if output:
         print(output)
+
+    # MCP 的 RCON 读超时是 5s，短命命令（status）没问题，`restart`/`ensure` 却经常来不及回执。
+    # 这里的规矩：**没回执不等于没生效** —— 去日志里找效果行；找不到才算失败（退出码 5）。
+    if (not args.require_ack) and (not args.key) and TIMEOUT_RE.search(output or ""):
+        log_path = os.path.join(os.environ.get("TEMP") or ".", "tcity_console.log")
+        if confirm_effect(args.command, log_path, args.verify_within):
+            print(f"[console] 回执超时，但日志已证实命令生效：{args.command}")
+            if should_auto_sweep(args.command):
+                auto_sweep()
+            return 0
+        print(f"[console] 回执超时，且日志里没看到效果：{args.command}", file=sys.stderr)
+        return 5
+
     if args.wait:
         time.sleep(args.wait)
+    if (not args.key) and should_auto_sweep(args.command):
+        auto_sweep()
     return 0
 
 

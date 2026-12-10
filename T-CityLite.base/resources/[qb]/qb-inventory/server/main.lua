@@ -460,6 +460,43 @@ QBCore.Functions.CreateCallback('qb-inventory:server:createDrop', function(sourc
     end
 end)
 
+--- 购买回包复验资质。
+--- 打开商店时 qb-shops 已经过滤过商品，但玩家保持界面 / 改过的客户端仍能对旧注册列表发
+--- attemptPurchase；吊销后必须在这里再判一次，不能只信 openShop 的过滤。
+--- 目前只硬拦 weapon；其他 requiredLicense 键按同一形状预留，暂不阻断。
+---@param player table QBCore Player object
+---@param requiredLicense string|nil
+---@return boolean
+local function purchaseLicenseAllows(player, requiredLicense)
+    if type(requiredLicense) ~= 'string' or requiredLicense == '' then
+        return true
+    end
+    if requiredLicense ~= 'weapon' then
+        return true
+    end
+
+    local metadata = type(player) == 'table' and type(player.PlayerData) == 'table'
+        and player.PlayerData.metadata or nil
+    if type(metadata) ~= 'table' then
+        return false
+    end
+
+    local identity = metadata.identity
+    local quals = type(identity) == 'table' and identity.quals or nil
+    if type(quals) == 'table' then
+        -- 投影存在就是权威：无行 = unclaimed，不能再回退 legacy。
+        local row = quals['weapon']
+        return type(row) == 'table' and row.status == 'active'
+    end
+
+    local certStatus = metadata.cert_status
+    if type(certStatus) == 'table' and certStatus.weapon == 'held' then
+        return true
+    end
+    local licences = metadata.licences
+    return type(licences) == 'table' and licences.weapon == true
+end
+
 QBCore.Functions.CreateCallback('qb-inventory:server:attemptPurchase', function(source, cb, data)
     local itemInfo = data.item
     local amount = data.amount
@@ -487,12 +524,13 @@ QBCore.Functions.CreateCallback('qb-inventory:server:attemptPurchase', function(
         end
     end
 
-    if shopInfo.items[itemInfo.slot].name ~= itemInfo.name then -- Check if item name passed is the same as the item in that slot
+    local shopItem = shopInfo.items[itemInfo.slot]
+    if not shopItem or shopItem.name ~= itemInfo.name then -- Check if item name passed is the same as the item in that slot
         cb(false)
         return
     end
 
-    if amount > shopInfo.items[itemInfo.slot].amount then
+    if amount > shopItem.amount then
         TriggerClientEvent('QBCore:Notify', source, 'Cannot purchase larger quantity than currently in stock', 'error')
         cb(false)
         return
@@ -504,7 +542,14 @@ QBCore.Functions.CreateCallback('qb-inventory:server:attemptPurchase', function(
         return
     end
 
-    local price = shopInfo.items[itemInfo.slot].price * amount
+    -- 服务端复核（必须在扣钱之前）：吊销/暂停后不能继续买枪。
+    if not purchaseLicenseAllows(Player, shopItem.requiredLicense) then
+        TriggerClientEvent('QBCore:Notify', source, 'Weapon license required', 'error')
+        cb(false)
+        return
+    end
+
+    local price = shopItem.price * amount
     -- E-2 / E-3（UX 经济模块）：购买结果要能对账。
     --   成功 → feed「支付 −$X · 物品 ×N · 余额 $Y」（金额与余额都在，玩家能自己核）
     --   失败 → error「现金不足，还差 $Z」（不只说"钱不够"，要给差额）
