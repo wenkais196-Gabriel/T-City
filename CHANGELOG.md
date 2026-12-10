@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- docs(plan): SPRINT 队列与重排后的 Must 对齐（2026-12-10）
+  - S1-05 由「产业两时钟 P0」（已下沉 Nice）改为「抗容量接线：connectqueue ensure + 阈值真机标定」，注明离线三件已由 #676 合入。
+  - S1-06 并入 `bans` 表验证；S1-07 并入「备份新鲜 ≤24h」与对外可见性（列表文案/端口 30130/外部 `info.json`/662MB 首进分发）。
+  - 「不在本队列」按新编号重列（#1/#2/#11/#12 → P2–P4），并写明产业两时钟已下沉。
+
 - feat(security): 抗容量三件（爆炸/实体/投射物预算）——圣诞 Must #7
   - 新增 `T-CityLite.base/resources/[custom]/custom-security/server/capacity.lua`：`explosionEvent` / `entityCreating` / `startProjectileEvent` 超限 `CancelEvent`；限流只走 core-framework 的 `RateLimitTokenBucket`（不维护第二份桶）；`source 0` 与 `admin`/`god` 豁免；被拒审计只写类型/次数/玩家 id，每玩家每类型 10s 节流（宪法第 7 条）。
   - 新 convar：`security_explosion_per_minute`(8) / `security_entity_per_minute`(30) / `security_projectile_per_minute`(20) / `security_capacity_log_cooldown_ms`(10000)；阈值 ≤0 一律 fail closed。
