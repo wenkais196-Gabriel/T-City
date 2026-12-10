@@ -481,7 +481,12 @@ function IndustryCycle.Current()
 end
 
 --- 旧单时钟状态（真实 phase、season_started_at 还是 NULL）接上两时钟。
---- 铁律：已有 phase 边界原样保留，只补 season 列；重复调用是 no-op。
+--- 铁律：**首季按正常长度从升级时刻重算**，不继承旧阶段窗口；重复调用是 no-op。
+---
+--- #418：把旧 `phase_ends_at` 直接当 `season_ends_at` 会让首季长达 10 天（活库实测 864,000 秒），
+--- 玩家等 10 天才看到第一次季节滚动，季度末也跟着偏移。反向的修法（保留旧开始时间、只重算结束）
+--- 更糟：结束时间会落在过去，tick 要一秒一格地补推上千次才能追上。
+--- 所以这里两条都取「升级时刻」当起点：丢掉的只是旧阶段的剩余时间（一次性），换来节奏立刻正确。
 ---@param state table
 ---@param now number
 ---@return boolean ok, string|nil errcode
@@ -492,10 +497,8 @@ local function upgradeToTwoClock(state, now)
     local weekIndex = IndustryCycle.WeekOfQuarter(state.cycle_no)
     local quarterNo = math.max(1, math.floor((math.max(1, state.cycle_no) - 1) / weeks) + 1)
 
-    local seasonStarted = tonumber(state.started_epoch) or now
-    local seasonEnds = tonumber(state.ends_epoch) or (now + IndustryCycle.SeasonSeconds(
-        weekIndex, seasonNo))
-    if seasonEnds < seasonStarted then seasonEnds = seasonStarted end
+    local seasonStarted = math.floor(now)
+    local seasonEnds = seasonStarted + IndustryCycle.SeasonSeconds(weekIndex, seasonNo)
 
     -- 季度末 = 本季结束 + 本季之后（本周余下 + 后续周）的所有季节。
     local remaining = 0

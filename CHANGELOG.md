@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+- fix(industry): 首季不再继承旧阶段窗口（升级后最长 10 天，#418）
+  - `cycle.lua` 的 `upgradeToTwoClock` 改为**从升级时刻**重算首季：`seasonStarted = now`、
+    `seasonEnds = now + SeasonSeconds(weekIndex, seasonNo)`，季度末相对它重算。
+  - 旧实现直接把 `phase_ends_at` 当 `season_ends_at`：活库实测 864,000 秒（convar 写 120），
+    玩家等 10 天才看到第一次季节滚动。反向修法（保留旧开始、只重算结束）会让结束时间落在过去，
+    tick 需一秒一格补推上千次，所以两条都取升级时刻。
+  - 用例：新增 `test_first_season_after_upgrade_is_one_normal_season_not_the_old_phase_window`；
+    改写 `test_initialize_upgrades_single_clock_state_to_two_clocks_once` 的边界断言。
+    注入「改回 state.ends_epoch」→ 2 条红。
 - feat(industry): 手机端存款与金库流水（#430）
   - `custom-industry` 新增 `Treasury.DepositForPlayer` + 导出 `DepositIndustryFunds`：Boss 判定 →
     EnsureAccount（自助开户）→ RemoveMoney('bank') → Deposit → 入账失败全额退回；与 `/orgfunddeposit` 共用同一实现。
