@@ -55,7 +55,7 @@ SonarCloud 的 PR 分析把**本次触碰的整份文件**计为 new code，于�
 
 | 文件 | 既有债 | 处理 |
 |---|---|---|
-| `custom-phone/web/tests/nui/harness.mjs` | `handleNui` 认知复杂度 24>15（S3776）、`postMessage(..., '*')`（S2819） | 抽 `appQueryResponse()` 分派；origin 改用 `window.location.origin`（实测消息仍送达） |
+| 手机 NUI 的 harness.mjs（`T-CityLite.base/resources/[custom]/custom-phone/web/tests/nui/`） | `handleNui` 认知复杂度 24>15（S3776）、`postMessage(..., '*')`（S2819） | 抽 `appQueryResponse()` 分派；origin 改用 `window.location.origin`（实测消息仍送达） |
 | `test_industry_{sales,production,cycle}.py` | 51 处 `assert A and B`（S9072） | 机械拆分，消息保留；59 passed |
 | `tools/dev/industry_sim/run_sim.py` | `--out` / `--write-baseline` / `--baseline` 直接 open（S8707 Path Traversal）、`compare_to_baseline` 复杂度 17>15 | 三条路径统一走 `_safe_output_path`（cwd 或临时目录之下）+ 拆 `_compare_metric`；新增越界路径必须被拒的用例 |
 
