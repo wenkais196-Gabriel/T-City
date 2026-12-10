@@ -208,6 +208,31 @@ function IndustryUi.Snapshot(value, orgId)
         },
     }
 
+    -- P1 两时钟（#409 / #428）：把内层季节与外层季度投影进只读快照。
+    -- 全部来自 IndustryCycle.Current + SeasonMultipliers，前端只渲染，不自行判季/算倍率。
+    -- 单时钟（legacy / 静态种子行）没有 season 时间戳：整个字段省略，不伪造。
+    if cycleState.two_clock then
+        local multipliers, multiplierErr = IndustryCycle.SeasonMultipliers(cycleState.season_name)
+        if not multipliers then return nil, multiplierErr or 'bad_season' end
+        snapshot.season = {
+            key = cycleState.season_name,
+            label = multipliers.label,
+            no = cycleState.season_no,
+            weekIndex = IndustryCycle.WeekOfQuarter(cycleState.cycle_no),
+            startedAt = cycleState.season_started_epoch,
+            endsAt = cycleState.season_ends_epoch,
+            production = multipliers.prod,
+            price = multipliers.price,
+            quota = multipliers.quota,
+            purchasable = multipliers.purchasable == true,
+        }
+        snapshot.quarter = {
+            no = cycleState.quarter_no,
+            endsAt = cycleState.quarter_ends_epoch,
+            weeksPerQuarter = IndustryCycle.WeeksPerQuarter(),
+        }
+    end
+
     -- P5 提现（#418）：只读展示字段，不参与任何判定。额度与税率来自 Config；
     -- 「本周已提」与 Treasury.WithdrawForPlayer 的额度判断同一口径（org_ledger 派生）。
     local weeklyQuota, taxRate, treasuryErr = Treasury.WithdrawalConfig()

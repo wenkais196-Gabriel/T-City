@@ -22,6 +22,21 @@ const INDUSTRY_APP = {
   actions: ['build', 'sell', 'hire', 'withdraw'],
 };
 
+// #428：两时钟快照的只读投影（字段名与 server/ui.lua 的 Snapshot 一致）。
+const SUMMER_SEASON = {
+  key: 'summer',
+  label: '夏',
+  no: 2,
+  weekIndex: 5,
+  startedAt: 1700000000,
+  endsAt: Math.floor(Date.now() / 1000) + 125,
+  production: 1,
+  price: 0.95,
+  quota: 0.85,
+  purchasable: true,
+};
+const SUMMER_QUARTER = { no: 2, endsAt: 1701000000, weeksPerQuarter: 13 };
+
 const SNAPSHOT = {
   orgId: 'mining_co',
   orgLabel: '洛圣都矿业公司',
@@ -464,6 +479,66 @@ export const industryScenarios = [
         ).length,
         0,
       );
+    },
+  },
+  {
+    surfaces: ['phone'],
+    name: '产业 App：季节条随快照变化，冬天提示产不出',
+    async run({ page, world }) {
+      // 单时钟快照没有 season/quarter：整条季节条不渲染（服务端省略，不是 {}）。
+      withIndustry(world);
+      await openIndustry(page, 'phone');
+      checkEqual('legacy 快照不该渲染季节条', await page.locator('.season-bar').count(), 0);
+
+      // 两时钟夏天快照：季节名 + 倒计时 + 三倍率 + 季度进度全部来自服务端。
+      world.industry = {
+        ...SNAPSHOT,
+        season: SUMMER_SEASON,
+        quarter: SUMMER_QUARTER,
+      };
+      await page.locator('.refresh-btn').click();
+      const summer = await waitFor(
+        async () => {
+          const text = (await page.locator('.season-bar').textContent().catch(() => '')) ?? '';
+          return text.includes('夏') ? text : false;
+        },
+        5000,
+        '刷新后必须渲染季节条',
+      );
+      checkIncludes('季度进度来自快照', summer, '第 2 季度 · 第 5/13 周');
+      checkIncludes('生产倍率来自快照', summer, '产 ×1.00');
+      checkIncludes('售价倍率来自快照', summer, '价 ×0.95');
+      checkIncludes('配额倍率来自快照', summer, '配额 ×0.85');
+      checkTruthy('倒计时按 endsAt 渲染成 mm:ss', /距季末 \d+:\d{2}/.test(summer));
+
+      // 冬天快照：倍率/可购置/store 全由服务端换掉，前端只重新渲染。
+      world.industry = {
+        ...SNAPSHOT,
+        season: {
+          ...SUMMER_SEASON,
+          key: 'winter',
+          label: '冬',
+          no: 4,
+          endsAt: Math.floor(Date.now() / 1000) + 80,
+          production: 0,
+          price: 1.5,
+          quota: 1.3,
+          purchasable: false,
+        },
+        quarter: { ...SUMMER_QUARTER, no: 2 },
+      };
+      await page.locator('.refresh-btn').click();
+      const winter = await waitFor(
+        async () => {
+          const text = (await page.locator('.season-bar').textContent().catch(() => '')) ?? '';
+          return text.includes('冬季：产不出') ? text : false;
+        },
+        5000,
+        '冬天快照必须更新季节条并提示产不出',
+      );
+      checkIncludes('冬天产不出提示', winter, '产不出、卖得掉、价高、不能建');
+      checkIncludes('倍率随快照变化', winter, '产 ×0.00');
+      checkEqual('旧季节名必须消失', winter.includes('夏'), false);
     },
   },
 ];
