@@ -33,6 +33,7 @@ review_by: 2027-02-28
 | 角色与出生 | [modules/identity.md](./modules/identity.md) | `qb-multicharacter`、`qb-spawn`、`qb-apartments` | **active** | 卡片标快照时间、删角色需输全名、脏数据容错；出生选择（I-3）单列一批 |
 | HUD 与状态 | [modules/hud.md](./modules/hud.md) | `qb-hud`、`qb-scoreboard` | **active** | 圆环数值 + 三档配色 + 低状态提醒 + `/menu` 冲突已修；**H-5 环心图标回归（PO 真机反馈）** |
 | 管理与审计 | [modules/admin.md](./modules/admin.md) | `custom-admin`、`custom-logs`、`/agent` | **active · 已交付** | 339 条命令清单（生成式）、`/tccops` 权限洞已修、审计 + 二次确认 |
+| 出租车（试点） | [modules/taxi.md](./modules/taxi.md) | `custom-quest`（Taxi 单趟闭环） | **draft** | 首个按「体验目标 → 四阶段」工作流做的模块；仅 S1 垂直切片，未启服实测 |
 
 ## 横向规则（所有模块都必须遵守）
 
