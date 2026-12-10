@@ -130,7 +130,7 @@ python3 tools/dev/fivem_console.py "police_backup_dev 1 1"    # serverId, tier
 |---|---|
 | 联网调研（开源实现怎么做的、native 在哪个端） | **好用**。要求每条结论带 URL，跑 `--allowedTools "WebSearch,WebFetch"` |
 | 本地代码评审 | **给预算**：最多 3 个文件、只允许 `Grep -n`/`Glob`、`--max-turns` 留够轮次；否则它会并行几十个 Read 把轮次烧光（实测 $2.05、零产出） |
-| 写代码/改仓库 | 不用。它看不到本仓的红线，改出来的东西还要逐行复核，收益为负 |
+| 真机验证脚本 / 探针的编写 | **不用 CC 主笔**：它看不到本仓红线，改出来还要逐行复核，收益为负。本仓**业务开发**的分工见 `agent-operating-model.md` §L3（CC 独占开发、Hermes 验收）与 `multi-agent-topology.md`（1 编排 + 2 写 + 2 读）；本节只约束「真机验证任务」内的分工 |
 | 并行子代理（delegate_task） | 适合互不依赖的信息收集，不适合同一文件的多处修改 |
 
 CC 的凭据走 Hermes 环境里的 `ANTHROPIC_*`，后端是 DeepSeek；
