@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(security): 抗容量三件（爆炸/实体/投射物预算）——圣诞 Must #7
+  - 新增 `T-CityLite.base/resources/[custom]/custom-security/server/capacity.lua`：`explosionEvent` / `entityCreating` / `startProjectileEvent` 超限 `CancelEvent`；限流只走 core-framework 的 `RateLimitTokenBucket`（不维护第二份桶）；`source 0` 与 `admin`/`god` 豁免；被拒审计只写类型/次数/玩家 id，每玩家每类型 10s 节流（宪法第 7 条）。
+  - 新 convar：`security_explosion_per_minute`(8) / `security_entity_per_minute`(30) / `security_projectile_per_minute`(20) / `security_capacity_log_cooldown_ms`(10000)；阈值 ≤0 一律 fail closed。
+  - 离线用例 `tests/agent/lua/cases/security_capacity.lua`（21 例，含错误形状与 fail-closed 反向校验）；`runner.lua` 18 → 19 suites，failed 0。
+  - **未接线**：`[standalone]/connectqueue` 仍未被任何模块 cfg `ensure`，`configs/modules/*.cfg` 未改；满员/爆炸的真机验证未做。
+
 
 - feat(workflow): 圣诞冲刺的可执行队列 + 一条验证命令 + DoR 闸门
   - `docs/plan/SPRINT.md`：把 `2026-12-christmas-sprint.md` §2 的 Must 变成 ≤7 条可拉取队列
