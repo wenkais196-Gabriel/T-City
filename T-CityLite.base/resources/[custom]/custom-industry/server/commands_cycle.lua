@@ -83,6 +83,42 @@ function IndustryCycleCommands.Settle(source, mode, cycleNo, now)
     return IndustrySettlement.SettleCycle(finalCycle, { trigger = 'command' })
 end
 
+--- /orgcycle 的诊断视图（#426）：只读 `IndustryCycle.Current()`，不另写 SQL。
+--- 真机卡死时一条命令能看出「时钟停在哪」：季节/季度边界、phase、结算水位、updated_at。
+---@param source number
+---@return boolean ok, string|nil errcode, table|nil info
+function IndustryCycleCommands.Info(source)
+    if tonumber(source) ~= 0 then
+        return false, 'not_console'
+    end
+
+    local state, stateErr = IndustryCycle.Current()
+    if not state then return false, stateErr or 'db_error' end
+
+    local function num(value)
+        return math.floor(tonumber(value) or 0)
+    end
+
+    local info = {
+        cycle_no = num(state.cycle_no),
+        quarter_no = num(state.quarter_no),
+        season = tostring(state.season_name or 'unknown'),
+        season_no = num(state.season_no),
+        phase = tostring(state.phase or 'unknown'),
+        settled_cycle_no = num(state.settled_cycle_no),
+        season_ends_at = num(state.season_ends_epoch),
+        quarter_ends_at = num(state.quarter_ends_epoch),
+        updated_at = num(state.updated_epoch),
+    }
+
+    print(('[custom-industry] orgcycle cycle_no=%d quarter_no=%d season=%s season_no=%d '
+        .. 'phase=%s settled_cycle_no=%d season_ends_at=%d quarter_ends_at=%d updated_at=%d'):format(
+        info.cycle_no, info.quarter_no, info.season, info.season_no, info.phase,
+        info.settled_cycle_no, info.season_ends_at, info.quarter_ends_at, info.updated_at))
+
+    return true, nil, info
+end
+
 function IndustryCycleCommands.Register()
     RegisterCommand('industry_setphase', function(source, args)
         local phase = tostring(args and args[1] or '')
@@ -112,6 +148,17 @@ function IndustryCycleCommands.Register()
         if result and result.already_settled then
             print(('[custom-industry] industry_settle cycle=%d already settled'):format(
                 result.cycle_no))
+        end
+    end, true)
+
+    RegisterCommand('orgcycle', function(source)
+        -- 双闸：restricted 已挡玩家，权限配置被改坏时这里的 source 判定仍然有效。
+        local ok, err = IndustryCycleCommands.Info(source)
+        if not ok then
+            if err ~= 'not_console' then
+                print(('[custom-industry] orgcycle failed: %s'):format(tostring(err)))
+            end
+            return
         end
     end, true)
 end
