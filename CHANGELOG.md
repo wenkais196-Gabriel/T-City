@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- docs(ops): 玩家规则 / 申诉入口 / 封禁文案骨架（#686，草稿，待填 5 个占位符）
+  - 新增 `docs/ops/player-rules-draft.md`：对外规则正文（底线 / RP 规则 / 账号 / 处罚阶梯）、三种申诉入口、两段封禁与踢出文案（贴 `Locale` 用）、发布位置表、与 Must #8/#10/#12 的接口、6 条「算不算完成」判据。
+  - 5 个占位符（服务器名 / Discord / 申诉频道 / QQ群 / 生效日）单列一张待填表，填完才能对外发布；issue #686 不因本文关闭。
+
 - fix(tools): `db_backup.py` 对象计数口径统一，恢复演练改为**断言**（#688）
   - manifest 现在写清三个数：`tables`（基表）/ `views`（视图）/ `objects`（两者之和 = `information_schema.TABLES` 行数），并记录 `counts_source`（`database` / `dump` 兜底）与 `dump` 自数结果。
   - 备份时从库里取权威计数（`SELECT SUM(TABLE_TYPE='BASE TABLE'), SUM(TABLE_TYPE='VIEW')`），不再只靠 dump 文本数 `CREATE TABLE`。
