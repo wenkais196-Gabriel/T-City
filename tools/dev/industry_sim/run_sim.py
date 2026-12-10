@@ -647,6 +647,15 @@ do
         local workstations = row and number(row.workstations) or 0
         local workstationCost = Facility.WorkstationCost('@@FACILITY@@', workstations)
         local upgradeCost = Facility.StockUpgradeCost('@@FACILITY@@', stockLevel)
+        local facilityConfig = Config.Industry.Facilities['@@FACILITY@@'] or {}
+        -- 配置里设施建设成本的字段是 baseCost（config/facility.lua）；buildCost 只是
+        -- 允许未来改名时的优先读法。两者都没有就按 0 处理，不猜价格。
+        local facilityCost = tonumber(facilityConfig.buildCost or facilityConfig.baseCost) or 0
+        -- 设施行是否存在以 Facility.Get 为准：季度结算会 DELETE 整行。
+        local facilityRow, facilityErr = Facility.Get(ORG)
+        if facilityErr and facilityErr ~= 'not_built' then
+            error('facility get failed at hour ' .. hour .. ': ' .. tostring(facilityErr))
+        end
         local ctx = {
             week = math.floor((hour - 1) / HOURS) + 1,
             hour = hour,
@@ -665,9 +674,34 @@ do
             workstation_cap = number(Config.Industry.Facilities['@@FACILITY@@'].workstationCap),
             workstation_cost = workstationCost and number(workstationCost) or 0,
             stock_upgrade_cost = upgradeCost and number(upgradeCost) or -1,
-            has_facility = row ~= nil,
+            facility_cost = facilityCost,
+            has_facility = facilityRow ~= nil,
         }
         local action = decide(ctx)
+
+        -- 季度软重置会 DELETE 设施行（settlement.lua 的清分清单第一条）。非 idle
+        -- 策略在设施缺失时重建，并补回 bootstrap 口径的第一工位；ref 带季度号，
+        -- 同一季度重试幂等、跨季度可复现。idle 是对照臂，不重建。
+        if not ctx.has_facility and POLICY ~= 'idle' then
+            local rebuiltOk, rebuiltErr = Facility.Build(ORG, '@@FACILITY@@', {
+                ref = ('sim:rebuild:q%d'):format(ctx.quarter),
+            })
+            if not rebuiltOk then
+                error('facility rebuild failed at hour ' .. hour .. ': ' .. tostring(rebuiltErr))
+            end
+            local rebuiltRow = __facilities[ORG]
+            if not rebuiltRow then error('facility row missing after rebuild') end
+            -- 真库默认值：stock_level = 0；last_tick_at = current_timestamp。
+            rebuiltRow.stock_level = 0
+            rebuiltRow.last_tick_epoch = __simNow
+            local hiredOk, hiredErr = Facility.AddWorkstation(ORG, {
+                ref = ('sim:hire:q%d:1'):format(ctx.quarter),
+            })
+            if not hiredOk then
+                error('rebuild workstation failed at hour ' .. hour
+                    .. ': ' .. tostring(hiredErr))
+            end
+        end
 
         -- 建工位：decide 只说数量；余额/上限由真实 Facility.AddWorkstation 裁决。
         for index = 1, math.max(0, number(action.build)) do

@@ -29,6 +29,8 @@ REPO = BASE.parent
 RUNNER = REPO / "tools" / "dev" / "industry_sim" / "run_sim.py"
 BASELINE = BASE / "tests" / "architecture" / "industry_sim_baseline.json"
 WEEKS = 13
+QUARTER_WEEKS = 52
+QUARTERS = 4
 POLICIES = ("idle", "steady", "max", "hoard")
 WEEK_KEYS = {
     "kind",
@@ -55,14 +57,16 @@ def load_runner():
     return module
 
 
-def run_runner(out: Path, policy: str, *extra: str, timeout: int = 240):
+def run_runner(
+    out: Path, policy: str, *extra: str, timeout: int = 240, weeks: int = WEEKS
+):
     """跑一次 CLI，返回 CompletedProcess。"""
     return subprocess.run(
         [
             sys.executable,
             str(RUNNER),
             "--weeks",
-            str(WEEKS),
+            str(weeks),
             "--policy",
             policy,
             "--out",
@@ -96,6 +100,24 @@ def runs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[list[dict]
             f"stdout={proc.stdout}\nstderr={proc.stderr}"
         )
         results[policy] = read_records(workdir / f"{policy}.jsonl")
+    return results
+
+
+@pytest.fixture(scope="module")
+def quarter_runs(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> dict[str, tuple[list[dict], dict]]:
+    """四种策略各跑一次 52 周（4 个季度）；idle 作跨季度重建的对照臂。"""
+    workdir = tmp_path_factory.mktemp("industry_sim_quarters")
+    results: dict[str, tuple[list[dict], dict]] = {}
+    for policy in POLICIES:
+        out = workdir / f"{policy}.jsonl"
+        proc = run_runner(out, policy, timeout=600, weeks=QUARTER_WEEKS)
+        assert proc.returncode == 0, (
+            f"{policy} 52 周仿真失败（rc={proc.returncode}）:\n"
+            f"stdout={proc.stdout}\nstderr={proc.stderr}"
+        )
+        results[policy] = read_records(out)
     return results
 
 
@@ -139,6 +161,37 @@ def test_four_policies_finish_13_weeks(runs) -> None:
     for policy in ("steady", "max", "hoard"):
         assert runs[policy][1]["quarter_revenue"] > 0, f"{policy} 没有收入"
     assert idle["quarter_revenue"] == 0
+
+
+def test_quarters_rebuild_and_keep_revenue(quarter_runs) -> None:
+    """季度软重置删设施行后：非 idle 策略重建（含首工位），每季度仍有收入。"""
+    for policy in ("steady", "max", "hoard"):
+        weekly, summary = quarter_runs[policy]
+        assert len(weekly) == QUARTER_WEEKS, (
+            f"{policy} 应有 {QUARTER_WEEKS} 条周记录，实际 {len(weekly)} 条"
+        )
+        assert summary["weeks"] == QUARTER_WEEKS
+        assert [row["week"] for row in weekly] == list(range(1, QUARTER_WEEKS + 1))
+
+        revenue_by_quarter = {quarter: 0 for quarter in range(1, QUARTERS + 1)}
+        for row in weekly:
+            revenue_by_quarter[row["quarter"]] += row["revenue"]
+        for quarter in range(1, QUARTERS + 1):
+            assert revenue_by_quarter[quarter] > 0, (
+                f"{policy} 第 {quarter} 季度没有收入：{revenue_by_quarter}"
+            )
+
+        # Q2 起设施行由策略重建：每个季度第 1 周起工位就必须 > 0。
+        for row in weekly:
+            if row["quarter"] >= 2:
+                assert row["workstations"] > 0, (
+                    f"{policy} 第 {row['week']} 周（Q{row['quarter']}）工位为 0："
+                    "季度重置后没有重建"
+                )
+
+    idle_weekly, _ = quarter_runs["idle"]
+    assert all(row["revenue"] == 0 for row in idle_weekly), "idle 不应产生收入"
+    assert all(row["workstations"] == 0 for row in idle_weekly), "idle 不应重建"
 
 
 def test_baseline_matches_default_config(tmp_path: Path) -> None:

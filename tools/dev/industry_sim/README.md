@@ -129,3 +129,17 @@ python tools/dev/industry_sim/run_sim.py --weeks 13 --policy steady --out /tmp/x
 
 早期 README 写着「`industry_sales` 没有 `phase` 列，跨阶段卖单会被拒」。该 bug 已由
 #408（配额按阶段独立）与 #409（`season` 维度接线）修复；当前基线建立在修复后的规则上。
+
+### 为什么要跑跨季度（52 周）
+
+季度软重置会 `DELETE FROM industry_facility`（`settlement.lua` 的清分清单第一条）。
+2026-11 之前的仿真器只在开局 `Facility.Build` 一次，于是 **Q2 起设施行永远不存在**、
+工位与收入恒为 0 —— 所有「多季度平衡」「马太效应被压住」的结论其实都没有依据。
+
+现在的规则：
+
+- `steady` / `max` / `hoard` 在设施缺失时自动重建（`sim:rebuild:q<季度>`）并补回首工位
+  （`sim:hire:q<季度>:1`）；ref 带季度号，同季度重试幂等、跨季度可复现；
+- `idle` **不重建**：它是对照臂，用来证明「Q2 起有收入」不是仿真器自己刷出来的；
+- 回归用例：`tests/unit/layer3_business/test_industry_sim.py::test_quarters_rebuild_and_keep_revenue`
+  （52 周 × 三策略每季度 revenue > 0，idle 允许 0）。

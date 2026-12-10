@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(tools): 产业仿真器跨季度重建设施（Q2 起不再恒零）+ 52 周回归用例（#425）
+  - `tools/dev/industry_sim/run_sim.py`：`ctx` 增加 `has_facility`（以 `Facility.Get` 为准）与
+    `facility_cost`；非 idle 策略在设施行被季度结算删掉后自动重建并补回首工位，
+    ref 带季度号（幂等 + 可复现）。
+  - 新增 `test_quarters_rebuild_and_keep_revenue`：52 周 × steady/max/hoard 每季度 revenue > 0，
+    idle 作对照允许 0。
 - feat(identity): S9b 航校考试闭环 + HUD（#653，PR #657）
   - 新资源 `T-CityLite.base/resources/[custom]/custom-flight-school`：`/flighttest` 报名/收费/教练机/独立 bucket/服务端 1s 采样/通过发照/失败清理。
   - core-identity Bus 增加 ExamStart/ExamCheckpoint/ExamAbort/ExamGet；客户端只画检查点/降落圈/HUD，不判定。
