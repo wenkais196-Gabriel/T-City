@@ -19,6 +19,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+
+- fix(industry): phase 与 season 不一致时自动对齐并继续推进（#420）
+  - `cycle.lua` 新增 `repairDerivedPhase`：`RollSeason` 在 guarded UPDATE 匹配 0 行时先自愈——
+    只对齐派生的 `phase` 列（CAS `WHERE phase = 旧值`，不动时间与计数），记 `cycle.repair` 审计 +
+    一行日志，然后用同一句 UPDATE 重试一次。
+  - 自愈失败（并发/真冲突）保持原语义 `conflict`，由 #426 的 `recordTickFailure` 节流留痕。
+  - 用例三条：不一致 → 一次 repair + 同 tick 推进；一致 → 不写 repair（噪声控制）；
+    UPDATE 恒失配 → 仍报 conflict 且不写 repair（不许假装修好了）。
 - fix(tools): 产业仿真器跨季度重建设施（Q2 起不再恒零）+ 52 周回归用例（#425）
   - `tools/dev/industry_sim/run_sim.py`：`ctx` 增加 `has_facility`（以 `Facility.Get` 为准）与
     `facility_cost`；非 idle 策略在设施行被季度结算删掉后自动重建并补回首工位，
