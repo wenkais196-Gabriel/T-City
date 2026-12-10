@@ -20,6 +20,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -233,3 +234,19 @@ def test_compare_helper_rejects_out_of_tolerance() -> None:
     assert runner.compare_to_baseline(
         {"quarter_revenue": 105, "workstations": 2, "stock_level": 1}, baseline, 0.10
     )
+
+
+def test_output_path_guard_rejects_paths_outside_cwd_and_temp() -> None:
+    """`--out` / `--write-baseline` 只允许写到工作目录或临时目录之下（Sonar S8707 Path Traversal）。
+
+    反向校验：给一个系统盘根下的路径必须被拒；给 tmp_path 必须放行。
+    """
+    runner = load_runner()
+
+    with pytest.raises(SystemExit):
+        # 临时目录的上一级（Windows: C:\Users\<user>，Linux: /）一定不在白名单里，
+        # 且两边都不是本仓库的工作目录。
+        runner._safe_output_path(Path(tempfile.gettempdir()).parent.parent / "sim-escape.jsonl")
+
+    tmp_target = Path(tempfile.gettempdir()) / "sim-guard-ok.jsonl"
+    assert runner._safe_output_path(tmp_target) == tmp_target.resolve()

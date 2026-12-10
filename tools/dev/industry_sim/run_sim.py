@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 import types
 from pathlib import Path
 
@@ -902,6 +903,37 @@ def write_jsonl(rows: list[dict], out_path: Path) -> None:
             handle.write("\n")
 
 
+def _safe_output_path(raw: Path) -> Path:
+    """把 CLI 传来的输出路径收敛到「工作目录或系统临时目录」之下。
+
+    仿真器虽是本地工具，但 `--out` / `--write-baseline` 直接 open() 会被 Sonar 的
+    taint 分析判成 Path Traversal（参数可以带 ../ 或任意绝对路径）。白名单两个根：
+    当前工作目录、tempfile.gettempdir()（pytest 的 tmp_path 就落在这里）。
+    """
+    path = Path(raw).expanduser().resolve()
+    roots = (Path.cwd().resolve(), Path(tempfile.gettempdir()).resolve())
+    if not any(path == root or root in path.parents for root in roots):
+        raise SystemExit(
+            f"[sim] 输出路径必须位于工作目录或临时目录之下：{path}"
+            f"（允许的根：{', '.join(str(root) for root in roots)}）"
+        )
+    return path
+
+
+def _compare_metric(key: str, expected, actual, tolerance: float) -> str | None:
+    """单个指标的偏离描述；未超阈值返回 None。"""
+    if not isinstance(actual, (int, float)):
+        return f"{key}: 仿真结果缺这个字段"
+    if expected == 0:
+        deviation = 0.0 if actual == 0 else float("inf")
+    else:
+        deviation = abs(actual - expected) / abs(expected)
+    if deviation <= tolerance:
+        return None
+    shown = "∞" if deviation == float("inf") else f"{deviation:+.1%}"
+    return f"{key}: baseline={expected} actual={actual} 偏离 {shown}（阈值 ±{tolerance:.0%}）"
+
+
 def compare_to_baseline(
     summary: dict, baseline: dict, tolerance: float = 0.10
 ) -> list[str]:
@@ -912,20 +944,9 @@ def compare_to_baseline(
         if key not in metrics:
             problems.append(f"{key}: 基线缺这个字段")
             continue
-        expected = metrics[key]
-        actual = summary.get(key)
-        if not isinstance(actual, (int, float)):
-            problems.append(f"{key}: 仿真结果缺这个字段")
-            continue
-        if expected == 0:
-            deviation = 0.0 if actual == 0 else float("inf")
-        else:
-            deviation = abs(actual - expected) / abs(expected)
-        if deviation > tolerance:
-            shown = "∞" if deviation == float("inf") else f"{deviation:+.1%}"
-            problems.append(
-                f"{key}: baseline={expected} actual={actual} 偏离 {shown}（阈值 ±{tolerance:.0%}）"
-            )
+        problem = _compare_metric(key, metrics[key], summary.get(key), tolerance)
+        if problem:
+            problems.append(problem)
     return problems
 
 
@@ -984,7 +1005,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     records = weekly + [summary]
-    write_jsonl(records, args.out)
+    write_jsonl(records, _safe_output_path(args.out))
 
     print(
         f"[sim] policy={summary['policy']} weeks={summary['weeks']} "
@@ -995,11 +1016,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.write_baseline is not None:
         payload = _baseline_payload(summary, args.weeks, args.sale_price)
-        args.write_baseline.parent.mkdir(parents=True, exist_ok=True)
-        with args.write_baseline.open("w", encoding="utf-8", newline="\n") as handle:
+        baseline_out = _safe_output_path(args.write_baseline)
+        baseline_out.parent.mkdir(parents=True, exist_ok=True)
+        with baseline_out.open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(json.dumps(payload, ensure_ascii=False, indent=2))
             handle.write("\n")
-        print(f"[sim] 基线已写入 {args.write_baseline}")
+        print(f"[sim] 基线已写入 {baseline_out}")
 
     if args.baseline is not None:
         if not args.baseline.is_file():
