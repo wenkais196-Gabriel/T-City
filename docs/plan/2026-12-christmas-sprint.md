@@ -4,7 +4,7 @@ type: plan
 status: active
 system: meta
 owner: hermes
-updated: 2026-12-09
+updated: 2026-12-10
 review_by: 2026-12-26
 plan_status: 1
 ---
@@ -24,24 +24,35 @@ plan_status: 1
 
 ## 2. Must（12 条，圣诞只做这些）
 
+**2026-12-10 修订**：按 MVP 门槛调研补入 6 项缺口（存档取证、对外可见性、玩家侧合规件、bans 表、抗容量、备份新鲜度），
+同时按 §7「超过 12 条就砍」做等价交换——原件中的 v0.7b 车载面板下沉 Nice、产业两时钟下沉 After、
+v0.7a 载具验收并入 #1、账本验收并入 #2。条数仍是 12，理由见 §2.1。
+
 | # | 事项 | 现状（证据） | 负责人 | 验收 |
 |---|---|---|---|---|
-| 1 | v0.7a 载具与物流**实机验收记录** | tag 已打，缺验收记录（`PROJECT_PROGRESS.md` 表） | Lead + 人 | 真机记录落 `docs/`，含失败项 |
-| 2 | v0.7b 车载面板实机验收 | `PROJECT_PROGRESS.md`：待实机验收 | 人 | 同上 |
-| 3 | 身份/资质 **S6–S7** | S5 已合（#635/#638）；`identity-authority/01-plan.md` S6/S7 todo | Writer A | `plan-status` 取证 + 闸门绿 |
+| 1 | **首小时链路彩排 + 载具/物流实机验收记录**（原 #1 + #7） | 无单一计划；v0.7a 缺验收记录（`PROJECT_PROGRESS.md`） | Lead 出任务书 + 人 | 5 人彩排走完 0–30 分钟无断点；载具/物流记录落 `docs/`（含失败项） |
+| 2 | **存档与账本一致性取证**（原 #9 扩口） | 存档链代码齐全（`qb-core/server/services/persistence_manager.lua`，900s 定时 + 掉线强存），**真机从未验过**；`economy/03-delivery.md` S1–S6 done | 人 + Lead | 记录钱/物/车/进度 → 重启 → 再进四项一致；账本抽 3 条路径对账 + 1 次重启对账 |
+| 3 | 热狗摊 **C / D1 / D2** | `jobs-content/13-hotdog-remaining-plan.md`：C、D1、D2 todo | Writer B | 新手可玩到的第一条完整职业线 |
 | 4 | 职业完整度 **S4 + X** | `jobs-content/15-career-completeness-plan.md`：S4/X todo | Writer B | 同上 |
-| 5 | 热狗摊 **C / D1 / D2** | `jobs-content/13-hotdog-remaining-plan.md`：C、D1、D2 todo | Writer B | 新手可玩到的第一条完整职业线 |
-| 6 | `world_trace` **读侧接 CityFeed** | `PROJECT_PROGRESS.md`：写侧已落地、读侧 0 消费者 | Writer A | 手机 CityFeed 能读到城市事件 |
-| 7 | 新手 30 分钟链路 | 无单一计划，分散在 story-engine / quest | Lead 出任务书 | 5 人彩排无断点 |
-| 8 | 产业两时钟 **P0 收尾** | #424–#428 五条已收口（`industry-ops/15-plan.md`，12/10 五个 PR）；`12-plan.md` 的 P0（跨阶段卖单）真机取数**仍缺** | Writer A | P0 done + 真机 |
-| 9 | 统一账本验收记录 | `economy/03-delivery.md`：S1–S6 全 done | Lead | 验收记录 + 一致性审计 |
-| 10 | 安全七项审计 **P0 清零** | 本冲刺首次做 | Auditor | P0 = 0，报告入库 |
-| 11 | 开服就绪 **P0 清零 + 备份恢复演练** | `tools/dev/launch_check.py` 可跑 | Lead + 人 | `--json` 存证 + 恢复耗时记录 |
-| 12 | 20 人压测 + 日志错误聚类清零 | 无记录 | 人 + Auditor | 30 分钟无红错，Top10 每条有 owner |
+| 5 | 身份/资质：**只保首线要用的证**（原 #3 收窄） | S5 已合（#635/#638）；S6/S7 todo | Writer A | 首线依赖的证可签发、被服务端校验 |
+| 6 | `world_trace` **读侧接 CityFeed** | 写侧已落地、读侧 0 消费者 | Writer A | 手机 CityFeed 能读到城市事件 |
+| 7 | **抗容量三件**：queue 接线 + 取消未授权 `explosionEvent` + 事件预算（新） | `[standalone]/connectqueue` 未 ensure；`explosionEvent` 仅被 monitor 记录不取消；`RateLimitTokenBucket` 外部调用点 0 | Writer A | 满员进队列而非被拒；循环爆炸不拖垮服务器；单人事件速率超限被拒并有审计 |
+| 8 | 安全七项审计 **P0 清零 + bans 表验证** | 本冲刺首次做；`bans` 表缺失时 `events.lua` 会拒绝**所有**连接 | Auditor | P0 = 0 且报告入库；生产库建表 + 封禁→重连被拒一次 |
+| 9 | 开服就绪：`launch_check` P0=0 + **备份新鲜 ≤24h** + 恢复演练 | 工具可跑（2026-12-10 实跑：P0 0 / P1 1）；`backups/` 最新是 2026-11-10 | Lead + 人 | `--json` 存证；新备份 + 恢复到 scratch 的耗时记录 |
+| 10 | **对外可见性**：列表文案 + 端口/防火墙 + 外部 `info.json` + 首进下载时长（新） | 生产模板 `sv_hostname`/`sv_projectName`/`sv_projectDesc` 仍是占位符；端口 **30130**（非社区默认 30120） | 人 | 外部网络能拿到 `info.json`、列表可见；全新客户端首进耗时记录 |
+| 11 | **玩家侧合规件**：规则页 + 申诉/客服入口 + 封禁文案（新） | `/report` 有（`qb-adminmenu`）；玩家协议/工单/对外 Discord 缺（`qb-core/config.lua` Discord 为空串） | Lead + 人 | 规则可访问；申诉有入口且 48h 内有响应人；封禁消息里写明申诉方式 |
+| 12 | 20 人压测 + **满员策略演练** + 日志错误聚类清零 | 无记录 | 人 + Auditor | 30 分钟无红错，Top10 每条有 owner；满员/排队行为记录在案 |
+
+### 2.1 为什么补了 6 项却仍是 12 条
+
+MVP 判据是「缺了就开不了门」，不是「功能列表好看」。原 12 条里有 4 条不满足这个判据（车载面板是增强件、
+产业两时钟与首小时无关、载具验收与账本验收可以并入更靠前的项），所以**补 6 砍 4、合并 2**，条数不变。
+逐条对照与证据见 2026-12-10 调研（结论已并入本表；调研原文不入库）。
 
 ## 3. Nice / After
 
-- **Nice（有余力才做）**：产业货币化重设计（`industry-ops/13`）、产业×犯罪双轨（`14`）、警察 P6 优化、UX 语义（`docs/plan/ux-semantics/`）。
+- **Nice（有余力才做）**：**v0.7b 车载面板实机验收**（原 Must #2 下沉）、**产业两时钟 P0 收尾**（原 Must #8 下沉；
+  Beta 公告里写「产业暂不开放」）、产业货币化重设计（`industry-ops/13`）、产业×犯罪双轨（`14`）、警察 P6 优化、UX 语义（`docs/plan/ux-semantics/`）。
 - **After（上线后）**：多语言 v1.4、硬核原位登录 v1.3、其余 30+ 个 active 计划、`dynamic workflows` 全仓审计。
 - 判据不变：**进 Must 的唯一理由 = 不满足那 12 条就上不了线。**
 
@@ -70,19 +81,22 @@ plan_status: 1
 | SDD 对成熟仓库的价值 | 借 converge | ⚠️ 无 retrofit 指导；只有 analyze/converge 只读 | **收窄**：只移植这两个 |
 | 多 agent 成本 | 15× token | 随人数线性增长 | 并发上限 3 |
 
-## 6. 拍板记录（2026-12-09）
+## 6. 拍板记录
 
-| # | 决定 | 结果 |
-|---|---|---|
-| 1 | 拓扑 | **B：1 编排 + 2 写 + 2 读 + 值守**（`docs/engineering/multi-agent-topology.md`） |
-| 2 | 圣诞范围 | **档 ②：新手 30 分钟链路 + 一条完整职业线**（热狗摊，Must #5） |
-| 3 | 真机窗口 | 每天 **20:00–22:00**；压测需 ≥3 人（协调人：本人） |
+| # | 日期 | 决定 | 结果 |
+|---|---|---|---|
+| 1 | 2026-12-09 | 拓扑 | **B：1 编排 + 2 写 + 2 读 + 值守**（`docs/engineering/multi-agent-topology.md`） |
+| 2 | 2026-12-09 | 圣诞范围 | **档 ②：新手 30 分钟链路 + 一条完整职业线**（热狗摊，Must #3） |
+| 3 | 2026-12-09 | 真机窗口 | 每天 **20:00–22:00**；压测需 ≥3 人（协调人：本人） |
+| 4 | 2026-12-10 | **公开 Beta** | 不启用白名单（`QBConfig.Server.Whitelist=false`）；`Closed`/`Whitelist` 只作应急闸，不写进对外流程。代价：破坏者零成本进入 → 由 Must #8（封禁链路）与 #11（申诉入口）兜底 |
+| 5 | 2026-12-10 | Must 补 6 项 | 存档取证 / 对外可见性 / 玩家侧合规件 / bans 表 / 抗容量三件 / 备份新鲜度；等价交换见 §2.1 |
 
 ## 7. 风险与回滚
 
 | 风险 | 触发信号 | 处置 |
 |---|---|---|
 | 范围反弹 | Must 清单超过 12 条 | 按「不满足就上不了线」逐条砍回 |
+| 公开 Beta 无门槛 | 出现刷金/挂机/破坏者，且封了还能开小号 | 封禁链路（Must #8）+ 事件预算（#7）+ 值守 + 日志留存 30 天；严重时临时打开 `Closed`/`Whitelist` 应急闸 |
 | 并行冲突 | 两个 Writer 改到同一文件 | 立即停一个，降为串行 |
 | 假绿 | 闸门绿但反向注入不红 | 该测试作废重写，不计入验收 |
 | 压测人凑不齐 | 12/20 前 <3 人 | 降到 10 人并发 + 延长观察，并接受更高风险 |
@@ -90,7 +104,7 @@ plan_status: 1
 | 并发改仓 | 未提交成果被另一会话清掉（2026-12-09 已发生一次） | 每批立刻 commit；长任务在 worktree 里做 |
 
 ```plan-status
-P0 | wip | - | 2026-12-09
+P0 | done | - | 2026-12-10
 P1 | todo | - | -
 P2 | todo | - | -
 P3 | todo | - | -
