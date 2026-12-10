@@ -31,7 +31,7 @@ v0.7a 载具验收并入 #1、账本验收并入 #2。条数仍是 12，理由�
 | # | 事项 | 现状（证据） | 负责人 | 验收 |
 |---|---|---|---|---|
 | 1 | **首小时链路彩排 + 载具/物流实机验收记录**（原 #1 + #7） | 无单一计划；v0.7a 缺验收记录（`PROJECT_PROGRESS.md`） | Lead 出任务书 + 人 | 5 人彩排走完 0–30 分钟无断点；载具/物流记录落 `docs/`（含失败项） |
-| 2 | **存档与账本一致性取证**（原 #9 扩口） | 存档链代码齐全（`qb-core/server/services/persistence_manager.lua`，900s 定时 + 掉线强存），**真机从未验过**；`economy/03-delivery.md` S1–S6 done | 人 + Lead | 记录钱/物/车/进度 → 重启 → 再进四项一致；账本抽 3 条路径对账 + 1 次重启对账 |
+| 2 | **存档与账本一致性取证**（原 #9 扩口） | 存档链代码齐全（`T-CityLite.base/resources/[qb]/qb-core/server/services/persistence_manager.lua`，900s 定时 + 掉线强存），**真机从未验过**；`economy/03-delivery.md` S1–S6 done | 人 + Lead | 记录钱/物/车/进度 → 重启 → 再进四项一致；账本抽 3 条路径对账 + 1 次重启对账 |
 | 3 | 热狗摊 **C / D1 / D2** | `jobs-content/13-hotdog-remaining-plan.md`：C、D1、D2 todo | Writer B | 新手可玩到的第一条完整职业线 |
 | 4 | 职业完整度 **S4 + X** | `jobs-content/15-career-completeness-plan.md`：S4/X todo | Writer B | 同上 |
 | 5 | 身份/资质：**只保首线要用的证**（原 #3 收窄） | S5 已合（#635/#638）；S6/S7 todo | Writer A | 首线依赖的证可签发、被服务端校验 |
@@ -40,7 +40,7 @@ v0.7a 载具验收并入 #1、账本验收并入 #2。条数仍是 12，理由�
 | 8 | 安全七项审计 **P0 清零 + bans 表验证** | 本冲刺首次做；`bans` 表缺失时 `events.lua` 会拒绝**所有**连接 | Auditor | P0 = 0 且报告入库；生产库建表 + 封禁→重连被拒一次 |
 | 9 | 开服就绪：`launch_check` P0=0 + **备份新鲜 ≤24h** + 恢复演练 | 工具可跑（2026-12-10 实跑：P0 0 / P1 1）；`backups/` 最新是 2026-11-10 | Lead + 人 | `--json` 存证；新备份 + 恢复到 scratch 的耗时记录 |
 | 10 | **对外可见性 + 首进分发**：列表文案 + 端口/防火墙 + 外部 `info.json` + 静态资源分发（新） | 生产模板 `sv_hostname`/`sv_projectName`/`sv_projectDesc` 仍是占位符；端口 **30130**（非社区默认 30120）；resources **662MB**（`[qb]` 373M + `[defaultmaps]` 220M），无 nginx `/files/` 缓存与 `adhesive_cdnKey`（`2026-12-christmas-launch-research.md` §2/§3） | 人 + Lead | 外部网络能拿到 `info.json`、列表可见；**外部全新客户端首进成功且耗时有记录**；分发方案（nginx 缓存或明确接受）写进公告 |
-| 11 | **玩家侧合规件**：规则页 + 申诉/客服入口 + 封禁文案（新） | `/report` 有（`qb-adminmenu`）；玩家协议/工单/对外 Discord 缺（`qb-core/config.lua` Discord 为空串） | Lead + 人 | 规则可访问；申诉有入口且 48h 内有响应人；封禁消息里写明申诉方式 |
+| 11 | **玩家侧合规件**：规则页 + 申诉/客服入口 + 封禁文案（新） | `/report` 有（`qb-adminmenu`）；玩家协议/工单/对外 Discord 缺（`T-CityLite.base/resources/[qb]/qb-core/config.lua` Discord 为空串） | Lead + 人 | 规则可访问；申诉有入口且 48h 内有响应人；封禁消息里写明申诉方式 |
 | 12 | 20 人压测 + **满员策略演练** + 日志错误聚类清零 | 无记录 | 人 + Auditor | 30 分钟无红错，Top10 每条有 owner；满员/排队行为记录在案 |
 
 ### 2.1 为什么补了 6 项却仍是 12 条
