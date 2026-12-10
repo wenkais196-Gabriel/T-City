@@ -37,6 +37,9 @@ local function integerConvar(name, default, minimum)
     return math.floor(numberConvar(name, default, minimum))
 end
 
+-- 起跑金 base 单独取出：津贴封顶的默认值就是它（见下方 QuarterPrestigeStipendCap）。
+local quarterStarterGrant = integerConvar('industry_quarter_starter', 200000, 0)
+
 Config.Industry.Cycle = {
     -- 顺序即推进顺序；industry_state.phase 存这里面的键。
     Order = { 'expansion', 'competition', 'maturity', 'recession' },
@@ -123,10 +126,21 @@ Config.Industry.Cycle = {
     -- 每季秒数覆盖（0 = 用 SeasonDays × Scale 推导）。验收旋钮：
     -- set industry_season_seconds 1 → 52 秒跑完一个季度。
     SeasonSecondsOverride = integerConvar('industry_season_seconds', 0, 0),
-    -- 季度软重置后的起跑金：base + prestige × stipend（demo 口径）。
+    -- 季度软重置后的起跑金：base + min(prestige × stipend, cap)（demo 口径）。
     -- 这是新货币点，写进审计与流水；prestige 用结算后的绝对值。
-    QuarterStarterGrant = integerConvar('industry_quarter_starter', 200000, 0),
+    -- 只有「本季度有销售额（result.revenue > 0）或结算前存在设施行」的组织才发。
+    QuarterStarterGrant = quarterStarterGrant,
     QuarterPrestigeStipend = integerConvar('industry_quarter_stipend', 10000, 0),
+
+    -- 津贴封顶（#424，convar `industry_quarter_stipend_cap`）：
+    -- prestige 随累计销售额持续增长（`PrestigeFor` 没有等级上限，10 级只是
+    -- PrestigeBonusMaxLevel 的**产能**加成封顶），所以 stipend × prestige 若不
+    -- 封顶，高威望组织的季度起跑金会远远超过实际运营量级，变成与经营无关的
+    -- 货币水龙头。prestige 的设计收益是产能（+2%/级），不是货币倍率，因此
+    -- 起跑金里的津贴部分封顶为 base：总额 ≤ 2 × QuarterStarterGrant。
+    -- 运营要单独调整时显式设 `industry_quarter_stipend_cap`（0 = 不给津贴）。
+    QuarterPrestigeStipendCap = integerConvar(
+        'industry_quarter_stipend_cap', quarterStarterGrant, 0),
 }
 
 -- ── P2 提现额度 / 税 + 季度分配（#410）──────────────────────────────
