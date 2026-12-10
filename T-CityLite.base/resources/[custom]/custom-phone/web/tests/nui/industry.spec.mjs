@@ -19,8 +19,23 @@ const INDUSTRY_APP = {
   label: '产业',
   icon: '⛏️',
   queries: ['snapshot', 'snapshot_estimate'],
-  actions: ['sell', 'hire', 'withdraw'],
+  actions: ['build', 'sell', 'hire', 'withdraw'],
 };
+
+// #428：两时钟快照的只读投影（字段名与 server/ui.lua 的 Snapshot 一致）。
+const SUMMER_SEASON = {
+  key: 'summer',
+  label: '夏',
+  no: 2,
+  weekIndex: 5,
+  startedAt: 1700000000,
+  endsAt: Math.floor(Date.now() / 1000) + 125,
+  production: 1,
+  price: 0.95,
+  quota: 0.85,
+  purchasable: true,
+};
+const SUMMER_QUARTER = { no: 2, endsAt: 1701000000, weeksPerQuarter: 13 };
 
 const SNAPSHOT = {
   orgId: 'mining_co',
@@ -378,6 +393,74 @@ export const industryScenarios = [
   },
   {
     surfaces: ['phone'],
+    name: '产业 App：未建厂时渲染建设卡片，建设只发 orgId/facilityType',
+    async run({ page, world }) {
+      withIndustry(world, {
+        producedUnits: 0,
+        facility: { built: false, buildCost: 50000, buildBlocked: null },
+        demand: undefined,
+        sellable: undefined,
+      });
+      await openIndustry(page, 'phone');
+
+      const text = (await page.locator('.industry-app').textContent()) ?? '';
+      checkIncludes('未建厂要渲染建设卡片', text, '建设施');
+      checkIncludes('说明尚未建设施', text, '尚未建设施');
+      checkIncludes('建设价格来自服务端快照', text, '$50,000');
+      checkEqual('无设施态不该渲染估价按钮', await page.locator('.estimate-btn').count(), 0);
+      checkEqual('无设施态不该渲染雇工位按钮', await page.locator('.hire-btn').count(), 0);
+      checkEqual('可建设时按钮可点', await page.locator('.build-btn').isDisabled(), false);
+
+      await page.locator('.build-btn').click();
+      await waitFor(
+        () => world.calls.some((c) => c.callback === 'appAction' && c.payload?.action === 'build'),
+        5000,
+        '点建设必须发 appAction(build)',
+      );
+      const call = world.calls.find(
+        (item) => item.callback === 'appAction' && item.payload?.action === 'build',
+      );
+      checkEqual('build 必须带 app_id', call.payload.app_id, 'industry');
+      // 前端不许把价格 / 禁用原因 / Boss 判定塞回服务端。
+      checkEqual(
+        'build 只带 orgId/facilityType',
+        Object.keys(call.payload.params ?? {}).sort().join(','),
+        'facilityType,orgId',
+      );
+      checkEqual('build 的 orgId 是自己的组织', call.payload.params?.orgId, 'mining_co');
+      checkEqual(
+        'facilityType 是唯一配置的设施类型',
+        call.payload.params?.facilityType,
+        'mine',
+      );
+    },
+  },
+  {
+    surfaces: ['phone'],
+    name: '产业 App：购置关闭时建设按钮禁用并说明原因',
+    async run({ page, world }) {
+      withIndustry(world, {
+        producedUnits: 0,
+        facility: { built: false, buildCost: 50000, buildBlocked: 'purchases_closed' },
+        demand: undefined,
+        sellable: undefined,
+      });
+      await openIndustry(page, 'phone');
+
+      const text = (await page.locator('.industry-app').textContent()) ?? '';
+      checkIncludes('购置关闭原因要显示出来', text, '当前阶段不可购置');
+      checkEqual('购置关闭时建设按钮禁用', await page.locator('.build-btn').isDisabled(), true);
+      checkEqual(
+        '购置关闭时不该发出建设动作',
+        world.calls.filter(
+          (call) => call.callback === 'appAction' && call.payload?.action === 'build',
+        ).length,
+        0,
+      );
+    },
+  },
+  {
+    surfaces: ['phone'],
     name: '产业 App：本周额度用尽时提现按钮禁用并说明原因',
     async run({ page, world }) {
       withIndustry(world, {
@@ -396,6 +479,66 @@ export const industryScenarios = [
         ).length,
         0,
       );
+    },
+  },
+  {
+    surfaces: ['phone'],
+    name: '产业 App：季节条随快照变化，冬天提示产不出',
+    async run({ page, world }) {
+      // 单时钟快照没有 season/quarter：整条季节条不渲染（服务端省略，不是 {}）。
+      withIndustry(world);
+      await openIndustry(page, 'phone');
+      checkEqual('legacy 快照不该渲染季节条', await page.locator('.season-bar').count(), 0);
+
+      // 两时钟夏天快照：季节名 + 倒计时 + 三倍率 + 季度进度全部来自服务端。
+      world.industry = {
+        ...SNAPSHOT,
+        season: SUMMER_SEASON,
+        quarter: SUMMER_QUARTER,
+      };
+      await page.locator('.refresh-btn').click();
+      const summer = await waitFor(
+        async () => {
+          const text = (await page.locator('.season-bar').textContent().catch(() => '')) ?? '';
+          return text.includes('夏') ? text : false;
+        },
+        5000,
+        '刷新后必须渲染季节条',
+      );
+      checkIncludes('季度进度来自快照', summer, '第 2 季度 · 第 5/13 周');
+      checkIncludes('生产倍率来自快照', summer, '产 ×1.00');
+      checkIncludes('售价倍率来自快照', summer, '价 ×0.95');
+      checkIncludes('配额倍率来自快照', summer, '配额 ×0.85');
+      checkTruthy('倒计时按 endsAt 渲染成 mm:ss', /距季末 \d+:\d{2}/.test(summer));
+
+      // 冬天快照：倍率/可购置/store 全由服务端换掉，前端只重新渲染。
+      world.industry = {
+        ...SNAPSHOT,
+        season: {
+          ...SUMMER_SEASON,
+          key: 'winter',
+          label: '冬',
+          no: 4,
+          endsAt: Math.floor(Date.now() / 1000) + 80,
+          production: 0,
+          price: 1.5,
+          quota: 1.3,
+          purchasable: false,
+        },
+        quarter: { ...SUMMER_QUARTER, no: 2 },
+      };
+      await page.locator('.refresh-btn').click();
+      const winter = await waitFor(
+        async () => {
+          const text = (await page.locator('.season-bar').textContent().catch(() => '')) ?? '';
+          return text.includes('冬季：产不出') ? text : false;
+        },
+        5000,
+        '冬天快照必须更新季节条并提示产不出',
+      );
+      checkIncludes('冬天产不出提示', winter, '产不出、卖得掉、价高、不能建');
+      checkIncludes('倍率随快照变化', winter, '产 ×0.00');
+      checkEqual('旧季节名必须消失', winter.includes('夏'), false);
     },
   },
 ];

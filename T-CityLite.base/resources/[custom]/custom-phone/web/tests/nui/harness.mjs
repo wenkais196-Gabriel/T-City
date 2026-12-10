@@ -320,6 +320,8 @@ export function createWorld() {
     industrySnapshotError: null,
     /** 市政厅 App 的假快照（cityhall snapshot 查询的原样投影）。 */
     cityhall: null,
+    /** 非空时 cityhall snapshot 查询走**失败**返回（success=false，模拟 no_response/timeout）。 */
+    cityhallFail: null,
     /** One-shot query failures; consumed so the next refresh succeeds. */
     failQueries: new Set(),
     failStatus: 500,
@@ -414,6 +416,43 @@ function industryData(world, payload) {
   return { rows: [], count: world.industry ? 1 : 0, snapshot: world.industry ?? undefined };
 }
 
+/** appQuery 的假后端（按 app_id 分派，再落到 world 的一次性失败/中止/挂起开关）。
+ *  单独成函数是因为 handleNui 的认知复杂度已经超 15（Sonar S3776），
+ *  同一条 switch 里再堆分支会把任何触及本文件的小改动都判红。 */
+function appQueryResponse(world, payload) {
+  const query = payload?.query;
+  if (payload?.app_id === 'quests') {
+    return ok({ success: true, data: questData(world, query) });
+  }
+  if (payload?.app_id === 'industry') {
+    return ok({ success: true, data: industryData(world, payload) });
+  }
+  if (payload?.app_id === 'cityhall') {
+    // 冷审 #644 遗留：transport 失败（no_response/timeout）必须可被 NUI 用例构造，
+    // 否则「错误态」永远只有 data.error 那一条路，失败态无覆盖。
+    if (world.cityhallFail) {
+      return {
+        status: world.cityhallFail.status ?? 500,
+        body: { success: false, error: world.cityhallFail.error ?? 'no_response' },
+      };
+    }
+    return ok({ success: true, data: cityhallData(world) });
+  }
+  if (world.failQueries.has(query)) {
+    world.failQueries.delete(query);
+    return { status: world.failStatus, body: { success: false, error: world.failError } };
+  }
+  if (world.abortQueries.has(query)) {
+    world.abortQueries.delete(query);
+    return { abort: true };
+  }
+  if (world.hangQueries.has(query)) {
+    world.hangQueries.delete(query);
+    return { hang: true };
+  }
+  return ok({ success: true, data: queryData(world, query) });
+}
+
 export function handleNui(world, callback, payload) {
   world.calls.push({ callback, payload });
 
@@ -440,29 +479,7 @@ export function handleNui(world, callback, payload) {
       world.clientErrors.push(payload);
       return ok({ ok: true });
     case 'appQuery': {
-      const query = payload?.query;
-      if (payload?.app_id === 'quests') {
-        return ok({ success: true, data: questData(world, query) });
-      }
-      if (payload?.app_id === 'industry') {
-        return ok({ success: true, data: industryData(world, payload) });
-      }
-      if (payload?.app_id === 'cityhall') {
-        return ok({ success: true, data: cityhallData(world) });
-      }
-      if (world.failQueries.has(query)) {
-        world.failQueries.delete(query);
-        return { status: world.failStatus, body: { success: false, error: world.failError } };
-      }
-      if (world.abortQueries.has(query)) {
-        world.abortQueries.delete(query);
-        return { abort: true };
-      }
-      if (world.hangQueries.has(query)) {
-        world.hangQueries.delete(query);
-        return { hang: true };
-      }
-      return ok({ success: true, data: queryData(world, query) });
+      return appQueryResponse(world, payload);
     }
     case 'appAction': {
       const action = payload?.action;
@@ -547,7 +564,12 @@ export async function installGameGlobals(page) {
 export async function openPhone(page, surface = 'phone') {
   // surface 是宿主（Lua）决定的形态；测试里直接指定它，模拟 SurfaceRules 的结论。
   for (let attempt = 0; attempt < 40; attempt += 1) {
-    await page.evaluate((id) => window.postMessage({ action: 'phone:open', surface: id }, '*'), surface);
+    // targetOrigin 用页面自身 origin（harness 从 127.0.0.1 起本地静态服务），
+    // 不用 '*'：Sonar S2819 会把通配 targetOrigin 判成安全漏洞。
+    await page.evaluate(
+      (id) => window.postMessage({ action: 'phone:open', surface: id }, window.location.origin),
+      surface,
+    );
     if (await page.locator('.phone-wrapper').isVisible().catch(() => false)) return;
     await page.waitForTimeout(50);
   }

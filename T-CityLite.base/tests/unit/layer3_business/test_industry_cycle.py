@@ -697,7 +697,8 @@ def test_season_roll_keeps_facility_workstations_stock_and_treasury():
     """, convars={"industry_season_seconds": "1"})
 
     assert out["OK"] == "true:nil", f"季节滚动失败：{out}"
-    assert out["FROM"] == "summer" and out["TO"] == "autumn"
+    assert out["FROM"] == "summer"
+    assert out["TO"] == "autumn"
     assert out["STOCK"] == "42:42", f"季节滚动改了库存：{out['STOCK']}"
     assert out["WS"] == "4:4", f"季节滚动改了工位：{out['WS']}"
     assert out["LEVEL"] == "2:2", f"季节滚动改了设施等级：{out['LEVEL']}"
@@ -805,3 +806,202 @@ def test_initialize_upgrades_single_clock_state_to_two_clocks_once():
     print({key: out[key] for key in (
         "OK", "SEASON", "SEASON_NO", "STARTED", "ENDS", "QUARTER",
         "QUARTER_END", "SETTLED_RESET", "ANNOUNCED_RESET", "ENDS_AGAIN")})
+
+
+# ══════════════════════════════════════════════════════════════════
+# P2 #426：周期推进失败可见（节流日志 + 审计 + /orgcycle + 心跳兜底）
+# ══════════════════════════════════════════════════════════════════
+#
+# 失败日志与审计共用同一个 60 秒节流键 `(reason, cycle_no, phase, season_no)`。
+# 这里用 TWO_CLOCK_HARNESS 构造 `phase` 与 `season` 不一致的库行：`Current()`
+# 按 season 映射出 phase，而假 DB 里存的 phase 是旧的 —— RollSeason 的
+# `AND phase = ?` 乐观守卫必然拿到 affectedRows = 0，于是返回 conflict。
+
+FAILURE_HARNESS = r"""
+--- 接管 print：失败日志是给人看的，不走 KEY|VALUE 输出协议。
+function __capturePrint()
+    __printed = {}
+    print = function(...)
+        local parts = {}
+        for index = 1, select('#', ...) do
+            parts[index] = tostring(select(index, ...))
+        end
+        __printed[#__printed + 1] = table.concat(parts, ' ')
+    end
+end
+
+function __countPrinted(needle)
+    local count = 0
+    for _, line in ipairs(__printed or {}) do
+        if line:find(needle, 1, true) then count = count + 1 end
+    end
+    return count
+end
+
+--- 造一行「season 与 phase 不一致」的两时钟状态：Current() 会按 season 映射
+--- expansion，但库里 phase 仍是 maturity，RollSeason 的 phase 守卫因此失配。
+function __seedConflictState(cycleNo)
+    __seedTwoClock({
+        cycle_no = cycleNo or 1, season = 'spring', season_no = 1,
+        phase = 'maturity',
+        season_started_epoch = 0, season_ends_epoch = 100,
+        quarter_started_epoch = 0, quarter_ends_epoch = 1000,
+    })
+end
+"""
+
+
+def test_tick_failure_writes_throttled_log_and_audit():
+    out = run(TWO_CLOCK_HARNESS + FAILURE_HARNESS + """
+        __reset()
+        __capturePrint()
+        __seedConflictState(1)
+
+        local ok, err = IndustryCycle.Tick(100)
+        __emit('OK', tostring(ok))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('LOG_COUNT', tostring(__countPrinted('cycle tick not ok')))
+        __emit('AUDIT_COUNT', tostring(__auditCount('cycle.tick_failed')))
+        __emit('AUDIT_PAYLOAD', tostring(__lastAuditPayload('cycle.tick_failed')))
+        __emit('LOG_LINE', tostring(__printed[1]))
+    """, convars={"industry_season_seconds": "1"})
+
+    assert out["OK"] == FALSE, f"前提不成立：phase/season 不一致没有触发 conflict：{out}"
+    assert out["ERR"] == "conflict"
+    assert out["LOG_COUNT"] == "1", f"推进失败没有留日志：{out}"
+    assert out["AUDIT_COUNT"] == "1", f"推进失败没有写 cycle.tick_failed 审计：{out}"
+    payload = out["AUDIT_PAYLOAD"] or ""
+    assert '"reason":"conflict"' in payload, f"审计 payload 缺 reason：{payload}"
+    assert '"cycle_no":1' in payload, payload
+    assert '"season_no":1' in payload, payload
+    assert '"phase":"expansion"' in payload, f"审计 payload 的 phase 不对：{payload}"
+    assert out["LOG_LINE"] == (
+        "[custom-industry] cycle tick not ok reason=conflict cycle=1 "
+        "phase=expansion season=1"
+    ), f"日志格式不对：{out['LOG_LINE']}"
+
+
+def test_tick_failure_throttle_is_keyed_by_the_four_tuple():
+    out = run(TWO_CLOCK_HARNESS + FAILURE_HARNESS + """
+        __reset()
+        __capturePrint()
+
+        __seedConflictState(1)
+        local firstOk, firstErr = IndustryCycle.Tick(100)
+        IndustryCycle.Tick(100)
+        IndustryCycle.Tick(100)
+        __emit('SAME_LOG', tostring(__countPrinted('cycle tick not ok')))
+        __emit('SAME_AUDIT', tostring(__auditCount('cycle.tick_failed')))
+
+        __seedConflictState(2)
+        local secondOk, secondErr = IndustryCycle.Tick(100)
+        __emit('NEW_LOG', tostring(__countPrinted('cycle tick not ok')))
+        __emit('NEW_AUDIT', tostring(__auditCount('cycle.tick_failed')))
+        __emit('RESULTS', tostring(firstOk) .. ':' .. tostring(firstErr or 'nil')
+            .. ':' .. tostring(secondOk) .. ':' .. tostring(secondErr or 'nil'))
+    """, convars={"industry_season_seconds": "1"})
+
+    assert out["RESULTS"] == "false:conflict:false:conflict", out["RESULTS"]
+    assert out["SAME_LOG"] == "1", f"同一四元组 60 秒内刷了多条日志：{out}"
+    assert out["SAME_AUDIT"] == "1", f"同一四元组 60 秒内写了多条审计：{out}"
+    assert out["NEW_LOG"] == "2", f"换了 cycle 后节流没有立刻重开：{out}"
+    assert out["NEW_AUDIT"] == "2", f"换了 cycle 后审计没有立刻重开：{out}"
+
+
+def test_orgcycle_prints_nine_diagnostic_fields_and_is_console_only():
+    out = run(TWO_CLOCK_HARNESS + FAILURE_HARNESS + """
+        __reset()
+        __capturePrint()
+        __seedTwoClock({
+            cycle_no = 5, quarter_no = 2, season = 'summer', season_no = 2,
+            season_started_epoch = 100, season_ends_epoch = 200,
+            quarter_started_epoch = 50, quarter_ends_epoch = 10000,
+            settled_cycle_no = 1, result_announced_cycle = 1,
+        })
+        __state.updated_epoch = 12345
+        -- 两时钟探针的 industry_state 读回不含 updated_epoch；补上它，
+        -- 证明 /orgcycle 的 updated_at 确实取 Current()，而不是命令里另写 SQL。
+        local baseSingle = MySQL.single.await
+        MySQL.single.await = function(sql, values)
+            local row = baseSingle(sql, values)
+            if row and sql:find('FROM industry_state', 1, true) then
+                row.updated_epoch = __state.updated_epoch
+            end
+            return row
+        end
+
+        IndustryCycleCommands.Register()
+        local handler = __handlers['orgcycle']
+        __emit('HANDLER', tostring(handler ~= nil))
+        if handler then handler(0) end
+        __emit('ORG_LINE', tostring(__printed[#__printed]))
+        local afterConsole = #__printed
+        if handler then handler(1) end
+        __emit('PLAYER_EXTRA_LINES', tostring(#__printed - afterConsole))
+
+        local infoOk, infoErr = false, 'missing'
+        if IndustryCycleCommands.Info then
+            infoOk, infoErr = IndustryCycleCommands.Info(1)
+        end
+        __emit('INFO_PLAYER', tostring(infoOk) .. ':' .. tostring(infoErr))
+    """, convars={"industry_season_seconds": "1"})
+
+    assert out["HANDLER"] == TRUE, "/orgcycle 没有注册成控制台命令"
+    assert out["PLAYER_EXTRA_LINES"] == "0", "/orgcycle 没有对玩家再判一次 source == 0"
+    assert out["INFO_PLAYER"] == "false:not_console"
+    line = out["ORG_LINE"]
+    fields = {}
+    for token in line.split():
+        key, sep, value = token.partition("=")
+        if sep:
+            fields[key] = value
+    assert fields == {
+        "cycle_no": "5",
+        "quarter_no": "2",
+        "season": "summer",
+        "season_no": "2",
+        "phase": "competition",
+        "settled_cycle_no": "1",
+        "season_ends_at": "200",
+        "quarter_ends_at": "10000",
+        "updated_at": "12345",
+    }, f"/orgcycle 的 9 个字段不齐或取值不对：{line}"
+
+
+def test_heartbeat_survives_settleall_crash_and_keeps_ticking():
+    out = run(FAILURE_HARNESS + """
+        __reset()
+        __capturePrint()
+        AddEventHandler = function() end
+        local thread
+        CreateThread = function(fn) thread = fn end
+        Wait = function() end
+        IndustryProduction.Start({ onTick = function() end })
+
+        local calls = 0
+        IndustryProduction.SettleAll = function()
+            calls = calls + 1
+            if calls == 1 then error('probe: settleall exploded') end
+            return true, nil, { settled = 0, failed = 0 }
+        end
+
+        local waits = 0
+        Wait = function()
+            waits = waits + 1
+            if waits >= 3 then error('__heartbeat_stop__') end
+        end
+
+        local stoppedOk, stoppedErr = pcall(thread)
+        __emit('THREAD_OK', tostring(stoppedOk))
+        __emit('THREAD_ERR', tostring(stoppedErr))
+        __emit('SETTLE_CALLS', tostring(calls))
+        __emit('CRASH_LINES', tostring(__countPrinted('production tick crashed')))
+    """)
+
+    assert out["THREAD_OK"] == FALSE
+    # Lua 的 error() 会在消息前加 "chunk:line: "，断言只认尾部（否则测的是 Lua 的报错格式）。
+    assert out["THREAD_ERR"].endswith("__heartbeat_stop__"), (
+        f"SettleAll 抛异常打死了心跳线程：{out}"
+    )
+    assert out["SETTLE_CALLS"] == "2", "SettleAll 抛异常后下一轮心跳没有继续跑"
+    assert out["CRASH_LINES"] == "1", f"SettleAll 异常没有被捕获并留痕：{out}"

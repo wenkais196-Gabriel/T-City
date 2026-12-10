@@ -145,8 +145,16 @@ export const cityhallScenarios = [
       for (const label of ['身份卡', '执照与许可', '签发记录']) {
         checkTruthy(`tab: ${label}`, tabTexts.some((item) => item.includes(label)));
       }
-      for (const no of ['01', '02', '03']) {
-        checkTruthy(`目录编号: ${no}`, tabTexts.some((item) => item.includes(no)));
+      for (const [no, label] of [
+        ['01', '身份卡'],
+        ['02', '执照与许可'],
+        ['03', '签发记录'],
+      ]) {
+        // 编号必须与它自己的标签同键（旧写法 item.includes('01') 会让「编号渲染错位」也绿）。
+        checkTruthy(
+          `目录编号 ${no} 对应 ${label}`,
+          tabTexts.some((item) => item.trim().startsWith(no) && item.includes(label)),
+        );
       }
 
       // 只读身份查询：只带 app_id/query，不把 citizenid/name 传到服务端。
@@ -303,6 +311,30 @@ export const cityhallScenarios = [
       await openTab(page, '执照与许可');
       const emptyText = (await page.locator('.cityhall-app').textContent()) ?? '';
       checkIncludes('错误态仍显示空状态', emptyText, EMPTY_TEXT);
+    },
+  },
+  {
+    surfaces: ['phone'],
+    name: '市政厅 App：查询失败只出错误条，不给窗口号（不把宕机说成未登记）',
+    async run({ page, world }) {
+      world.apps = [...world.apps, CITYHALL_APP];
+      // success=false：snapshot 恒为 null，此时「请前往 1 号窗口」是错误引导（冷审 #644 P1）。
+      world.cityhallFail = { error: 'no_response' };
+      await openCityHall(page, 'phone');
+
+      const text = await waitFor(
+        async () => {
+          const value = (await page.locator('.cityhall-app').textContent().catch(() => '')) ?? '';
+          return value.includes('档案暂时无法调取') ? value : false;
+        },
+        5000,
+        '查询失败必须显示错误条',
+      );
+
+      checkIncludes('错误条照常给下一步', text, '请稍后在市政厅终端重试');
+      checkTruthy('失败态不给窗口号', !text.includes('1 号窗口'));
+      checkTruthy('失败态不说「暂未查到本人身份登记」', !text.includes('暂未查到本人身份登记'));
+      checkTruthy('失败态不直出错误码', !text.includes('no_response'));
     },
   },
 ];

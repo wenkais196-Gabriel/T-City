@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     ref 带季度号（幂等 + 可复现）。
   - 新增 `test_quarters_rebuild_and_keep_revenue`：52 周 × steady/max/hoard 每季度 revenue > 0，
     idle 作对照允许 0。
+- fix(industry): 周期推进失败可见 —— 节流日志 + `cycle.tick_failed` 审计 + `/orgcycle`（#426）
+  - `cycle.lua` 新增 `recordTickFailure`：按 (reason, cycle_no, phase, season_no) 四元组 60 秒节流，
+    换任一维度立刻重开；payload 只有这四个排查字段。
+  - `production.lua` 心跳把 `SettleAll` 也包 pcall，异常不再打死线程。
+  - `commands_cycle.lua` 新增 `/orgcycle`（restricted + source==0 双闸），9 个字段读自 `IndustryCycle.Current()`。
+- **Added（#428）**：产业快照新增只读 `season` / `quarter`（两时钟状态；单时钟省略），手机产业 App 顶部季节条渲染季节名、距季末倒计时、产/价/配额倍率、季度进度与冬季提示。
+- fix(phone): 市政厅 App 查询失败时不再给「1 号窗口」错误引导（冷审 #644 P1）
+  - `CityHall.svelte`：`snapshot == null && error` 时只出错误条，不再同时渲染「暂未查到本人身份登记，请前往市政厅 1 号窗口核对」。
+  - NUI：harness 新增 `cityhallFail`（success=false 模拟 no_response/timeout），补一条失败态场景；`目录编号` 断言改为「编号必须与自己的标签同键」。
+- **手机产业 App 建设施入口（#427）**：未建厂快照返回 `facility={built=false,buildCost,buildBlocked}`，新增 `BuildIndustryFacility` 导出（薄包装 `Facility.Build`）；手机动作只发 `orgId`+`facilityType`，前端无设施态渲染建设卡片。
 - test(phone): 拖车费直扣出口离线用例（#643）
 - fix(industry): 起跑金只发给本季度有销售额或结算前有设施的 org，津贴按 `industry_quarter_stipend_cap` 封顶（#424）
 - feat(identity): S9b 航校考试闭环 + HUD（#653，PR #657）

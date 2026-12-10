@@ -4,7 +4,8 @@
 
 1. **Snapshot 逐字段来自 SQL/配置**：余额、设施、库存、配额、售价、`orgRemaining`
    与 `maxQty` 的算式（`min(stock, orgRemaining, globalRemaining)`）全部由服务端算好；
-2. **未建厂**：`built=false`（facility/demand/sellable 省略），不抛错；
+2. **未建厂**：`facility.built=false` + `buildCost` + `buildBlocked`（demand/sellable 省略），
+   不抛错；建设价格与禁用原因由服务端算，前端不复制购置窗口 / Boss / 余额规则；
 3. **EstimateSale 与 SettleSale 同金额**：同一组输入、同一套 core_economy 系数，
    且 Estimate 前后不写库、不占配额；
 4. **鉴权**：非成员 `not_member`、成员非 Boss 的写操作 `not_boss`，均不写库；
@@ -82,6 +83,40 @@ function __withdrawBoss(bank)
         RemoveMoney = function() return false end,
     }
     return player
+end
+"""
+
+
+#: #428 两时钟读路径的假 DB 扩展：`IndustryCycle.Current()` 从 `industry_state`
+#: 读一行，而 S5 的假 DB 没有这张表（没有行 = 旧单时钟回落）。其余查询仍走原链路。
+TWO_CLOCK_UI_PRELUDE = r"""
+local __baseSeasonSingle = MySQL.single.await
+local __industryState = nil
+MySQL.single.await = function(sql, values)
+    if sql:find('FROM industry_state', 1, true) then
+        return __industryState and __industryCopy(__industryState) or nil
+    end
+    return __baseSeasonSingle(sql, values)
+end
+
+---@param fields table 与 STATE_SELECT 的列同名；不传 season_started_epoch 即旧单时钟行。
+function __seedIndustryState(fields)
+    __industryState = {
+        cycle_no = fields.cycle_no or 1,
+        phase = fields.phase or 'expansion',
+        started_epoch = fields.started_epoch or 0,
+        ends_epoch = fields.ends_epoch or 0,
+        warning_done = fields.warning_done or false,
+        settled_cycle_no = fields.settled_cycle_no or 0,
+        result_announced_cycle = fields.result_announced_cycle or 0,
+        quarter_no = fields.quarter_no,
+        season = fields.season,
+        season_no = fields.season_no,
+        season_started_epoch = fields.season_started_epoch,
+        season_ends_epoch = fields.season_ends_epoch,
+        quarter_started_epoch = fields.quarter_started_epoch,
+        quarter_ends_epoch = fields.quarter_ends_epoch,
+    }
 end
 """
 
@@ -164,7 +199,7 @@ def test_snapshot_fields_match_seeded_sql():
 # ══════════════════════════════════════════════════════════════════
 
 
-def test_unbuilt_facility_returns_snapshot_without_subsections():
+def test_unbuilt_facility_returns_build_fields_without_subsections():
     out = run("""
         __reset()
         __seedOrg('mining_co', 500)
@@ -172,7 +207,9 @@ def test_unbuilt_facility_returns_snapshot_without_subsections():
         local snap, err = IndustryUi.Snapshot(boss(), 'mining_co')
         __emit('OK', tostring(snap ~= nil))
         __emit('ERR', tostring(err or 'nil'))
-        __emit('FACILITY', tostring(snap and snap.facility))
+        __emit('BUILT', tostring(snap and snap.facility and snap.facility.built))
+        __emit('BUILDCOST', tostring(snap and snap.facility and snap.facility.buildCost))
+        __emit('BUILDBLOCK', tostring(snap and snap.facility and snap.facility.buildBlocked))
         __emit('DEMAND', tostring(snap and snap.demand))
         __emit('SELLABLE', tostring(snap and snap.sellable))
         __emit('PRODUCED', tostring(snap and snap.producedUnits))
@@ -181,7 +218,9 @@ def test_unbuilt_facility_returns_snapshot_without_subsections():
     """)
     assert out["OK"] == TRUE
     assert out["ERR"] == NIL, f"未建厂不应报错：{out}"
-    assert out["FACILITY"] == NIL
+    assert out["BUILT"] == FALSE, "未建厂必须显式给出 facility.built=false"
+    assert out["BUILDCOST"] == "50000", "建设价格必须来自 Config.Industry.Facilities.mine.baseCost"
+    assert out["BUILDBLOCK"] == "funds", "余额 500 < 50000 时必须给出 funds"
     assert out["DEMAND"] == NIL
     assert out["SELLABLE"] == NIL
     assert out["PRODUCED"] == "0"
@@ -455,6 +494,12 @@ _G.exports = {
       __hireArgs = { source = source, orgId = orgId }
       return true, nil, 67500, 3
     end,
+    BuildIndustryFacility = function(_, source, orgId, facilityType)
+      __calls[#__calls + 1] = 'build'
+      __buildArgs = { source = source, orgId = orgId, facilityType = facilityType }
+      if __buildErr then return false, __buildErr end
+      return true, nil, 50000
+    end,
     WithdrawIndustryFunds = function(_, source, orgId, amount)
       __calls[#__calls + 1] = 'withdraw'
       __withdrawArgs = { source = source, orgId = orgId, amount = amount }
@@ -671,6 +716,7 @@ def test_ui_wiring_registers_callbacks_and_exports():
         "SellIndustryStock",
         "HireIndustryWorkstation",
         "WithdrawIndustryFunds",
+        "BuildIndustryFacility",
     }, f"export 注册面变了：{sorted(exports)}"
     # S5 只加 callback/export，不新增服务端事件或线程。
     assert out["QBCORE_COUNT"] == "7"
@@ -738,7 +784,8 @@ def test_disabled_resource_still_answers_the_ui_probe():
     # 所以在关闭状态下调用只会拿到 disabled 错误码，不会真的读库或给钱。
     assert out["EXPORTS"] == (
         "CanAccessIndustry,GetIndustrySnapshot,EstimateIndustrySale,"
-        "SellIndustryStock,HireIndustryWorkstation,WithdrawIndustryFunds"
+        "SellIndustryStock,HireIndustryWorkstation,WithdrawIndustryFunds,"
+        "BuildIndustryFacility"
     ), f"导出面变了：{out['EXPORTS']}"
     assert out["QBCORE_COUNT"] == "0", f"关闸时不该注册命令：{out}"
     assert out["NATIVE"] == "", f"关闸时不该注册原生命令：{out['NATIVE']}"
@@ -1038,7 +1085,7 @@ def test_snapshot_exposes_read_only_withdraw_quota():
         __emit('WITHDRAWN', tostring(snap and snap.treasury and snap.treasury.withdrawnThisWeek))
         __emit('RATE', tostring(snap and snap.treasury and snap.treasury.taxRate))
         __emit('BAL', tostring(snap and snap.balance))
-        __emit('FACILITY', tostring(snap and snap.facility))
+        __emit('BUILT', tostring(snap and snap.facility and snap.facility.built))
         __emit('SALES', tostring(__salesCount()))
     """)
 
@@ -1048,7 +1095,7 @@ def test_snapshot_exposes_read_only_withdraw_quota():
     assert out["WITHDRAWN"] == "15000", "本周已提必须从 org_ledger 的 -delta 派生"
     assert out["RATE"] == "0.2", "税率必须来自 config/cycle.lua"
     assert out["BAL"] == "35000"
-    assert out["FACILITY"] == NIL, "未建厂也必须能读到 treasury 字段"
+    assert out["BUILT"] == FALSE, "未建厂也必须能读到 treasury 字段"
     assert out["SALES"] == "0"
 
 
@@ -1093,7 +1140,8 @@ def test_withdraw_export_burns_tax_and_enforces_weekly_quota():
     assert '"result":"ok"' in out["PAYLOAD1"], out["PAYLOAD1"]
     assert '"tax_burned":5000' in out["PAYLOAD1"], out["PAYLOAD1"]
     assert '"net":20000' in out["PAYLOAD1"], out["PAYLOAD1"]
-    assert out["NET1"] == "20000" and out["TAX1"] == "5000", "info 没有回净值/税"
+    assert out["NET1"] == "20000", "info 没有回净值"
+    assert out["TAX1"] == "5000", "info 没有回税额"
 
     assert out["OK2"] == FALSE
     assert out["ERR2"] == "weekly_quota_exceeded", (
@@ -1225,3 +1273,337 @@ def test_phone_withdraw_forwards_server_error_codes():
 
     assert out["QUOTA"] == "false:weekly_quota_exceeded", "额度错误码被手机层折叠了"
     assert out["NOT_BOSS"] == "false:not_boss", "Boss 错误码被手机层折叠了"
+
+
+# ══════════════════════════════════════════════════════════════════
+# 15. #427 手机建厂入口：未建厂快照 + BuildIndustryFacility 导出
+#
+# 规则仍然只有一处：Facility.Build（购置窗口 / 已建 / 扣款 / 回滚）。
+# ui.lua 的导出只做 source → Player 解析与成员/Boss 复验；手机动作只转发
+# orgId + facilityType。快照的 buildBlocked 是展示字段，写路径不复用它。
+# ══════════════════════════════════════════════════════════════════
+
+
+def test_unbuilt_snapshot_build_card_is_ready_when_purchasable_boss_funded():
+    """用例 1：可购置 + Boss + 余额够 → built=false / buildCost / buildBlocked=nil。"""
+    out = run("""
+        __reset()
+        __seedOrg('mining_co', 80000)
+
+        local snap, err = IndustryUi.Snapshot(boss(), 'mining_co')
+        __emit('OK', tostring(snap ~= nil))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('BUILT', tostring(snap and snap.facility and snap.facility.built))
+        __emit('COST', tostring(snap and snap.facility and snap.facility.buildCost))
+        __emit('BLOCK', tostring(snap and snap.facility and snap.facility.buildBlocked))
+        __emit('DEMAND', tostring(snap and snap.demand))
+        __emit('SELLABLE', tostring(snap and snap.sellable))
+    """)
+    assert out["OK"] == TRUE
+    assert out["ERR"] == NIL, f"快照失败：{out}"
+    assert out["BUILT"] == FALSE, "未建厂必须显式给出 facility.built=false"
+    assert out["COST"] == "50000", "buildCost 必须来自配置，不能由前端猜"
+    assert out["BLOCK"] == NIL, "Boss + 余额够 + 可购置时不应有禁用原因"
+    assert out["DEMAND"] == NIL
+    assert out["SELLABLE"] == NIL
+
+
+def test_unbuilt_snapshot_reports_purchases_closed_and_export_rejects():
+    """用例 2：冬天（purchasable=false）→ buildBlocked=purchases_closed；导出也拒绝。"""
+    out = run("""
+        __reset()
+        __seedOrg('mining_co', 80000)
+        local realCurrent = IndustryCycle.Current
+        IndustryCycle.Current = function()
+            local state = realCurrent()
+            state.purchasable = false
+            state.phase = 'recession'
+            state.label = '冬'
+            return state
+        end
+
+        local snap, err = IndustryUi.Snapshot(boss(), 'mining_co')
+        __emit('OK', tostring(snap ~= nil))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('BLOCK', tostring(snap and snap.facility and snap.facility.buildBlocked))
+
+        local built, buildErr = __exportFns.BuildIndustryFacility(boss(), 'mining_co', 'mine')
+        __emit('BUILD', tostring(built) .. ':' .. tostring(buildErr or 'nil'))
+        __emit('ROWS', tostring(__facilityCount()))
+        __emit('BAL', tostring(__balance('mining_co')))
+    """)
+    assert out["OK"] == TRUE
+    assert out["ERR"] == NIL, f"快照失败：{out}"
+    assert out["BLOCK"] == "purchases_closed", "冬天必须由服务端给出 purchases_closed"
+    assert out["BUILD"] == "false:purchases_closed"
+    assert out["ROWS"] == "0"
+    assert out["BAL"] == "80000", "关闭购置时不能扣款"
+
+
+def test_build_export_rejects_non_boss_without_writes():
+    """用例 3：非 Boss / 非成员 → 拒绝且无新行、金库不变。"""
+    out = run("""
+        __reset()
+        __seedOrg('mining_co', 80000)
+
+        local okMember, errMember =
+            __exportFns.BuildIndustryFacility(member(), 'mining_co', 'mine')
+        local okOut, errOut =
+            __exportFns.BuildIndustryFacility(outsider(), 'mining_co', 'mine')
+        __emit('MEMBER', tostring(okMember) .. ':' .. tostring(errMember))
+        __emit('OUTSIDER', tostring(okOut) .. ':' .. tostring(errOut))
+        __emit('ROWS', tostring(__facilityCount()))
+        __emit('BAL', tostring(__balance('mining_co')))
+        __emit('AUDITS', tostring(__auditCount('facility.build')))
+    """)
+    assert out["MEMBER"] == "false:not_boss"
+    assert out["OUTSIDER"] == "false:not_member"
+    assert out["ROWS"] == "0", "被拒绝的建厂写了设施行"
+    assert out["BAL"] == "80000", "被拒绝的建厂动了金库"
+    assert out["AUDITS"] == "0", "非 Boss 请求不该到达 Facility.Build（不应有审计）"
+
+
+def test_build_export_builds_once_and_charges_config_cost():
+    """用例 4：Boss + 余额够 → 1 行设施、金库 −baseCost；重复调用不重复扣款。"""
+    out = run("""
+        __reset()
+        __seedOrg('mining_co', 80000)
+
+        local ok, err, cost = __exportFns.BuildIndustryFacility(boss(), 'mining_co', 'mine')
+        __emit('OK', tostring(ok))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('COST', tostring(cost))
+        __emit('ROWS', tostring(__facilityCount()))
+        __emit('TYPE', tostring(__facility('mining_co') and __facility('mining_co').facility_type))
+        __emit('BAL', tostring(__balance('mining_co')))
+        __emit('PAYLOAD', tostring(__auditPayload('facility.build')))
+
+        -- UI 探针的 __facilityRows 只服务快照读路径，不跟随 `INSERT INTO
+        -- industry_facility` 更新；把已建行同步过去，第二次才会命中 already_built。
+        __facilityRows['mining_co'] = __facilities['mining_co']
+        local ok2, err2 = __exportFns.BuildIndustryFacility(boss(), 'mining_co', 'mine')
+        __emit('OK2', tostring(ok2))
+        __emit('ERR2', tostring(err2 or 'nil'))
+        __emit('ROWS2', tostring(__facilityCount()))
+        __emit('BAL2', tostring(__balance('mining_co')))
+    """)
+    assert out["OK"] == TRUE, f"{out}"
+    assert out["ERR"] == NIL
+    assert out["COST"] == "50000", "导出必须回服务端算出的 buildCost"
+    assert out["ROWS"] == "1", "建厂必须恰好写一行 industry_facility"
+    assert out["TYPE"] == "mine"
+    assert out["BAL"] == "30000", "建厂必须只扣一次 baseCost 50000"
+    assert '"result":"ok"' in out["PAYLOAD"], out["PAYLOAD"]
+    assert out["OK2"] == FALSE
+    assert out["ERR2"] == "already_built"
+    assert out["ROWS2"] == "1"
+    assert out["BAL2"] == "30000", "重复建厂不能再次扣款"
+
+
+def test_phone_build_forwards_only_org_id_and_facility_type():
+    """手机动作只转发 orgId + facilityType；价格 / Boss / 窗口都由服务端算。"""
+    out = run_phone("""
+        local ok, result = PhoneApps.Action(1, 'industry', 'build', {
+            orgId = 'mining_co', facilityType = 'mine',
+            price = 1, cost = 999999, buildBlocked = nil,
+        })
+        __emit('OK', tostring(ok))
+        __emit('COST', tostring(result and result.cost))
+        __emit('CALLS', table.concat(__calls, ','))
+        __emit('ARG_ORG', tostring(__buildArgs and __buildArgs.orgId))
+        __emit('ARG_TYPE', tostring(__buildArgs and __buildArgs.facilityType))
+        __emit('ARG_SRC', tostring(__buildArgs and __buildArgs.source))
+    """)
+    assert out["OK"] == TRUE, f"{out}"
+    assert out["COST"] == "50000", "手机动作必须回服务端算出的成本"
+    assert out["CALLS"] == "build"
+    assert out["ARG_ORG"] == "mining_co"
+    assert out["ARG_TYPE"] == "mine"
+    assert out["ARG_SRC"] == "1"
+
+
+def test_phone_build_forwards_server_error_codes():
+    """服务端拒绝码必须原样穿过手机动作层。"""
+    out = run_phone("""
+        __buildErr = 'not_boss'
+        local ok1, err1 = PhoneApps.Action(1, 'industry', 'build', {
+            orgId = 'mining_co', facilityType = 'mine',
+        })
+        __buildErr = 'purchases_closed'
+        local ok2, err2 = PhoneApps.Action(1, 'industry', 'build', {
+            orgId = 'mining_co', facilityType = 'mine',
+        })
+        __emit('NOT_BOSS', tostring(ok1) .. ':' .. tostring(err1))
+        __emit('CLOSED', tostring(ok2) .. ':' .. tostring(err2))
+    """)
+    assert out["NOT_BOSS"] == "false:not_boss", "Boss 错误码被手机层折叠了"
+    assert out["CLOSED"] == "false:purchases_closed", "窗口错误码被手机层折叠了"
+
+
+# ══════════════════════════════════════════════════════════════════
+# 16. #428 两时钟快照投影：season / quarter 只读字段
+#
+# 数据源只有 IndustryCycle.Current（season_* / quarter_*）与
+# IndustryCycle.SeasonMultipliers（产/价/配额）：ui.lua 不另写 SQL、不重算倍率。
+# 单时钟（没有 season 时间戳）必须整个省略 season，不拿 {} 伪造。
+# ══════════════════════════════════════════════════════════════════
+
+
+def test_two_clock_snapshot_projects_winter_season_and_quarter():
+    """two_clock + winter：key/label/no/endsAt/倍率/可购置全来自周期状态与配置。"""
+    out = run(TWO_CLOCK_UI_PRELUDE + r"""
+        __reset()
+        __seedOrg('mining_co', 500)
+        -- 验收口径：冬天产不出。配置里的 0.25 是旧数值，这里显式钉住夹具值；
+        -- 倍率本身仍由 SeasonMultipliers 从配置读取（不是 ui.lua 算的）。
+        Config.Industry.Cycle.Seasons.winter.production = 0
+        __seedIndustryState({
+            cycle_no = 15, phase = 'recession',
+            season = 'winter', season_no = 4,
+            season_started_epoch = 1700000000, season_ends_epoch = 1700003600,
+            quarter_no = 2, quarter_started_epoch = 1690000000,
+            quarter_ends_epoch = 1701000000,
+        })
+
+        local state = IndustryCycle.Current()
+        local snap, err = IndustryUi.Snapshot(boss(), 'mining_co')
+        __emit('OK', tostring(snap ~= nil))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('KEY', tostring(snap and snap.season and snap.season.key))
+        __emit('LABEL', tostring(snap and snap.season and snap.season.label))
+        __emit('NO', tostring(snap and snap.season and snap.season.no))
+        __emit('WEEKINDEX', tostring(snap and snap.season and snap.season.weekIndex))
+        __emit('STARTED', tostring(snap and snap.season and snap.season.startedAt))
+        __emit('ENDS', tostring(snap and snap.season and snap.season.endsAt))
+        __emit('PROD', tostring(snap and snap.season and snap.season.production))
+        __emit('PRICE', tostring(snap and snap.season and snap.season.price))
+        __emit('QUOTA', tostring(snap and snap.season and snap.season.quota))
+        __emit('PURCH', tostring(snap and snap.season and snap.season.purchasable))
+        __emit('QNO', tostring(snap and snap.quarter and snap.quarter.no))
+        __emit('QENDS', tostring(snap and snap.quarter and snap.quarter.endsAt))
+        __emit('WEEKS', tostring(snap and snap.quarter and snap.quarter.weeksPerQuarter))
+        __emit('SAME_NO', tostring(
+            snap and snap.season and snap.season.no == state.season_no))
+        __emit('SAME_ENDS', tostring(
+            snap and snap.season and snap.season.endsAt == state.season_ends_epoch))
+        __emit('SAME_QNO', tostring(
+            snap and snap.quarter and snap.quarter.no == state.quarter_no))
+        __emit('SAME_QENDS', tostring(
+            snap and snap.quarter and snap.quarter.endsAt == state.quarter_ends_epoch))
+        __emit('SAME_WEEKS', tostring(
+            snap and snap.quarter and snap.quarter.weeksPerQuarter
+                == IndustryCycle.WeeksPerQuarter()))
+    """)
+    assert out["OK"] == TRUE
+    assert out["ERR"] == NIL, f"快照失败：{out}"
+    assert out["KEY"] == "winter", "season.key 必须来自 state.season_name"
+    assert out["LABEL"] == "冬", "season.label 必须来自季节配置"
+    assert out["NO"] == "4", "season.no 必须来自 state.season_no"
+    # cycle_no=15 → 季度内周序 ((15-1) % 13) + 1 = 2
+    assert out["WEEKINDEX"] == "2", "weekIndex 必须是季度内周序（WeekOfQuarter）"
+    assert out["STARTED"] == "1700000000"
+    assert out["ENDS"] == "1700003600"
+    assert out["PROD"] == "0", "冬天必须投影配置里的 production（夹具钉住 0）"
+    assert out["PRICE"] == "1.5"
+    assert out["QUOTA"] == "1.3"
+    assert out["PURCH"] == FALSE, "冬天 purchasable 必须来自配置"
+    assert out["QNO"] == "2"
+    assert out["QENDS"] == "1701000000"
+    assert out["WEEKS"] == "13"
+    assert out["SAME_NO"] == TRUE
+    assert out["SAME_ENDS"] == TRUE
+    assert out["SAME_QNO"] == TRUE
+    assert out["SAME_QENDS"] == TRUE
+    assert out["SAME_WEEKS"] == TRUE
+
+
+def test_two_clock_snapshot_quarter_matches_state_for_summer():
+    """two_clock + summer：quarter 三字段与 state 一致，倍率取自 SeasonMultipliers。"""
+    out = run(TWO_CLOCK_UI_PRELUDE + r"""
+        __reset()
+        __seedOrg('mining_co', 500)
+        __seedIndustryState({
+            cycle_no = 15, phase = 'maturity',
+            season = 'summer', season_no = 2,
+            season_started_epoch = 1700000000, season_ends_epoch = 1700007200,
+            quarter_no = 2, quarter_started_epoch = 1690000000,
+            quarter_ends_epoch = 1701000000,
+        })
+
+        local state = IndustryCycle.Current()
+        local snap, err = IndustryUi.Snapshot(boss(), 'mining_co')
+        __emit('OK', tostring(snap ~= nil))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('KEY', tostring(snap and snap.season and snap.season.key))
+        __emit('PROD', tostring(snap and snap.season and snap.season.production))
+        __emit('PRICE', tostring(snap and snap.season and snap.season.price))
+        __emit('QUOTA', tostring(snap and snap.season and snap.season.quota))
+        __emit('PURCH', tostring(snap and snap.season and snap.season.purchasable))
+        __emit('QNO', tostring(snap and snap.quarter and snap.quarter.no))
+        __emit('QENDS', tostring(snap and snap.quarter and snap.quarter.endsAt))
+        __emit('WEEKS', tostring(snap and snap.quarter and snap.quarter.weeksPerQuarter))
+        __emit('SAME_QNO', tostring(
+            snap and snap.quarter and snap.quarter.no == state.quarter_no))
+        __emit('SAME_QENDS', tostring(
+            snap and snap.quarter and snap.quarter.endsAt == state.quarter_ends_epoch))
+        __emit('SAME_WEEKS', tostring(
+            snap and snap.quarter and snap.quarter.weeksPerQuarter
+                == IndustryCycle.WeeksPerQuarter()))
+    """)
+    assert out["OK"] == TRUE
+    assert out["ERR"] == NIL, f"快照失败：{out}"
+    assert out["KEY"] == "summer"
+    assert out["PROD"] == "1.0", "夏天 production 必须来自 SeasonMultipliers"
+    assert out["PRICE"] == "0.95"
+    assert out["QUOTA"] == "0.85"
+    assert out["PURCH"] == TRUE
+    assert out["QNO"] == "2"
+    assert out["QENDS"] == "1701000000"
+    assert out["WEEKS"] == "13"
+    assert out["SAME_QNO"] == TRUE, "quarter.no 与 state.quarter_no 不一致"
+    assert out["SAME_QENDS"] == TRUE, "quarter.endsAt 与 state.quarter_ends_epoch 不一致"
+    assert out["SAME_WEEKS"] == TRUE, "weeksPerQuarter 与 IndustryCycle.WeeksPerQuarter 不一致"
+
+
+def test_legacy_single_clock_snapshot_omits_season_entirely():
+    """旧单时钟（无行回落 / 真实 legacy 行）都没有 season，不是空表。"""
+    out = run(TWO_CLOCK_UI_PRELUDE + r"""
+        __reset()
+        __seedOrg('mining_co', 500)
+
+        -- 1) 没有 industry_state 行 → fallbackState（legacy / static）。
+        local fallbackState = IndustryCycle.Current()
+        local fallback, fallbackErr = IndustryUi.Snapshot(boss(), 'mining_co')
+        __emit('FALLBACK_OK', tostring(fallback ~= nil))
+        __emit('FALLBACK_ERR', tostring(fallbackErr or 'nil'))
+        __emit('FALLBACK_TWO_CLOCK', tostring(fallbackState.two_clock))
+        __emit('FALLBACK_SEASON_TYPE', type(fallback and fallback.season))
+        __emit('FALLBACK_QUARTER_TYPE', type(fallback and fallback.quarter))
+
+        -- 2) 真实旧单时钟行：season_started_at 为 NULL，phase 仍走 Phases。
+        __seedIndustryState({
+            cycle_no = 3, phase = 'expansion',
+            started_epoch = 100, ends_epoch = 200,
+        })
+        local state = IndustryCycle.Current()
+        local snap, err = IndustryUi.Snapshot(boss(), 'mining_co')
+        __emit('TWO_CLOCK', tostring(state.two_clock))
+        __emit('LEGACY', tostring(state.legacy))
+        __emit('OK', tostring(snap ~= nil))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('SEASON_NIL', tostring(snap and snap.season == nil))
+        __emit('SEASON_TYPE', type(snap and snap.season))
+        __emit('QUARTER_TYPE', type(snap and snap.quarter))
+        __emit('PHASE_KEY', tostring(snap and snap.phase and snap.phase.key))
+    """)
+    assert out["FALLBACK_TWO_CLOCK"] == FALSE
+    assert out["FALLBACK_SEASON_TYPE"] == "nil", "静态回落状态伪造了 season 字段"
+    assert out["FALLBACK_QUARTER_TYPE"] == "nil", "静态回落状态伪造了 quarter 字段"
+    assert out["TWO_CLOCK"] == FALSE, "旧单时钟行不该被判成 two_clock"
+    assert out["LEGACY"] == FALSE  # Current 的 legacy 标记只给 fallbackState
+    assert out["OK"] == TRUE
+    assert out["ERR"] == NIL, f"快照失败：{out}"
+    assert out["SEASON_NIL"] == TRUE, "legacy 快照必须省略 season（不是 {}）"
+    assert out["SEASON_TYPE"] == "nil"
+    assert out["QUARTER_TYPE"] == "nil", "legacy 快照必须省略 quarter"
+    assert out["PHASE_KEY"] == "expansion", "legacy 仍要保留旧 phase 字段"
