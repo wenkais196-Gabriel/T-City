@@ -171,7 +171,11 @@
     </div>
     <p class="empty">正在调取市政档案…</p>
   {:else if !snapshot}
-    <p class="empty">暂未查到本人身份登记，请前往市政厅 1 号窗口核对。</p>
+    <!-- 查询失败（no_response / timeout / app_forbidden）只由上面的 error-bar 表达：
+         此时给「去 1 号窗口」等于把服务宕机说成未登记，玩家会白跑一趟。 -->
+    {#if !error}
+      <p class="empty">暂未查到本人身份登记，请前往市政厅 1 号窗口核对。</p>
+    {/if}
   {:else if tab === 'card'}
     <section class="id-card" aria-label="洛圣都市民身份卡">
       <div class="id-head">

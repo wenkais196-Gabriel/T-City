@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(phone): 市政厅 App 查询失败时不再给「1 号窗口」错误引导（冷审 #644 P1）
+  - `CityHall.svelte`：`snapshot == null && error` 时只出错误条，不再同时渲染「暂未查到本人身份登记，请前往市政厅 1 号窗口核对」。
+  - NUI：harness 新增 `cityhallFail`（success=false 模拟 no_response/timeout），补一条失败态场景；`目录编号` 断言改为「编号必须与自己的标签同键」。
 - **手机产业 App 建设施入口（#427）**：未建厂快照返回 `facility={built=false,buildCost,buildBlocked}`，新增 `BuildIndustryFacility` 导出（薄包装 `Facility.Build`）；手机动作只发 `orgId`+`facilityType`，前端无设施态渲染建设卡片。
 - test(phone): 拖车费直扣出口离线用例（#643）
 - fix(industry): 起跑金只发给本季度有销售额或结算前有设施的 org，津贴按 `industry_quarter_stipend_cap` 封顶（#424）
