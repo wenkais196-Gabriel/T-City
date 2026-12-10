@@ -250,7 +250,7 @@ E2EDev 基准（46 个真实 Web 项目、244 条需求、703 个 BDD 测试，a
 |---|---|---|
 | 平面 | server Lua / DB / 经济 / 警察 / 任务 | NUI（`custom-phone/web`）/ 车机 / 氛围 / 客户端 Lua |
 | 资源目录 | `resources/[custom]/{custom-economy,custom-quest,custom-police,custom-crime,...}` | `custom-phone/web`、`tcity-dashboard`、`tcity-atmosphere` |
-| 验收 | pytest unit/architecture + DB 套件 + 服务端日志 | `nui/run.mjs` + `svelte-check` + build + 真机截图 |
+| 验收 | pytest unit/architecture + DB 套件 + 服务端日志 | NUI 场景（node tests/nui/run.mjs）+ svelte-check + build + 真机截图 |
 | 每队编制 | 1 writer + 1 verifier | 1 writer + 1 verifier |
 
 ### 6.2 共享面：集成者独占（队伍只能提「契约变更请求」）

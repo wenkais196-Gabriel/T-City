@@ -55,6 +55,9 @@ def tail(text: str, n: int = 5, width: int = 160) -> list[str]:
 def build_steps(args) -> list[dict]:
     steps = [
         {"name": "legacy", "cwd": BASE, "cmd": [PY, "tests/run_all.py"], "timeout": 600},
+        {"name": "links", "cwd": BASE, "timeout": 300,
+         "cmd": [PY, "-m", "pytest", "tests/architecture/test_docs_links.py",
+                 "-q", "--tb=line", "-p", "no:cacheprovider"]},
     ]
     if not args.fast:
         steps.append({

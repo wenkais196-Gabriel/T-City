@@ -240,7 +240,7 @@ Anthropic 的 Research 系统是 orchestrator-worker：主 agent 规划，3–5 
 
 | 层 | 做什么 | 谁 | 证据 |
 |---|---|---|---|
-| **L1 离线** | 目标 pytest + `luac5.4 -p` + svelte-check + `nui/run.mjs`；合并后全量 | Writer + 集成者 | 命令输出原文 |
+| **L1 离线** | 目标 pytest + `luac5.4 -p` + svelte-check + NUI 场景（node tests/nui/run.mjs）；合并后全量 | Writer + 集成者 | 命令输出原文 |
 | **L2 对抗评审** | 干净上下文 verifier 只看 diff + 验收命令；最多 2 轮；第 3 轮升级给人 | Verifier | `path:line` + 复现步骤 + 缺陷分级 |
 | **L3 真机** | NUI/输入/实体/时序改动必须起服；`fivem_console.py --key` + `police_live_probe.py`；每按一次键读一次 `phone.focus` | Live operator | 带时间戳的状态/审计读数（`LIVE_VERIFICATION.md:84-93`） |
 
@@ -282,7 +282,7 @@ Anthropic 的 Research 系统是 orchestrator-worker：主 agent 规划，3–5 
 |---|---|---|
 | 所有权 | server Lua / DB / 经济 / 警察 / 任务 | NUI（`custom-phone/web`）/ 车机 / 氛围 / 客户端 Lua |
 | 编制 | 1 writer + 1 verifier | 1 writer + 1 verifier |
-| 验收 | pytest unit/architecture + DB 套件 + 服务端日志 | `nui/run.mjs` + svelte-check + build + 真机截图 |
+| 验收 | pytest unit/architecture + DB 套件 + 服务端日志 | NUI 场景（node tests/nui/run.mjs） + svelte-check + build + 真机截图 |
 | 共享面 | 集成者独占：24 个登记 JSON、CHANGELOG、INDEX、BOARD、AGENTS、跨平面契约 | 同左；只能提「契约变更请求」 |
 
 硬约束（不满足就别开第二队）：
