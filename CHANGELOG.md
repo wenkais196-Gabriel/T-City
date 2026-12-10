@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- feat(boot): connectqueue 接线（#682，**draft，未合并待真机**）
+  - `T-CityLite.base/configs/modules/core.cfg`：`hardcap` 之后、`baseevents` 之前加 `ensure connectqueue`（队列先挂 `playerConnecting` deferral，qb-core 的五道 deferral 之后独立跑）。
+  - `connectqueue/server/sv_queue_config.lua`：清掉模板里的示例 Steam 优先级（照抄等于给陌生人提权）、`ConnectTimeOut` 600→**900s**（resources 662MB，国内首进 10 分钟可能不够）、队列提示本地化为中文。
+  - `tests/architecture/net_events_baseline.json`：由 `net_event_baseline.py --write` 重生成，唯一实质差异是 connectqueue 的 `started: false → true`。
+  - **未合并**：满员排队、封禁仍生效、首进不被踢这三条只能真机验（20:00–22:00 窗口）。
+
 - docs(ops): 玩家规则 / 申诉入口 / 封禁文案骨架（#686，草稿，待填 5 个占位符）
   - 新增 `docs/ops/player-rules-draft.md`：对外规则正文（底线 / RP 规则 / 账号 / 处罚阶梯）、三种申诉入口、两段封禁与踢出文案（贴 `Locale` 用）、发布位置表、与 Must #8/#10/#12 的接口、6 条「算不算完成」判据。
   - 5 个占位符（服务器名 / Discord / 申诉频道 / QQ群 / 生效日）单列一张待填表，填完才能对外发布；issue #686 不因本文关闭。
