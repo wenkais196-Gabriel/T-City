@@ -137,6 +137,6 @@ T  | done | #485 | 2026-12-04
 S2 | done | #486 | 2026-12-05
 S3 | done | #487 | 2026-12-05
 X  | todo | - | -
-S4 | todo | - | -
+S4 | done | docs/plan/jobs-content/17-taxi-live-evidence.md | 2026-12-06
 D  | wip | docs/plan/jobs-content/15-career-completeness-plan.md | -
 ```
