@@ -697,7 +697,8 @@ def test_season_roll_keeps_facility_workstations_stock_and_treasury():
     """, convars={"industry_season_seconds": "1"})
 
     assert out["OK"] == "true:nil", f"季节滚动失败：{out}"
-    assert out["FROM"] == "summer" and out["TO"] == "autumn"
+    assert out["FROM"] == "summer"
+    assert out["TO"] == "autumn"
     assert out["STOCK"] == "42:42", f"季节滚动改了库存：{out['STOCK']}"
     assert out["WS"] == "4:4", f"季节滚动改了工位：{out['WS']}"
     assert out["LEVEL"] == "2:2", f"季节滚动改了设施等级：{out['LEVEL']}"
@@ -871,7 +872,8 @@ def test_tick_failure_writes_throttled_log_and_audit():
     assert out["AUDIT_COUNT"] == "1", f"推进失败没有写 cycle.tick_failed 审计：{out}"
     payload = out["AUDIT_PAYLOAD"] or ""
     assert '"reason":"conflict"' in payload, f"审计 payload 缺 reason：{payload}"
-    assert '"cycle_no":1' in payload and '"season_no":1' in payload, payload
+    assert '"cycle_no":1' in payload, payload
+    assert '"season_no":1' in payload, payload
     assert '"phase":"expansion"' in payload, f"审计 payload 的 phase 不对：{payload}"
     assert out["LOG_LINE"] == (
         "[custom-industry] cycle tick not ok reason=conflict cycle=1 "

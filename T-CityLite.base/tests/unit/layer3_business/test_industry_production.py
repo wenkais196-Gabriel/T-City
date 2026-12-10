@@ -126,7 +126,8 @@ def test_huge_downtime_is_capped_at_max_catchup():
     assert out["DT"] == "100000", "真实 dt 应当被记录（便于排查），但不能全额结算"
     assert out["EFFECTIVE"] == "600", f"单次结算必须截断到 max_catchup：{out}"
     # floor(10 工位 × 12 单位/小时 × 600 秒 / 3600) = 20
-    assert out["EXPECTED"] == "20" and out["PRODUCED"] == "20", (
+    assert out["EXPECTED"] == "20"
+    assert out["PRODUCED"] == "20", (
         f"产量不是按 max_catchup 截断的：{out}"
     )
     assert out["PRODUCED"] != out["UNCAPPED"], "产量按真实 dt 算出来了（停机追赶上限失效）"
@@ -186,7 +187,8 @@ def test_partial_stock_space_truncates_the_expected_output():
         __emit('BLOCKED', tostring(plan.blocked))
         __emit('NEW_LAST', tostring(plan.newLastTickAt))
     """)
-    assert out["EXPECTED"] == "20" and out["SPACE"] == "4", f"测试前提不对：{out}"
+    assert out["EXPECTED"] == "20", f"测试前提不对：{out}"
+    assert out["SPACE"] == "4", f"测试前提不对：{out}"
     assert out["PRODUCED"] == "4", (
         f"期望 20、只剩 4 空间，产量必须是 4（min 截断没生效）：{out}"
     )
@@ -269,7 +271,8 @@ def test_repeated_settlement_at_the_same_instant_is_idempotent():
         __emit('SECOND', tostring(second.produced))
         __emit('SECOND_LAST', tostring(second.newLastTickAt))
     """)
-    assert out["FIRST"] == "1000" and out["FIRST_LAST"] == "1000", (
+    assert out["FIRST"] == "1000"
+    assert out["FIRST_LAST"] == "1000", (
         f"第一次结算应产出 1000 并推进到 now：{out}"
     )
     assert out["SECOND"] == "0", "同一时刻第二次结算又产出了（幂等失效）"
@@ -335,17 +338,21 @@ def test_settle_facility_materializes_stock_and_produced_units_once():
         __emit('UNITS2', tostring(row2.produced_units))
         __emit('UPDATES', tostring(__productionUpdates))
     """)
-    assert out["OK"] == "true" and out["ERR"] == "nil", f"正常结算失败：{out}"
+    assert out["OK"] == "true", f"正常结算失败：{out}"
+    assert out["ERR"] == "nil", f"正常结算失败：{out}"
     # 10 工位 × 4.5/h × 600 秒 = 7（向下取整）；7 件只消耗 560 秒。
     assert out["FIRST_PRODUCED"] == "7"
-    assert out["STOCK1"] == "7" and out["UNITS1"] == "7", (
+    assert out["STOCK1"] == "7"
+    assert out["UNITS1"] == "7", (
         f"产出必须同时进 stock 与 produced_units：{out}"
     )
     assert out["LAST1"] == "560"
-    assert out["SECOND_PRODUCED"] == "0" and out["SECOND_SETTLED"] == "false", (
+    assert out["SECOND_PRODUCED"] == "0"
+    assert out["SECOND_SETTLED"] == "false", (
         f"同一时刻第二次结算又写库了：{out}"
     )
-    assert out["STOCK2"] == "7" and out["UNITS2"] == "7"
+    assert out["STOCK2"] == "7"
+    assert out["UNITS2"] == "7"
     assert out["UPDATES"] == "1", f"第二次没有时间可结算时不该发 UPDATE：{out}"
 
 
@@ -371,10 +378,12 @@ def test_settle_facility_cas_retries_without_double_counting():
         __emit('LAST', tostring(row.last_tick_epoch))
         __emit('UPDATES', tostring(__productionUpdates))
     """)
-    assert out["OK"] == "true" and out["ERR"] == "nil", f"CAS 冲突重试失败：{out}"
+    assert out["OK"] == "true", f"CAS 冲突重试失败：{out}"
+    assert out["ERR"] == "nil", f"CAS 冲突重试失败：{out}"
     # 45 单位/小时 × 300 秒 = 3（向下取整）。
     assert out["PRODUCED"] == "3", f"重算后的产量不对（应只补 300 秒）：{out}"
-    assert out["STOCK"] == "13" and out["UNITS"] == "13", (
+    assert out["STOCK"] == "13"
+    assert out["UNITS"] == "13", (
         f"CAS 冲突后双算了：{out}"
     )
     assert out["LAST"] == "540"
@@ -397,9 +406,11 @@ def test_settle_facility_full_stock_advances_time_without_touching_units():
         __emit('LAST', tostring(row.last_tick_epoch))
         __emit('UPDATES', tostring(__productionUpdates))
     """)
-    assert out["OK"] == "true" and out["PRODUCED"] == "0"
+    assert out["OK"] == "true"
+    assert out["PRODUCED"] == "0"
     assert out["BLOCKED"] == "stock_full"
-    assert out["STOCK"] == "540" and out["UNITS"] == "50", (
+    assert out["STOCK"] == "540"
+    assert out["UNITS"] == "50", (
         f"满仓时 stock / produced_units 都不能动：{out}"
     )
     assert out["LAST"] == "600", "满仓也要推进 last_tick_at，避免卖出后补算"
@@ -431,7 +442,8 @@ def test_settle_facility_truncates_at_the_upgraded_stock_cap():
         __emit('LAST', tostring(row.last_tick_epoch))
         __emit('UPDATES', tostring(__productionUpdates))
     """)
-    assert out["OK"] == "true" and out["ERR"] == "nil", f"升级后结算失败：{out}"
+    assert out["OK"] == "true", f"升级后结算失败：{out}"
+    assert out["ERR"] == "nil", f"升级后结算失败：{out}"
     assert out["CAP"] == "1440", f"StockCapFor(1) 不是 1,440：{out}"
     assert out["EXPECTED"] == "45", f"测试前提不对：{out}"
     assert out["PRODUCED"] == "10", (
@@ -477,4 +489,5 @@ def test_console_entry_registers_only_when_the_convar_is_on():
         "orgproduce:true,industry_setphase:true,industry_settle:true,orgcycle:true"
     ), f"后台入口必须是 restricted 的原生命令（仅控制台）：{out}"
     assert out["COUNT"] == "7", "后台入口不该污染 QBCore 命令表"
-    assert out["EVENTS"] == "1" and out["THREADS"] == "1"
+    assert out["EVENTS"] == "1"
+    assert out["THREADS"] == "1"
