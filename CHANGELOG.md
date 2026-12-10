@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(tools): `db_backup.py` 对象计数口径统一，恢复演练改为**断言**（#688）
+  - manifest 现在写清三个数：`tables`（基表）/ `views`（视图）/ `objects`（两者之和 = `information_schema.TABLES` 行数），并记录 `counts_source`（`database` / `dump` 兜底）与 `dump` 自数结果。
+  - 备份时从库里取权威计数（`SELECT SUM(TABLE_TYPE='BASE TABLE'), SUM(TABLE_TYPE='VIEW')`），不再只靠 dump 文本数 `CREATE TABLE`。
+  - `--restore --to-scratch` 从"打印表数"改为**比对**：期望值取配套 manifest（无 manifest 才退回 dump 口径），不一致 → 打印差异并 **exit 1**，明确写"这次备份不能当作可恢复的证据"。
+  - 新增离线用例 `tests/unit/layer1_core/test_db_backup_counts.py`（8 例）：表/视图分开数、`CREATE TABLESPACE` 不算表、少一个视图被抓、旧 manifest 无 `views` 不误报、库名含 SQL 元字符被拒、恢复路径越界被拒。
+  - 顺带清掉 Sonar 在这份文件上的既有债：`safe_ident`（库名/用户名只允许 `[A-Za-z0-9_]`，挡住 Command Argument Injection）+ `is_backup_path`（恢复只接受 `backups/` 内文件，挡住 Path Traversal）+ `.json` 字面量提常量。
+  - 实跑：备份 84 表 + 5 视图 → 恢复演练 `✅ 计数一致（89 个对象）`；注入"manifest 声称 3 表、实际 2 表"→ **exit 1**；`--restore` 指向 `backups/` 外的文件 → **exit 2**。
+
 - docs(plan): Must 各项挂接 issue（#679–#687）+ 备份 manifest 缺陷另开 #688
   - `2026-12-christmas-sprint.md`：Must 表格事项列写 issue 号；§2.1 加「Issue 挂接」说明（已满足的 #4/#5/#6 不建 issue，证据在表内与计划 plan-status）。
   - 按 `docs/engineering/ISSUE_STANDARD.md` 建 10 个 issue：三件套标签（`type/priority/area`）+ 标题 `<type>(<scope>): …` + 五段正文（含「前序核验」作为第一项任务）。`tools/dev/issue_lint.py` 对本批 0 违规。
