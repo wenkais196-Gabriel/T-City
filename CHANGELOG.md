@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Added（#428）**：产业快照新增只读 `season` / `quarter`（两时钟状态；单时钟省略），手机产业 App 顶部季节条渲染季节名、距季末倒计时、产/价/配额倍率、季度进度与冬季提示。
 - **手机产业 App 建设施入口（#427）**：未建厂快照返回 `facility={built=false,buildCost,buildBlocked}`，新增 `BuildIndustryFacility` 导出（薄包装 `Facility.Build`）；手机动作只发 `orgId`+`facilityType`，前端无设施态渲染建设卡片。
 - test(phone): 拖车费直扣出口离线用例（#643）
 - fix(industry): 起跑金只发给本季度有销售额或结算前有设施的 org，津贴按 `industry_quarter_stipend_cap` 封顶（#424）
