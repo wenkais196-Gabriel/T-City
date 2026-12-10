@@ -738,6 +738,9 @@ EXPECTED_DEPOSIT_SITES = [
     # P5（#418）：提现规则（含发放失败退回）抽到 Treasury.WithdrawForPlayer，
     # 命令与手机导出共用；回滚点随实现搬到 treasury.lua，性质不变。
     ("custom-industry/server/treasury.lua", "withdraw-rollback"),        # 发放失败退回
+    # #430：手机存款 —— 从个人银行扣款后存入金库，是**转移**不是净增；
+    # Deposit 失败时 AddMoney 全额退回（ref=deposit-rollback? 不，入账失败不写流水）。
+    ("custom-industry/server/treasury.lua", "deposit"),                 # DepositForPlayer 入账
     ("custom-industry/server/facility.lua", "facility-build-rollback"),  # 建施失败退回
     ("custom-industry/server/facility.lua", "workstation-rollback"),     # 工位 CAS 失败退回
     ("custom-industry/server/facility.lua", "workstation-rollback"),     # updateErr 分支
@@ -815,8 +818,11 @@ def test_no_new_player_money_mint_in_custom_industry_or_dashboard():
             industry_add_money.append((path.name, _literal(argument)))
 
     # P5（#418）：提现的 AddMoney 随唯一实现搬到 treasury.lua；入口仍是命令 + 手机导出。
+    # #430：手机存款入账失败要把钱退回个人银行（ref=orgfunddeposit-rollback）——
+    # 它是**退款**，不是印钞：扣款在同一函数里先做过，且失败路径不写金库流水。
     assert sorted(industry_add_money) == [
         ("commands.lua", "orgfunddeposit-refund"),
+        ("treasury.lua", "orgfunddeposit-rollback"),
         ("treasury.lua", "orgfundwithdraw"),
     ], f"custom-industry 的 AddMoney 列表变了：{industry_add_money}"
 
