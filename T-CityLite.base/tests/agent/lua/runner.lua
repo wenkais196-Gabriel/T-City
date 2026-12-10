@@ -42,6 +42,7 @@ local CASES = {
     'police_dispatch_view',
     'police_outbox',
     'phone_sms',
+    'security_capacity',
 }
 
 local function readAll(path)
