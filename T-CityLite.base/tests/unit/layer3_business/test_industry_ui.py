@@ -1140,7 +1140,8 @@ def test_withdraw_export_burns_tax_and_enforces_weekly_quota():
     assert '"result":"ok"' in out["PAYLOAD1"], out["PAYLOAD1"]
     assert '"tax_burned":5000' in out["PAYLOAD1"], out["PAYLOAD1"]
     assert '"net":20000' in out["PAYLOAD1"], out["PAYLOAD1"]
-    assert out["NET1"] == "20000" and out["TAX1"] == "5000", "info 没有回净值/税"
+    assert out["NET1"] == "20000", "info 没有回净值"
+    assert out["TAX1"] == "5000", "info 没有回税额"
 
     assert out["OK2"] == FALSE
     assert out["ERR2"] == "weekly_quota_exceeded", (
