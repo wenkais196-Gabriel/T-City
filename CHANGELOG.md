@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- fix(tools): 产业仿真器跨季度重建设施（Q2 起不再恒零）+ 52 周回归用例（#425）
+  - `tools/dev/industry_sim/run_sim.py`：`ctx` 增加 `has_facility`（以 `Facility.Get` 为准）与
+    `facility_cost`；非 idle 策略在设施行被季度结算删掉后自动重建并补回首工位，
+    ref 带季度号（幂等 + 可复现）。
+  - 新增 `test_quarters_rebuild_and_keep_revenue`：52 周 × steady/max/hoard 每季度 revenue > 0，
+    idle 作对照允许 0。
 - fix(industry): 周期推进失败可见 —— 节流日志 + `cycle.tick_failed` 审计 + `/orgcycle`（#426）
   - `cycle.lua` 新增 `recordTickFailure`：按 (reason, cycle_no, phase, season_no) 四元组 60 秒节流，
     换任一维度立刻重开；payload 只有这四个排查字段。
