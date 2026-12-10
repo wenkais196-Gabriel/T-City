@@ -61,7 +61,12 @@ claude -p "$PROMPT" \
   > "$RUNS/stream.jsonl" 2> "$RUNS/err.log"
 RC=$?
 
-python - "$RUNS/stream.jsonl" "$RUNS/result.txt" <<'PY'
+# 原生 python / git 不认 MSYS 路径（/e/T-City 会被当成 C:\e\T-City）：
+# 交给它们的路径一律换成混合斜杠的 Windows 形式（E:/T-City/...）。
+REPO_NATIVE="$(cygpath -m "$REPO" 2>/dev/null || printf '%s' "$REPO")"
+RUNS_NATIVE="$(cygpath -m "$RUNS" 2>/dev/null || printf '%s' "$RUNS")"
+
+python - "$RUNS_NATIVE/stream.jsonl" "$RUNS_NATIVE/result.txt" <<'PY'
 import json, sys
 src, dst = sys.argv[1], sys.argv[2]
 res = None
@@ -83,6 +88,6 @@ else:
 PY
 
 # print mode 不清理 worktree：留下给冷审看 diff，但要解锁，避免下轮建不出来
-git -C "$REPO" worktree unlock ".hermes/worktrees/$NAME" 2>/dev/null || true
+git -C "$REPO_NATIVE" worktree unlock ".hermes/worktrees/$NAME" 2>/dev/null || true
 echo "[agent_run] worktree=$WT  branch=wt/$NAME  rc=$RC"
-echo "[agent_run] 冷审：git -C $REPO diff $(git -C "$REPO" merge-base HEAD "wt/$NAME")...wt/$NAME"
+echo "[agent_run] 冷审：git -C $REPO diff $(git -C "$REPO_NATIVE" merge-base HEAD "wt/$NAME")...wt/$NAME"
