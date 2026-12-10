@@ -71,6 +71,8 @@
 | [调研 + 计划：任务 App 的「可发现性」与平板详情栏](../client/plans/2026-10-27-quests-app-review.md) | archived | 未登记 | 0 | 0 | - | - |
 | [车机中控的输入管线审查（2026-10-31）](../client/plans/2026-10-31-dashboard-input-pipeline.md) | archived | 未登记 | 0 | 0 | - | - |
 | [P1-5 二期施工计划：金额写路径收敛（拒绝语义）](../engineering/2026-11-foundation-p1-5b-money-path-plan.md) | final | 未登记 | 0 | 0 | - | - |
+| [圣诞上线调研：面向国内玩家的 T-City（2026-12-08）](2026-12-christmas-launch-research.md) | draft | 未登记 | 0 | 0 | - | - |
+| [SPRINT — 圣诞冲刺的可执行队列](SPRINT.md) | active | 未登记 | 0 | 0 | - | - |
 | [施工 brief：身份 / 公职 / 资质（S1–S8）](identity-authority/02-build-plan.md) | draft | 未登记 | 0 | 0 | - | - |
 | [设计稿：飞行员执照首次发照考试（S9）](identity-authority/03-pilot-license-exam.md) | draft | 未登记 | 0 | 0 | - | - |
 | [S5：公交班次完整化（epic #473 第 5 片）](jobs-content/18-bus-slice-s5.md) | active | 未登记 | 0 | 0 | - | - |

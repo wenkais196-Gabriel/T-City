@@ -20,6 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 
+- feat(workflow): 圣诞冲刺的可执行队列 + 一条验证命令 + DoR 闸门
+  - `docs/plan/SPRINT.md`：把 `2026-12-christmas-sprint.md` §2 的 Must 变成 ≤7 条可拉取队列
+    （七字段 + 文件集；in-progress ≤2；卡住写 `blocked:`、禁止自开子任务）；状态真源仍是 BOARD。
+  - `tools/dev/dor_check.py`：缺字段 / 状态非法 / WIP 超限 / done 无证据 → 红（注入验证过）。
+  - `tools/dev/verify.py`：legacy + pytest + docs + launch + DoR 一条命令；`--fast` 秒级、`--web` 加前端。
+  - `docs/engineering/LIVE_VERIFICATION.md` §7：把「CC 不用写代码」收窄到真机验证任务，
+    业务开发分工指向 `agent-operating-model.md` §L3 与 `multi-agent-topology.md`。
+  - 调研入库：`docs/engineering/2026-12-multi-agent-scrum-research-{hermes,cc}.md`
+    （两份独立成稿 + 交叉核对；附 12-10 晚同步 origin/master 后的补记）。
+  - 实跑：`pytest tests/architecture` 870 passed / 15 skipped / 0 failed；`verify --fast` 4/4；
+    `dor_check` 注入缺字段 → exit 1；`docs_lifecycle --check` 0 error；`release_check` 通过。
 - fix(industry): 首季不再继承旧阶段窗口（升级后最长 10 天，#418）
   - `cycle.lua` 的 `upgradeToTwoClock` 改为**从升级时刻**重算首季：`seasonStarted = now`、
     `seasonEnds = now + SeasonSeconds(weekIndex, seasonNo)`，季度末相对它重算。
