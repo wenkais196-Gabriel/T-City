@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **手机产业 App 建设施入口（#427）**：未建厂快照返回 `facility={built=false,buildCost,buildBlocked}`，新增 `BuildIndustryFacility` 导出（薄包装 `Facility.Build`）；手机动作只发 `orgId`+`facilityType`，前端无设施态渲染建设卡片。
 - test(phone): 拖车费直扣出口离线用例（#643）
 - fix(industry): 起跑金只发给本季度有销售额或结算前有设施的 org，津贴按 `industry_quarter_stipend_cap` 封顶（#424）
 - feat(identity): S9b 航校考试闭环 + HUD（#653，PR #657）

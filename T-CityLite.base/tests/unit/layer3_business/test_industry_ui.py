@@ -4,7 +4,8 @@
 
 1. **Snapshot 逐字段来自 SQL/配置**：余额、设施、库存、配额、售价、`orgRemaining`
    与 `maxQty` 的算式（`min(stock, orgRemaining, globalRemaining)`）全部由服务端算好；
-2. **未建厂**：`built=false`（facility/demand/sellable 省略），不抛错；
+2. **未建厂**：`facility.built=false` + `buildCost` + `buildBlocked`（demand/sellable 省略），
+   不抛错；建设价格与禁用原因由服务端算，前端不复制购置窗口 / Boss / 余额规则；
 3. **EstimateSale 与 SettleSale 同金额**：同一组输入、同一套 core_economy 系数，
    且 Estimate 前后不写库、不占配额；
 4. **鉴权**：非成员 `not_member`、成员非 Boss 的写操作 `not_boss`，均不写库；
@@ -164,7 +165,7 @@ def test_snapshot_fields_match_seeded_sql():
 # ══════════════════════════════════════════════════════════════════
 
 
-def test_unbuilt_facility_returns_snapshot_without_subsections():
+def test_unbuilt_facility_returns_build_fields_without_subsections():
     out = run("""
         __reset()
         __seedOrg('mining_co', 500)
@@ -172,7 +173,9 @@ def test_unbuilt_facility_returns_snapshot_without_subsections():
         local snap, err = IndustryUi.Snapshot(boss(), 'mining_co')
         __emit('OK', tostring(snap ~= nil))
         __emit('ERR', tostring(err or 'nil'))
-        __emit('FACILITY', tostring(snap and snap.facility))
+        __emit('BUILT', tostring(snap and snap.facility and snap.facility.built))
+        __emit('BUILDCOST', tostring(snap and snap.facility and snap.facility.buildCost))
+        __emit('BUILDBLOCK', tostring(snap and snap.facility and snap.facility.buildBlocked))
         __emit('DEMAND', tostring(snap and snap.demand))
         __emit('SELLABLE', tostring(snap and snap.sellable))
         __emit('PRODUCED', tostring(snap and snap.producedUnits))
@@ -181,7 +184,9 @@ def test_unbuilt_facility_returns_snapshot_without_subsections():
     """)
     assert out["OK"] == TRUE
     assert out["ERR"] == NIL, f"未建厂不应报错：{out}"
-    assert out["FACILITY"] == NIL
+    assert out["BUILT"] == FALSE, "未建厂必须显式给出 facility.built=false"
+    assert out["BUILDCOST"] == "50000", "建设价格必须来自 Config.Industry.Facilities.mine.baseCost"
+    assert out["BUILDBLOCK"] == "funds", "余额 500 < 50000 时必须给出 funds"
     assert out["DEMAND"] == NIL
     assert out["SELLABLE"] == NIL
     assert out["PRODUCED"] == "0"
@@ -455,6 +460,12 @@ _G.exports = {
       __hireArgs = { source = source, orgId = orgId }
       return true, nil, 67500, 3
     end,
+    BuildIndustryFacility = function(_, source, orgId, facilityType)
+      __calls[#__calls + 1] = 'build'
+      __buildArgs = { source = source, orgId = orgId, facilityType = facilityType }
+      if __buildErr then return false, __buildErr end
+      return true, nil, 50000
+    end,
     WithdrawIndustryFunds = function(_, source, orgId, amount)
       __calls[#__calls + 1] = 'withdraw'
       __withdrawArgs = { source = source, orgId = orgId, amount = amount }
@@ -671,6 +682,7 @@ def test_ui_wiring_registers_callbacks_and_exports():
         "SellIndustryStock",
         "HireIndustryWorkstation",
         "WithdrawIndustryFunds",
+        "BuildIndustryFacility",
     }, f"export 注册面变了：{sorted(exports)}"
     # S5 只加 callback/export，不新增服务端事件或线程。
     assert out["QBCORE_COUNT"] == "7"
@@ -738,7 +750,8 @@ def test_disabled_resource_still_answers_the_ui_probe():
     # 所以在关闭状态下调用只会拿到 disabled 错误码，不会真的读库或给钱。
     assert out["EXPORTS"] == (
         "CanAccessIndustry,GetIndustrySnapshot,EstimateIndustrySale,"
-        "SellIndustryStock,HireIndustryWorkstation,WithdrawIndustryFunds"
+        "SellIndustryStock,HireIndustryWorkstation,WithdrawIndustryFunds,"
+        "BuildIndustryFacility"
     ), f"导出面变了：{out['EXPORTS']}"
     assert out["QBCORE_COUNT"] == "0", f"关闸时不该注册命令：{out}"
     assert out["NATIVE"] == "", f"关闸时不该注册原生命令：{out['NATIVE']}"
@@ -1038,7 +1051,7 @@ def test_snapshot_exposes_read_only_withdraw_quota():
         __emit('WITHDRAWN', tostring(snap and snap.treasury and snap.treasury.withdrawnThisWeek))
         __emit('RATE', tostring(snap and snap.treasury and snap.treasury.taxRate))
         __emit('BAL', tostring(snap and snap.balance))
-        __emit('FACILITY', tostring(snap and snap.facility))
+        __emit('BUILT', tostring(snap and snap.facility and snap.facility.built))
         __emit('SALES', tostring(__salesCount()))
     """)
 
@@ -1048,7 +1061,7 @@ def test_snapshot_exposes_read_only_withdraw_quota():
     assert out["WITHDRAWN"] == "15000", "本周已提必须从 org_ledger 的 -delta 派生"
     assert out["RATE"] == "0.2", "税率必须来自 config/cycle.lua"
     assert out["BAL"] == "35000"
-    assert out["FACILITY"] == NIL, "未建厂也必须能读到 treasury 字段"
+    assert out["BUILT"] == FALSE, "未建厂也必须能读到 treasury 字段"
     assert out["SALES"] == "0"
 
 
@@ -1225,3 +1238,168 @@ def test_phone_withdraw_forwards_server_error_codes():
 
     assert out["QUOTA"] == "false:weekly_quota_exceeded", "额度错误码被手机层折叠了"
     assert out["NOT_BOSS"] == "false:not_boss", "Boss 错误码被手机层折叠了"
+
+
+# ══════════════════════════════════════════════════════════════════
+# 15. #427 手机建厂入口：未建厂快照 + BuildIndustryFacility 导出
+#
+# 规则仍然只有一处：Facility.Build（购置窗口 / 已建 / 扣款 / 回滚）。
+# ui.lua 的导出只做 source → Player 解析与成员/Boss 复验；手机动作只转发
+# orgId + facilityType。快照的 buildBlocked 是展示字段，写路径不复用它。
+# ══════════════════════════════════════════════════════════════════
+
+
+def test_unbuilt_snapshot_build_card_is_ready_when_purchasable_boss_funded():
+    """用例 1：可购置 + Boss + 余额够 → built=false / buildCost / buildBlocked=nil。"""
+    out = run("""
+        __reset()
+        __seedOrg('mining_co', 80000)
+
+        local snap, err = IndustryUi.Snapshot(boss(), 'mining_co')
+        __emit('OK', tostring(snap ~= nil))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('BUILT', tostring(snap and snap.facility and snap.facility.built))
+        __emit('COST', tostring(snap and snap.facility and snap.facility.buildCost))
+        __emit('BLOCK', tostring(snap and snap.facility and snap.facility.buildBlocked))
+        __emit('DEMAND', tostring(snap and snap.demand))
+        __emit('SELLABLE', tostring(snap and snap.sellable))
+    """)
+    assert out["OK"] == TRUE
+    assert out["ERR"] == NIL, f"快照失败：{out}"
+    assert out["BUILT"] == FALSE, "未建厂必须显式给出 facility.built=false"
+    assert out["COST"] == "50000", "buildCost 必须来自配置，不能由前端猜"
+    assert out["BLOCK"] == NIL, "Boss + 余额够 + 可购置时不应有禁用原因"
+    assert out["DEMAND"] == NIL
+    assert out["SELLABLE"] == NIL
+
+
+def test_unbuilt_snapshot_reports_purchases_closed_and_export_rejects():
+    """用例 2：冬天（purchasable=false）→ buildBlocked=purchases_closed；导出也拒绝。"""
+    out = run("""
+        __reset()
+        __seedOrg('mining_co', 80000)
+        local realCurrent = IndustryCycle.Current
+        IndustryCycle.Current = function()
+            local state = realCurrent()
+            state.purchasable = false
+            state.phase = 'recession'
+            state.label = '冬'
+            return state
+        end
+
+        local snap, err = IndustryUi.Snapshot(boss(), 'mining_co')
+        __emit('OK', tostring(snap ~= nil))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('BLOCK', tostring(snap and snap.facility and snap.facility.buildBlocked))
+
+        local built, buildErr = __exportFns.BuildIndustryFacility(boss(), 'mining_co', 'mine')
+        __emit('BUILD', tostring(built) .. ':' .. tostring(buildErr or 'nil'))
+        __emit('ROWS', tostring(__facilityCount()))
+        __emit('BAL', tostring(__balance('mining_co')))
+    """)
+    assert out["OK"] == TRUE
+    assert out["ERR"] == NIL, f"快照失败：{out}"
+    assert out["BLOCK"] == "purchases_closed", "冬天必须由服务端给出 purchases_closed"
+    assert out["BUILD"] == "false:purchases_closed"
+    assert out["ROWS"] == "0"
+    assert out["BAL"] == "80000", "关闭购置时不能扣款"
+
+
+def test_build_export_rejects_non_boss_without_writes():
+    """用例 3：非 Boss / 非成员 → 拒绝且无新行、金库不变。"""
+    out = run("""
+        __reset()
+        __seedOrg('mining_co', 80000)
+
+        local okMember, errMember =
+            __exportFns.BuildIndustryFacility(member(), 'mining_co', 'mine')
+        local okOut, errOut =
+            __exportFns.BuildIndustryFacility(outsider(), 'mining_co', 'mine')
+        __emit('MEMBER', tostring(okMember) .. ':' .. tostring(errMember))
+        __emit('OUTSIDER', tostring(okOut) .. ':' .. tostring(errOut))
+        __emit('ROWS', tostring(__facilityCount()))
+        __emit('BAL', tostring(__balance('mining_co')))
+        __emit('AUDITS', tostring(__auditCount('facility.build')))
+    """)
+    assert out["MEMBER"] == "false:not_boss"
+    assert out["OUTSIDER"] == "false:not_member"
+    assert out["ROWS"] == "0", "被拒绝的建厂写了设施行"
+    assert out["BAL"] == "80000", "被拒绝的建厂动了金库"
+    assert out["AUDITS"] == "0", "非 Boss 请求不该到达 Facility.Build（不应有审计）"
+
+
+def test_build_export_builds_once_and_charges_config_cost():
+    """用例 4：Boss + 余额够 → 1 行设施、金库 −baseCost；重复调用不重复扣款。"""
+    out = run("""
+        __reset()
+        __seedOrg('mining_co', 80000)
+
+        local ok, err, cost = __exportFns.BuildIndustryFacility(boss(), 'mining_co', 'mine')
+        __emit('OK', tostring(ok))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('COST', tostring(cost))
+        __emit('ROWS', tostring(__facilityCount()))
+        __emit('TYPE', tostring(__facility('mining_co') and __facility('mining_co').facility_type))
+        __emit('BAL', tostring(__balance('mining_co')))
+        __emit('PAYLOAD', tostring(__auditPayload('facility.build')))
+
+        -- UI 探针的 __facilityRows 只服务快照读路径，不跟随 `INSERT INTO
+        -- industry_facility` 更新；把已建行同步过去，第二次才会命中 already_built。
+        __facilityRows['mining_co'] = __facilities['mining_co']
+        local ok2, err2 = __exportFns.BuildIndustryFacility(boss(), 'mining_co', 'mine')
+        __emit('OK2', tostring(ok2))
+        __emit('ERR2', tostring(err2 or 'nil'))
+        __emit('ROWS2', tostring(__facilityCount()))
+        __emit('BAL2', tostring(__balance('mining_co')))
+    """)
+    assert out["OK"] == TRUE, f"{out}"
+    assert out["ERR"] == NIL
+    assert out["COST"] == "50000", "导出必须回服务端算出的 buildCost"
+    assert out["ROWS"] == "1", "建厂必须恰好写一行 industry_facility"
+    assert out["TYPE"] == "mine"
+    assert out["BAL"] == "30000", "建厂必须只扣一次 baseCost 50000"
+    assert '"result":"ok"' in out["PAYLOAD"], out["PAYLOAD"]
+    assert out["OK2"] == FALSE
+    assert out["ERR2"] == "already_built"
+    assert out["ROWS2"] == "1"
+    assert out["BAL2"] == "30000", "重复建厂不能再次扣款"
+
+
+def test_phone_build_forwards_only_org_id_and_facility_type():
+    """手机动作只转发 orgId + facilityType；价格 / Boss / 窗口都由服务端算。"""
+    out = run_phone("""
+        local ok, result = PhoneApps.Action(1, 'industry', 'build', {
+            orgId = 'mining_co', facilityType = 'mine',
+            price = 1, cost = 999999, buildBlocked = nil,
+        })
+        __emit('OK', tostring(ok))
+        __emit('COST', tostring(result and result.cost))
+        __emit('CALLS', table.concat(__calls, ','))
+        __emit('ARG_ORG', tostring(__buildArgs and __buildArgs.orgId))
+        __emit('ARG_TYPE', tostring(__buildArgs and __buildArgs.facilityType))
+        __emit('ARG_SRC', tostring(__buildArgs and __buildArgs.source))
+    """)
+    assert out["OK"] == TRUE, f"{out}"
+    assert out["COST"] == "50000", "手机动作必须回服务端算出的成本"
+    assert out["CALLS"] == "build"
+    assert out["ARG_ORG"] == "mining_co"
+    assert out["ARG_TYPE"] == "mine"
+    assert out["ARG_SRC"] == "1"
+
+
+def test_phone_build_forwards_server_error_codes():
+    """服务端拒绝码必须原样穿过手机动作层。"""
+    out = run_phone("""
+        __buildErr = 'not_boss'
+        local ok1, err1 = PhoneApps.Action(1, 'industry', 'build', {
+            orgId = 'mining_co', facilityType = 'mine',
+        })
+        __buildErr = 'purchases_closed'
+        local ok2, err2 = PhoneApps.Action(1, 'industry', 'build', {
+            orgId = 'mining_co', facilityType = 'mine',
+        })
+        __emit('NOT_BOSS', tostring(ok1) .. ':' .. tostring(err1))
+        __emit('CLOSED', tostring(ok2) .. ':' .. tostring(err2))
+    """)
+    assert out["NOT_BOSS"] == "false:not_boss", "Boss 错误码被手机层折叠了"
+    assert out["CLOSED"] == "false:purchases_closed", "窗口错误码被手机层折叠了"

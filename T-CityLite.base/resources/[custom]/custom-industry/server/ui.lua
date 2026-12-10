@@ -14,7 +14,8 @@
 -- 跨资源入口是 exports：CanAccessIndustry / GetIndustrySnapshot /
 -- EstimateIndustrySale / SellIndustryStock / HireIndustryWorkstation
 -- （第三参 kind='stock' 时升级库存上限，不另开导出）/
--- WithdrawIndustryFunds（与 /orgfundwithdraw 共用 Treasury.WithdrawForPlayer）。
+-- WithdrawIndustryFunds（与 /orgfundwithdraw 共用 Treasury.WithdrawForPlayer）/
+-- BuildIndustryFacility（与 /orgbuild 共用 Facility.Build）。
 
 IndustryUi = {}
 
@@ -58,6 +59,18 @@ end
 
 local function bossGrade()
     return tonumber(Config.Industry.BossGrade) or BOSS_GRADE_FALLBACK
+end
+
+--- 未建厂时快照展示的建设方案：配置里按键排序后的第一个设施类型。
+--- 当前只有 mine；排序让快照可复现，不依赖 pairs 的遍历顺序。
+---@return string|nil
+local function defaultFacilityType()
+    local types = {}
+    for facilityType in pairs(Config.Industry.Facilities or {}) do
+        types[#types + 1] = facilityType
+    end
+    table.sort(types)
+    return types[1]
 end
 
 --- 玩家所属组织。按键排序后逐个判定，保证同一玩家只拿到一个稳定结果。
@@ -139,7 +152,8 @@ function IndustryUi.CanAccess(value)
     return IndustryUi.PlayerOrgId(Player) ~= nil
 end
 
---- 只读快照。未建厂时 facility / demand / sellable 全部省略。
+--- 只读快照。未建厂时 facility 只带 built=false / buildCost / buildBlocked，
+--- demand / sellable 省略；建设价格与禁用原因仍由服务端算。
 ---@param value number|table source 或 QBCore 玩家对象
 ---@param orgId string|nil 必须等于调用者自己的组织；nil 表示自动解析
 ---@return table|nil snapshot, string|nil errcode
@@ -208,8 +222,29 @@ function IndustryUi.Snapshot(value, orgId)
 
     local row, facilityErr = Facility.Get(resolved)
     if not row then
-        if facilityErr == 'not_built' then return snapshot, nil end
-        return nil, facilityErr or 'db_error'
+        if facilityErr ~= 'not_built' then return nil, facilityErr or 'db_error' end
+
+        -- #427：未建厂时给手机端建设卡片所需的服务端事实。价格来自配置；
+        -- 禁用原因与 Facility.Build 的判定同源（Boss / 可购置 / 金库余额），
+        -- 前端只渲染，不复制规则。
+        local buildType = defaultFacilityType()
+        local buildConfig = buildType and Config.Industry.Facilities[buildType]
+        if type(buildConfig) ~= 'table' then return nil, 'bad_type' end
+        local buildCost = math.floor(tonumber(buildConfig.baseCost) or 0)
+        local buildBlocked
+        if level < bossGrade() then
+            buildBlocked = 'not_boss'
+        elseif cycleState.purchasable ~= true then
+            buildBlocked = 'purchases_closed'
+        elseif balance < buildCost then
+            buildBlocked = 'funds'
+        end
+        snapshot.facility = {
+            built = false,
+            buildCost = buildCost,
+            buildBlocked = buildBlocked,
+        }
+        return snapshot, nil
     end
 
     local facilityType = tostring(row.facility_type or '')
@@ -436,6 +471,34 @@ function IndustryUi.UpgradeStock(value, orgId)
     })
 end
 
+--- 玩家侧建厂入口（#427）。与 /orgbuild 共用 Facility.Build：
+--- 购置窗口（IndustryCycle.CanPurchase）、已建判定、扣款与回滚全部在那一个函数里；
+--- 这里只做 source → Player 解析、成员/Boss 复验与 facilityType 形状校验。
+---@param value number|table source 或 QBCore 玩家对象
+---@param orgId string
+---@param facilityType string Config.Industry.Facilities 的键
+---@return boolean ok, string|nil errcode, number|nil cost
+function IndustryUi.BuildFacility(value, orgId, facilityType)
+    if not enabled() then return false, 'disabled' end
+
+    local Player = resolvePlayer(value)
+    if not Player then return false, 'not_player' end
+
+    local resolved, orgErr = resolveOrgId(Player, orgId)
+    if not resolved then return false, orgErr end
+
+    if not IndustryAccess.IsOrgBoss(Player, resolved) then return false, 'not_boss' end
+
+    if type(facilityType) ~= 'string' or #facilityType == 0 or #facilityType > 64 then
+        return false, 'bad_type'
+    end
+    if not facilityType:match('^[%w_%-]+$') then return false, 'bad_type' end
+
+    return Facility.Build(resolved, facilityType, {
+        actor = Player.PlayerData.citizenid,
+    })
+end
+
 --- 手机提现入口（P5）：与 /orgfundwithdraw 共用 Treasury.WithdrawForPlayer。
 ---
 --- 这里只做「source → Player」的解析；Boss 判定、周额度、税、串行化、退款与审计
@@ -468,6 +531,9 @@ exports('SellIndustryStock', IndustryUi.Sell)
 exports('HireIndustryWorkstation', IndustryUi.HireWorkstation)
 -- 手机提现入口：与 /orgfundwithdraw 共用 Treasury.WithdrawForPlayer（P5/#418）。
 exports('WithdrawIndustryFunds', IndustryUi.WithdrawFunds)
+-- 手机建厂入口（#427）：与 /orgbuild 共用 Facility.Build；手机只传
+-- orgId + facilityType，价格 / 购置窗口 / Boss 判定全部在服务端完成。
+exports('BuildIndustryFacility', IndustryUi.BuildFacility)
 
 local function respond(cb, ok, data, errcode)
     if ok then
