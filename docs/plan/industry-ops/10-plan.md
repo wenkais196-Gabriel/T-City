@@ -86,3 +86,23 @@ ALL | wip | - | 2026-11-28
 - 不做多组织抢配额的时序模型（单组织参数先定，抢单时序留到仿真器 MVP）；
 - 不做 core_economy 全局系数耦合（售价只吃季节倍率）；
 - 不把 demo 里的脚本策略当成"玩家行为预测"。
+
+## 7. 不变量补充（2026-12-10，#420）：`phase` 是派生列，必须能自愈
+
+两时钟落地的第 15 条不变量（`phase` 是 `season` 的 1:1 派生，且被拿去做乐观并发守卫）在真机上
+以「服务器卡住」的形式出现过一次：人工把 `season` 改成 winter 却漏改 `phase`，`Current()` 派生出的
+phase 是 recession，而 guarded `UPDATE` 比的是库里那一列（仍是 maturity）→ 永远匹配 0 行 →
+`conflict` → 心跳活着、`updated_at` 不动、日志只有节流后的一行。
+
+**落地形状**：
+
+- `RollSeason` 在 `affected ~= 1` 时先试自愈：`repairDerivedPhase` 只对齐 `phase` 一列
+  （CAS `WHERE phase = 旧值`，不动时间与计数），记 `cycle.repair` 审计并打一行日志，然后用**同一句**
+  UPDATE 重试一次（next* 与时间都来自 state，不受这一列影响）。
+- 自愈失败（并发被别人改、或真是别的冲突）→ 保持原语义 `conflict`，由 #426 的 `recordTickFailure`
+  按四元组节流留痕。
+- 用例三条：不一致 → 一次 `cycle.repair` + 同 tick 继续推进；一致 → **不写** repair 审计（噪声控制）；
+  UPDATE 恒失配 → 仍报 `conflict` 且不写 repair（不许假装修好了）。
+
+推论（写给以后改这段的人）：任何「读时派生、写时拿派生值当守卫」的列，都必须有一条自愈路径，
+否则一次人工改库就是一次静默停摆；同时自愈本身必须可观测（审计 + 日志），否则下次没人知道状态被改过。

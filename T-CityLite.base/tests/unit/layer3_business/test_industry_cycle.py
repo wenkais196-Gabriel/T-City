@@ -475,7 +475,18 @@ MySQL.single.await = function(sql, values)
 end
 
 MySQL.update.await = function(sql, values)
+    -- #420：自愈只对齐派生的 phase 列（不碰时间与计数）；VALUES = { 新 phase, 旧 phase }。
+    -- 放在状态更新分支之前：这句 SQL 不含 season_no，认不出来就只能落到基座上了。
+    if sql:find('SET phase = ? WHERE id = 1 AND phase = ?', 1, true) then
+        if __stateUpdateBlocked then return { affectedRows = 0 } end
+        if __state and __state.phase == values[2] then
+            __state.phase = values[1]
+            return { affectedRows = 1 }
+        end
+        return { affectedRows = 0 }
+    end
     if __tcIsStateUpdate(sql) then
+        if __stateUpdateBlocked then return { affectedRows = 0 } end
         local row = __state
         if not row then return { affectedRows = 0 } end
 
@@ -839,7 +850,9 @@ function __countPrinted(needle)
 end
 
 --- 造一行「season 与 phase 不一致」的两时钟状态：Current() 会按 season 映射
---- expansion，但库里 phase 仍是 maturity，RollSeason 的 phase 守卫因此失配。
+--- expansion，但库里 phase 仍是 maturity。
+--- 注意（#420）：这个不一致现在会被**自愈**（`cycle.repair`），所以想验「真的推不动」
+--- 的冲突路径，还要再调 `__blockStateUpdate()` 让 guarded UPDATE 恒匹配 0 行。
 function __seedConflictState(cycleNo)
     __seedTwoClock({
         cycle_no = cycleNo or 1, season = 'spring', season_no = 1,
@@ -848,6 +861,11 @@ function __seedConflictState(cycleNo)
         quarter_started_epoch = 0, quarter_ends_epoch = 1000,
     })
 end
+
+--- 让 guarded UPDATE（含自愈那句）恒匹配 0 行：模拟「并发改了同一行」——自愈也救不了的冲突。
+function __blockStateUpdate()
+    __stateUpdateBlocked = true
+end
 """
 
 
@@ -855,7 +873,10 @@ def test_tick_failure_writes_throttled_log_and_audit():
     out = run(TWO_CLOCK_HARNESS + FAILURE_HARNESS + """
         __reset()
         __capturePrint()
+        -- #420 之后 phase/season 不一致会被自愈，所以这里显式让 guarded UPDATE 恒失配：
+        -- 验的是「真的推不动时仍可见」，不是「派生列坏掉」。
         __seedConflictState(1)
+        __blockStateUpdate()
 
         local ok, err = IndustryCycle.Tick(100)
         __emit('OK', tostring(ok))
@@ -887,6 +908,7 @@ def test_tick_failure_throttle_is_keyed_by_the_four_tuple():
         __capturePrint()
 
         __seedConflictState(1)
+        __blockStateUpdate()
         local firstOk, firstErr = IndustryCycle.Tick(100)
         IndustryCycle.Tick(100)
         IndustryCycle.Tick(100)
@@ -1005,3 +1027,90 @@ def test_heartbeat_survives_settleall_crash_and_keeps_ticking():
     )
     assert out["SETTLE_CALLS"] == "2", "SettleAll 抛异常后下一轮心跳没有继续跑"
     assert out["CRASH_LINES"] == "1", f"SettleAll 异常没有被捕获并留痕：{out}"
+
+
+# ══════════════════════════════════════════════════════════════════
+# #420：派生列自愈（phase 必须等于 PhaseForSeason(season)）
+# ══════════════════════════════════════════════════════════════════
+
+
+def test_phase_mismatch_is_repaired_and_rolling_continues():
+    """人工改库把 season 改成 spring 却没改 phase（库里仍是 maturity）时：
+
+    Current() 派生出的 phase 是 expansion，而 guarded UPDATE 比的是库里那一列 → 永远 0 行。
+    自愈应当只对齐 phase 一列、记一条 cycle.repair，并让**同一 tick** 继续推进。
+    """
+    out = run(TWO_CLOCK_HARNESS + FAILURE_HARNESS + """
+        __reset()
+        __capturePrint()
+        __seedConflictState(1)          -- phase='maturity' 而 season='spring'
+
+        local ok, err = IndustryCycle.Tick(100)
+        __emit('OK', tostring(ok))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('STORED_PHASE', tostring(__stateRow().phase))
+        __emit('SEASON', tostring(__stateRow().season))
+        __emit('REPAIR_AUDIT', tostring(__auditCount('cycle.repair')))
+        __emit('REPAIR_PAYLOAD', tostring(__lastAuditPayload('cycle.repair')))
+        __emit('CONFLICT_AUDIT', tostring(__auditCount('cycle.tick_failed')))
+        __emit('REPAIR_LOG', tostring(__countPrinted('cycle repair derived phase')))
+    """, convars={"industry_season_seconds": "1"})
+
+    assert out["OK"] == TRUE, f"派生列不一致时没有自愈成功：{out}"
+    assert out["ERR"] == "nil", out
+    # 自愈把库里改成 expansion，接着同一 tick 推进到 summer（competition）——
+    # 「改前是 maturity」只能从审计里看，最终列已经是新季节的 phase。
+    assert out["STORED_PHASE"] == "competition", f"推进后 phase 应是新季节的映射：{out}"
+    assert out["SEASON"] == "summer", f"同一 tick 应当推进到下一季：{out}"
+    assert out["REPAIR_AUDIT"] == "1", f"自愈没有写 cycle.repair 审计：{out}"
+    assert out["CONFLICT_AUDIT"] == "0", f"自愈成功后不应再记 tick_failed：{out}"
+    assert out["REPAIR_LOG"] == "1", f"自愈没有留一行可读日志：{out}"
+    payload = out["REPAIR_PAYLOAD"] or ""
+    assert '"from":"maturity"' in payload, f"审计要能看出改前是什么：{payload}"
+    assert '"to":"expansion"' in payload, f"审计要能看出改成了什么：{payload}"
+    assert '"cycle_no":1' in payload, payload
+
+
+def test_consistent_state_never_writes_repair_audit():
+    """反向校验：状态本来就一致时不许「顺手修一下」——否则审计里全是噪声。"""
+    out = run(TWO_CLOCK_HARNESS + FAILURE_HARNESS + """
+        __reset()
+        __capturePrint()
+        __seedTwoClock({
+            cycle_no = 1, quarter_no = 1, season = 'spring', season_no = 1,
+            season_started_epoch = 0, season_ends_epoch = 100,
+            quarter_started_epoch = 0, quarter_ends_epoch = 1000,
+        })
+
+        local ok = IndustryCycle.Tick(100)
+        __emit('OK', tostring(ok))
+        __emit('REPAIR_AUDIT', tostring(__auditCount('cycle.repair')))
+        __emit('REPAIR_LOG', tostring(__countPrinted('cycle repair derived phase')))
+    """, convars={"industry_season_seconds": "1"})
+
+    assert out["OK"] == TRUE, out
+    assert out["REPAIR_AUDIT"] == "0", f"一致状态不该写 cycle.repair：{out}"
+    assert out["REPAIR_LOG"] == "0", f"一致状态不该打自愈日志：{out}"
+
+
+def test_unrepairable_conflict_still_reports_and_does_not_audit_repair():
+    """真的推不动（UPDATE 恒失配）时：仍要 conflict + tick_failed，且不许假装修好了。"""
+    out = run(TWO_CLOCK_HARNESS + FAILURE_HARNESS + """
+        __reset()
+        __capturePrint()
+        __seedConflictState(1)
+        __blockStateUpdate()
+
+        local ok, err = IndustryCycle.Tick(100)
+        __emit('OK', tostring(ok))
+        __emit('ERR', tostring(err or 'nil'))
+        __emit('REPAIR_AUDIT', tostring(__auditCount('cycle.repair')))
+        __emit('CONFLICT_AUDIT', tostring(__auditCount('cycle.tick_failed')))
+        __emit('STORED_PHASE', tostring(__stateRow().phase))
+    """, convars={"industry_season_seconds": "1"})
+
+    assert out["OK"] == FALSE, f"UPDATE 恒失配时不该报成功：{out}"
+    assert out["ERR"] == "conflict", out
+    assert out["REPAIR_AUDIT"] == "0", f"修不动时不能写 cycle.repair：{out}"
+    assert out["CONFLICT_AUDIT"] == "1", f"真冲突要留 tick_failed 审计：{out}"
+    assert out["STORED_PHASE"] == "maturity", f"库里的值不该被改动：{out}"
