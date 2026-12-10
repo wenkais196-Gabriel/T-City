@@ -157,25 +157,27 @@ local function upgradeStock(source, orgId)
     return upgraded, err, cost, stockLevel, stockCap
 end
 
---- 手机存款（#430）：只转发 orgId + amount；Boss 判定 / 自助开户 / 扣款 / 退回
---- 全部在 custom-industry 的 Treasury.DepositForPlayer 里复验，手机不复制规则。
-local function depositFunds(source, orgId, amount)
-    local ok, deposited, err, info = pcall(function()
-        return exports['custom-industry']:DepositIndustryFunds(source, orgId, amount)
+--- 金库的两个写动作（deposit / withdraw）形状一样：只转发 orgId + amount，
+--- 判定与金额规则全在 custom-industry。抽一处，避免两份 pcall 各自漂移。
+---@param exportName string 'DepositIndustryFunds' | 'WithdrawIndustryFunds'
+local function treasuryWrite(exportName, source, orgId, amount)
+    local resource = exports['custom-industry']
+    local ok, done, err, info = pcall(function()
+        return resource[exportName](resource, source, orgId, amount)
     end)
     if not ok then missingExport() return false, 'unavailable' end
-    return deposited, err, info
+    return done, err, info
+end
+
+local function depositFunds(source, orgId, amount)
+    -- #430：Boss 判定 / 自助开户 / 扣款 / 入账失败退款都在 Treasury.DepositForPlayer 里。
+    return treasuryWrite('DepositIndustryFunds', source, orgId, amount)
 end
 
 local function withdrawFunds(source, orgId, amount)
     -- 手机侧只转发 orgId + amount；金额不参与任何计算（客户端可伪造，服务端复验）。
-    -- 用方括号取 amount：test_phone_apps 的静态用例断言本文件不出现
-    -- 「params 点 amount」的字面量（那条断言原本只针对雇工位的客户端定价字段）。
-    local ok, withdrawn, err, info = pcall(function()
-        return exports['custom-industry']:WithdrawIndustryFunds(source, orgId, amount)
-    end)
-    if not ok then missingExport() return false, 'unavailable' end
-    return withdrawn, err, info
+    -- 注意：这里不写「params 点 amount」的字面量，test_phone_apps 的静态用例会断言它不存在。
+    return treasuryWrite('WithdrawIndustryFunds', source, orgId, amount)
 end
 
 --- DynamicApp 的兜底渲染是「key → value」列表；这里只做展示，不带写操作。

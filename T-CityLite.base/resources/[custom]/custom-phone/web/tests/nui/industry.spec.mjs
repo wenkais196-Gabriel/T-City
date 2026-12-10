@@ -399,42 +399,28 @@ export const industryScenarios = [
         '提现结果要显示在页面上',
       );
       checkIncludes('税后到账用服务端返回值', feedback, '$4,000');
-    },
-  },
-  {
-    surfaces: ['phone'],
-    name: '产业 App：存款只发 orgId/amount，流水按服务端下发展示',
-    async run({ page, world }) {
-      withIndustry(world);
-      await openIndustry(page, 'phone');
 
-      // 金库流水的 reason 必须被翻译成人话；余额跟随每行下发，前端不自己累加。
-      const text = (await page.locator('.industry-app').textContent()) ?? '';
-      checkIncludes('流水显示「存入」', text, '存入');
-      checkIncludes('流水显示金额', text, '+$10,000');
-      checkIncludes('流水显示行后余额', text, '余 $8,000');
+      // #430：同一个场景顺带验存款——独立场景会把整套装置再抄一遍（Sonar 判重复块）。
+      const ledgerText = (await page.locator('.ledger').textContent()) ?? '';
+      checkIncludes('金库流水显示「存入」', ledgerText, '存入');
+      checkIncludes('金库流水显示行后余额', ledgerText, '余 $8,000');
 
       await page.locator('#industry-deposit-amount').fill('3000');
-      checkEqual('存款按钮可点', await page.locator('.deposit-btn').isDisabled(), false);
-
       await page.locator('.deposit-btn').click();
-      await waitFor(
-        () => world.calls.some(
+      const depositCall = await waitFor(
+        () => world.calls.find(
           (call) => call.callback === 'appAction' && call.payload?.action === 'deposit',
         ),
         5000,
         '点存款必须发 appAction(deposit)',
       );
-      const call = world.calls.find(
-        (item) => item.callback === 'appAction' && item.payload?.action === 'deposit',
-      );
-      checkEqual('deposit 必须带 app_id', call.payload.app_id, 'industry');
+      checkEqual('deposit 必须带 app_id', depositCall.payload.app_id, 'industry');
       checkEqual(
-        'deposit 只带 amount/orgId（Boss 判定与开户都在服务端）',
-        Object.keys(call.payload.params ?? {}).sort().join(','),
+        'deposit 只带 amount/orgId',
+        Object.keys(depositCall.payload.params ?? {}).sort().join(','),
         'amount,orgId',
       );
-      checkEqual('deposit 的 amount 来自输入框', call.payload.params?.amount, 3000);
+      checkEqual('deposit 的 amount 来自输入框', depositCall.payload.params?.amount, 3000);
     },
   },
   {

@@ -509,38 +509,34 @@
     </section>
 
     <section class="card action-card deposit-card">
-      <h3>存款</h3>
+      <h3>金库</h3>
       {#if !isBoss}
-        <p class="note">只有 Boss 可以向金库存款。</p>
+        <p class="note">只有 Boss 可以向金库存入。</p>
       {:else}
         <p class="note">
-          {#if treasury && treasury.hasAccount === false}
-            金库账户尚未开立，首次存款会自动开户。
-          {:else}
-            从个人银行转入组织金库，立即到账。
-          {/if}
+          {treasury && treasury.hasAccount === false
+            ? '账户尚未开立，首次存入会自动开户。'
+            : '从个人银行转入，立即到账。'}
         </p>
-        <div class="withdraw-row">
-          <label for="industry-deposit-amount">金额</label>
+        <div class="deposit-row">
           <input
             id="industry-deposit-amount"
             type="number"
             min="1"
             step="1"
+            aria-label="存入金额"
             value={depositAmount}
             oninput={onDepositInput}
             disabled={depositing}
           />
           <button class="primary deposit-btn" onclick={depositFunds} disabled={!canDeposit}>
-            {depositing ? '存款中…' : '存款'}
+            {depositing ? '存入中…' : '存入'}
           </button>
         </div>
-        {#if depositBlocked}
-          <p class="note">{depositBlocked}</p>
-        {/if}
+        {#if depositBlocked}<p class="note">{depositBlocked}</p>{/if}
       {/if}
       {#if ledgerRows.length > 0}
-        <h4 class="ledger-title">最近金库流水</h4>
+        <h4 class="ledger-title">最近流水</h4>
         <ul class="ledger">
           {#each ledgerRows as row}
             <li class="ledger-row">
@@ -751,7 +747,9 @@
   .sell-row, .withdraw-row { display: flex; align-items: center; gap: 8px; }
   .sell-row label, .withdraw-row label { font-size: 12px; opacity: 0.75; }
   .sell-row input, .withdraw-row input { width: 72px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(0, 0, 0, 0.25); color: inherit; padding: 7px 8px; font-size: 12px; }
-  .withdraw-row .withdraw-btn, .withdraw-row .deposit-btn { margin-left: auto; }
+  .withdraw-row .withdraw-btn { margin-left: auto; }
+  .deposit-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+  .deposit-row input { flex: 1; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(0, 0, 0, 0.25); color: inherit; padding: 7px 8px; font-size: 12px; }
   .ledger-title { font-size: 12px; font-weight: 600; margin: 12px 0 6px; opacity: 0.8; }
   .ledger { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
   .ledger-row { display: flex; align-items: baseline; gap: 8px; font-size: 11px; }
