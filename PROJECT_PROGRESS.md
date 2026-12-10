@@ -36,7 +36,7 @@ plan_status: 1
 - **最后更新时间**: 2026-11-16
 - **当前开发阶段**: `v0.7a 载具重构与物流` 🚧 代码完成，待实机验收（tag 已打，缺验收记录）
 - **已完成前置**: v0.1–v0.6 ✅；v0.5 主体 ✅（3 项历史遗留待确认）；v0.6-quest ✅；**2026-11 基石加固 P0/P1/P2 ✅**（见 foundation-plan §4.1）；**2026-11 结构治理 ✅**（M7/M8/M8b/M8c：`tests/` 根 29→12、`base/docs` 根 40→1，规矩与闸门见 `docs/engineering/TREE.md`）
-- **下一方向**: 世界痕迹**写侧已落地、读侧仍空** —— `world_trace_service` 是 `world_state` 的唯一写者，`custom-police` 结案时写 `crime_pressure`（2026-11-01）；但读侧 0 消费者（手机 `CityFeed` 未接），候选见 `docs/engineering/2026-11-01-next-epic-research.md`（该文推荐的第一条链已实现，结论需按现状重估）
+- **下一方向**: 世界痕迹**读写两侧已闭合** —— 结案 → `service_world_trace_Record`（`T-CityLite.base/resources/[custom]/custom-police/server/p0_incidents.lua`）→ `PostCityBulletin`（同文件）→ 手机 `CityFeed` 以 `author_kind='city'` 展示（`CityFeed.svelte`）；蓝图 T1–T6 全 ✅（`docs/engineering/2026-11-01-world-traces-blueprint.md` §5.5）。2026-12-10 更正：此前「读侧 0 消费者」的说法已过期。下一个方向见 `docs/plan/2026-12-christmas-sprint.md`（圣诞 Must 12 条）
 - **开发策略**: **完成度优先，周期不限** — 每个版本以验收标准为准，不设硬性截止日期
 
 ```plan-status

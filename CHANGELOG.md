@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- docs(plan): Must 逐条核查——#4/#5/#6 已满足，备份/恢复演练取证（2026-12-10）
+  - `2026-12-christmas-sprint.md`：Must #4（S4 真机已跑通、#548–#551 全 CLOSED、X 降级为可选）、#5（身份 S1–S9 全 done，#648/#651）、#6（结案 → `PostCityBulletin` → CityFeed 已闭合）现状改为「已满足」并给出 `path:line`；#8 `bans` 表实测存在（0 行）；#9 写入实跑读数。
+  - `15-career-completeness-plan.md`：`S4 | todo` → `done`（证据 `17-taxi-live-evidence.md`）。
+  - `PROJECT_PROGRESS.md`「下一方向」更正：世界痕迹读写两侧已闭合，旧表述过期。
+  - **取证**：`db_backup.py` 新备份 2.58 MB / 84 表（0.9 s）；`--restore --to-scratch` 4.9 s，probe 89 表 = live 89 表。**发现口径缺陷**：manifest `tables: 84` 与实测 89 不一致，该字段不能当完整性证据。
+
 - docs(plan): SPRINT 队列与重排后的 Must 对齐（2026-12-10）
   - S1-05 由「产业两时钟 P0」（已下沉 Nice）改为「抗容量接线：connectqueue ensure + 阈值真机标定」，注明离线三件已由 #676 合入。
   - S1-06 并入 `bans` 表验证；S1-07 并入「备份新鲜 ≤24h」与对外可见性（列表文案/端口 30130/外部 `info.json`/662MB 首进分发）。
