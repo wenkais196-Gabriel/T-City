@@ -143,3 +143,22 @@ python tools/dev/industry_sim/run_sim.py --weeks 13 --policy steady --out /tmp/x
 - `idle` **不重建**：它是对照臂，用来证明「Q2 起有收入」不是仿真器自己刷出来的；
 - 回归用例：`tests/unit/layer3_business/test_industry_sim.py::test_quarters_rebuild_and_keep_revenue`
   （52 周 × 三策略每季度 revenue > 0，idle 允许 0）。
+
+## 扫参：`sweep.py`（#429）
+
+一次看多组参数的脚本，复用本目录的驱动链（真 Lua + 假 DB），自己只负责组合、落盘、给结论。
+
+```bash
+python tools/dev/industry_sim/sweep.py                         # 默认网格 → out/industry_sweep.json
+python tools/dev/industry_sim/sweep.py --weeks 13 --out C:/tmp/sweep.json
+python tools/dev/industry_sim/sweep.py --self-check            # 同网格跑两遍，逐字节比对
+```
+
+网格：**1 个「能卖就卖」基线 + 4 个阈值（1.0 / 1.1 / 1.2 / 1.4）× 库存升/不升**，共 9 次仿真，
+约 15 秒。退出码 **2 = 「卖光支配囤货」这条不变量被打破** —— 那时数值变了，`docs/plan/industry-ops/10-plan.md`
+的结论要跟着重写，不要直接放过。
+
+它存在的理由不是「多跑几个数」，而是**防止再一次拿未建模配额过期的模型当结论**：
+10-plan 曾据一个 Python 模型写「库存 +900 时囤货与卖光打平」，真 Lua 一跑是卖光 **+72%**（见
+10-plan §7）。任何「库存等级该是几级」的判断，都必须来自同时扫「阈值 × 库存等级 × 工位数」且
+跑真 Lua 的脚本 —— 也就是这个文件。

@@ -19,13 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-
 - feat(industry): 手机端存款与金库流水（#430）
   - `custom-industry` 新增 `Treasury.DepositForPlayer` + 导出 `DepositIndustryFunds`：Boss 判定 →
     EnsureAccount（自助开户）→ RemoveMoney('bank') → Deposit → 入账失败全额退回；与 `/orgfunddeposit` 共用同一实现。
   - 快照新增 `treasury.hasAccount` 与 `treasury.ledger`（最近 10 行，只给 Boss）；读路径不建户。
   - 手机 App 新增 `deposit` 动作（只带 orgId + amount，冷却 2s）与存款卡片 + 流水列表。
-  - 用例：treasury 新增 6 条；三条注入各只打红 1–2 条；NUI 新增存款场景；135 单测 + 预览全绿。
+  - 用例：treasury 新增 6 条；三条注入各只打红 1–2 条；NUI 新增存款场景；141 单测 + 71 条 NUI 场景全绿。
+- fix(docs): 更正「库存 +900 打平」错误结论，阈值扫描脚本入库（#429）
+  - `docs/plan/industry-ops/10-plan.md` §8：用真 Lua 实测（13 周）卖光 2,571,061 vs 囤货 1,494,075，
+    卖光支配囤货 72%；原结论来自**未建模「每季配额用完即弃」**的模型，已划掉并写明原因。
+  - 新增 `tools/dev/industry_sim/sweep.py`：1 基线 + 4 阈值 × 2 档库存（9 次仿真 ≈15s），
+    JSON 落盘、`--self-check` 逐字节比对、退出码 2 = 「卖光支配」不变量被打破。
+  - `run_sim.run_simulation` 增加可选 `spec=` 参数（覆盖单项策略参数），供扫参复用同一驱动链。
+  - 库存等级建议：**暂不建议调整**（现有 +900/级 在扫描下确实起缓冲作用；要调先给离线时段建模）。
 
 - fix(industry): phase 与 season 不一致时自动对齐并继续推进（#420）
   - `cycle.lua` 新增 `repairDerivedPhase`：`RollSeason` 在 guarded UPDATE 匹配 0 行时先自愈——
@@ -2078,7 +2084,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CI 新增 `docs-lifecycle` job（blocking）**：`.github/workflows/ci.yml` 补上规范 §10 声称存在但实际缺失的 job —— `--check --verbose` 有 ERROR 即红，`--index` 后 `docs/INDEX.md` 有 diff 也红。转阻断的两个前提（已登记率 ≥ 90%、断链 0）本次同时满足。
 - **根入口文档压回行数闸门内**：补 frontmatter 后 `AGENTS.md` 119 行、`CLAUDE.md` 27 行，双双越过 `test_agent_docs.py` 的上限（110 / 20）。按 AGENTS.md 自己的规矩压到 **105 / 20** 行：合并重复的环境事实与命令块，指向新增的 `docs/INDEX.md` 作为全量清单入口。
 
-
 - **存档收敛为单一写者，拆掉 `ForceFlush → Save(true)` 的环（P1-2 / P1-1）**（qb-core / core-framework）：qb-core 的 `persistence_manager.lua` 重写为唯一写者 `Store`（一份脏池、一个定时器、一条 upsert），core-framework 的同名文件降级为纯委托层（无池、无 SQL、无定时器、不再回调 `Save(true)`）。三处语义修正：① 刷盘**成功才清脏**，失败保留 + 指数退避 + `failed_flushes` 计数（以前无论 SQL 成不成都清）；② `QBCore.Player.Save` 强制存档改为直接 `Store.SaveNow`，失败时 `IsDirty` 保持为 true 并 `ShowError`（以前无条件清）；③ `FlushAll` 兜底扫描 `IsDirty = true` 但没进池子的玩家（economy/metadata 服务只标 `IsDirty`，他们的钱以前只在下线那一刻才落库）。停服刷盘返回 ack `{reason, attempted, ok, failed, duration_ms}` 并打日志。证据：`tests/unit/layer1_core/test_persistence_single_owner.py`（改动前 **12 failed，含 399,964 层栈溢出**；改动后 19 passed）+ 重写的 `test_persistence.py`（delegate 转发契约），见 `docs/engineering/2026-11-foundation-p1-evidence.md`；全仓 `pytest tests/unit tests/architecture` → 1120 passed。真机：`restart qb-core` + 逐个 `ensure` 拉回被连带停掉的资源后，日志出现 `single owner store loaded` / `delegate loaded (owner=qb-core: resolved)`，无 SCRIPT ERROR。
 
 - **P1-5 阶段 F：qb-drugs 配送押金/报酬改服务端权威（可刷钱漏洞）**（2026-11-07）：
@@ -2683,7 +2688,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **世界痕迹第一条链：结案 → 区域状态**（`core-framework` + `custom-police`）：新增 services 目录下的 world_trace_service.lua 作为 `world_state` 的**唯一写者**（`Record` / `RecordAt`，白名单 `crime_pressure`，30 s 同键去抖，`recent` 时间戳窗口上限 50）；新增 shared 目录下的 regions.lua（10 个区域，坐标取自 qb-storerobbery 与 qb-drugs 的既有配置 + 纯函数 `RegionOf`，非法坐标与远海一律兜底 `city_wide`）。`custom-police` 的结案分支在 `pcall` 里调 `service_world_trace_RecordAt`，**痕迹失败不影响结案**。`table_owners.json` 登记 `core-framework` 拥有 `world_state` / `world_events`（只登记 owner、不进 scan：边界对被扫描的 10 个资源已经生效，补扫另开任务）。施工图与验收：`docs/engineering/2026-11-01-world-traces-blueprint.md`；方向调研：`docs/engineering/2026-11-01-next-epic-research.md`。
 - **城市公告出口（CityFeed）**（`custom-phone`）：`phone_cityfeed` 加 `author_kind`（迁移 v3.15 纯增量、`information_schema` 守卫、可重复执行；fixture 同步），玩家发帖由服务端写死 `'citizen'`、城市公告走导出 `PostCityBulletin` 写 `'city'` + 哨兵作者，读路径按 `author_kind` 归类（否则 LEFT JOIN 不到就是 `@Anonymous`）。校验规则抽到 custom-phone 的 server 目录下 city_feed.lua（纯模块，长度按**字符**算：200 个汉字是 600 字节，用 `#` 判会误杀）。手机前端 CityFeed 给城市公告加「📣 城市」标识。结案只在 `arrest`/`cleared` 且该区 24 小时内第一起时发公告（避免刷屏）。
 
-
 ### Changed
 - **分支卫生：`dev` 与 `salvage/main-20261101` 清掉了**。`dev` 独有提交 0（tip 是 master 的祖先）、最后活动停在 2026-10-26，CI 的 `branches: [master, dev]` 同步改成只跑 master。`salvage` 是归档快照（相对 master 少 583 个提交、多 440 个文件，其中 401 个是上游残留），按内容逐个比对后把真正缺的 9 个文档/工具提取进 master（文档生命周期规范 + 工具、用 `--index` 对 275 份当前文档重新生成的 INDEX、手机 DESIGN、警察 BLUEPRINT-ITEMS 三份、系统覆盖调研），原始快照打成 tag `archive/salvage-20261101` 后删分支。`docs/engineering/WORKTREE.md` 里"6 个文件 master 里没有"的旧说法一并改正（实测 14，其中 5 个是路径迁移）。
 
@@ -2700,7 +2704,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`tools/dev/fivem_focus.py`**：把 FiveM 窗口切到前台（`AttachThreadInput` + 必要时点窗口中心）。`fivem_console.py --key` 依赖窗口在前台，之前只能手动 Alt-Tab。
 - **`tools/dev/cc_run.sh`**：在本机跑 Claude Code（后端是 DeepSeek 的 Anthropic 兼容端点）。修掉两个环境问题：`ANTHROPIC_*` 只在 `HKCU\Environment` 里、没有进 bash；模型名带本地后缀 `deepseek-flash[1m]` 端点不认。
 - **开发期重放命令**：`quest_reenode <src>`（重放当前步骤节点）、`story_offer_dev <src> [decisionId] [questId] [stepId]`（不依赖任务状态直接下发决策）、`story_nui_ping <src>`（NUI 管道探针），均由 convar 门控、默认关闭。
-
 
 ### Added
 - **警察系统文档沉淀**：新增 `docs/agent/police/README.md`（入口索引 + 现状一页表 + 踩坑清单 + 常驻/多机待办）与 `docs/agent/police/ATOOLS-DISCIPLINE.md`（加/改 agent 动作的九步检查清单：四处策略接点、工具名白名单、单一写者、fail-closed 审计、闸门命令）。
@@ -2856,10 +2859,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `custom-police` 新增导出 `CreateIncidentFromSystem(createdBy, data)`：给没有玩家 source 的系统来源建单，与玩家路径共用去重、审计与通知。`CreateIncident` 在导出契约里登记为 civilian_entry（平民 911 必须人人可调）。
 
-
 ### Fixed
 - **通知的时间不再显示成 NaN:NaN**。`new Date(v).getHours()` 这种写法被复制了四份（通知托盘 / 城市动态 / 短信 / 帮派频道），只要字段缺失或是对象就直接印出 "NaN:NaN"——玩家会以为手机坏了。现在统一走 `utils/time.formatClock`：接受 Date、秒/毫秒时间戳、ISO、MySQL 的 "YYYY-MM-DD HH:MM:SS"，解析不出来回退成 `--:--`，并**只在第一次**遇到坏值时打一条带原始值的 warn（下次再出现，控制台会直接点名是谁）。NUI 新增一条场景守住它：一条有效时间戳 + 一条缺失时间戳，界面必须出现 HH:MM、出现 `--:--`、且整页不含 NaN。
-
 
 ### Changed
 - **警察 NPC 支援：结束原因与结束审计（SM-06 v2 切片 S1）**：客户端 8 处清理与 5 处生成失败路径
@@ -2885,15 +2886,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **已通关的剧情线仍显示"可接"**。`TriggerQuest` 的 4c 门控一直拦着"已完成的剧情线"（每轮只能玩一遍），但列表层不查，于是 18 条带 `story_arc` 的任务通关后照样出现在可接列表里、点下去才被拒。现在通关即从列表消失，需求文案写明"每轮只能玩一遍"；arc 被 DLC 开关关掉时也会如实显示"暂未开放"。
 
-
 ### Added
 - **任务需求逐条摆出来了，不再是一句 "You do not meet the requirements"**。手机里每条任务现在带一份 `requirements`：身份/职业/资历、在勤警力（含当前人数）、执照、剧情线前置、剧情抉择、冷却，每条都标注是否满足；未满足的单独标红，被拒原因取"第一条不满足的"那句人话。
 - **补上两个以前完全没检查的准入条件**：`conditions.prerequisite_arc`（要先走完某条剧情线）和 `conditions.player_choices`（要先做出某个剧情选择）。TriggerQuest 会拒这两类，但 availability 层之前不查——于是在手机上看是"可接"、点下去被拒。涉及 9 条任务（cartel/police/civilian 的第四章分支）。
 
-
 ### Added
 - **任务奖励发放现在有一行可核对的控制台审计**。`QuestRewards.GrantRewards` 成功后只往 `custom-logs`（Discord webhook）发一条审计；没配 webhook 时，玩家说"奖励没到"本地完全无从核对——日志里只有失败会打印。现在成功也打一行 `[quest-rewards] 💰 玩家 (citizenid) quest=... → $6000 (bank), item xN, rep +80`，一次任务测试结束就能对着日志确认发了什么。
-
 
 ### Fixed
 - **重复启动的代价是一次 licence 配额：`start.sh` 现在有单实例锁**。今天修 systemd 时留下过一个 screen 残留进程，之后 systemd 的四次启动全部先通过 licence 校验、再在绑定 30120 时失败——那四次校验把 429 限流重新打了回来，服务被启动限流判 `failed`。现在 `start.sh` 用 `flock` 抢锁，第二个实例在启动二进制之前就被挡住并告诉你去停谁。
@@ -2901,7 +2899,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **自检只看最后一次启动**：systemd 的日志是追加的，上一次崩溃留下的 `SCRIPT ERROR` 会让之后每次自检都红，人就开始忽略它。现在从最后一条启动横幅开始解析（上次的报错不算，这次的必须算）。
-
 
 ### Fixed
 - **systemd 单元会让崩溃循环无限重试，把自己锁死在外部限流里**。实测：一次 Cfx.re license 429 之后，`Restart=always` + `RestartSec=5` 在半小时内重启了 **323 次**，每次都去打一次 license 校验——"等一会儿就好"的限流被续成了死锁。现在单元文件带 `StartLimitIntervalSec=300` + `StartLimitBurst=5`（5 次 / 5 分钟后 systemd 放弃并进入 failed，等人来看），`RestartSec` 放宽到 10 秒；`install_service.py` 的校验器把"缺启动限流"和"限流额度太小"都判为坏单元（反向用例：删掉 `StartLimitBurst`、改成 `StartLimitBurst=1` 都必须被拒）。

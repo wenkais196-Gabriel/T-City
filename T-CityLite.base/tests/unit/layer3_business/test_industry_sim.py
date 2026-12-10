@@ -250,3 +250,39 @@ def test_output_path_guard_rejects_paths_outside_cwd_and_temp() -> None:
 
     tmp_target = Path(tempfile.gettempdir()) / "sim-guard-ok.jsonl"
     assert runner._safe_output_path(tmp_target) == tmp_target.resolve()
+
+
+def test_sweep_is_deterministic_and_sell_all_still_dominates(tmp_path: Path) -> None:
+    """#429：扫描脚本必须「同参数两次逐字节一致」，且卖光仍支配所有等价格组合。
+
+    真跑 CLI（不是 import 纯函数）：这条用例要证明脚本本身可复现，包括写盘格式。
+    用 4 周 + 单个阈值把耗时压到几秒；13 周的结论见 docs/plan/industry-ops/10-plan.md §7。
+    """
+    sweep_py = REPO / "tools" / "dev" / "industry_sim" / "sweep.py"
+
+    def run_sweep(name: str) -> str:
+        out = tmp_path / name
+        proc = subprocess.run(
+            [sys.executable, str(sweep_py), "--weeks", "4", "--out", str(out), "--self-check"],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert proc.returncode == 0, f"sweep 失败：\n{proc.stdout}\n{proc.stderr}"
+        return out.read_text(encoding="utf-8")
+
+    first = run_sweep("sweep-a.json")
+    second = run_sweep("sweep-b.json")
+    assert first == second, "同参数两次扫描结果不一致（写盘里有非确定字段？）"
+
+    payload = json.loads(first)
+    rows = payload["rows"]
+    assert payload["weeks"] == 4
+    assert len(rows) == 9, f"默认网格应是 1 基线 + 4 阈值 × 2 档库存：{[r['label'] for r in rows]}"
+
+    baseline = next(r for r in rows if r["label"] == "max/sell-always")
+    best = max((r for r in rows if r is not baseline), key=lambda r: r["quarter_revenue"] or 0)
+    assert baseline["quarter_revenue"] > best["quarter_revenue"], (
+        "卖光不再支配等价格 —— 数值可能变了，先重跑 13 周再看文档要不要跟着改："
+        f"baseline={baseline['quarter_revenue']} best={best['label']}:{best['quarter_revenue']}"
+    )
