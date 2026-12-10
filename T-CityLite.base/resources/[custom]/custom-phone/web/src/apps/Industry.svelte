@@ -1,11 +1,12 @@
 <script lang="ts">
-  // 产业 App —— custom-industry 的手机入口（S5 只读 + W1 卖出/雇工位）。
+  // 产业 App —— custom-industry 的手机入口（S5 只读 + W1 卖出/雇工位 + #427 建厂）。
   //
   // 权限只有一个来源：服务端快照里的 isBoss。普通成员只读；Boss 才渲染按钮。
   // 但这只是展示：所有写动作仍由 custom-industry 复验成员身份 + Boss
   // （NUI 隐藏 ≠ 权限）。
   //
   // 钱只认服务端：卖出走 snapshot_estimate（只读）→ 确认 → sell；
+  // 建设施只发 orgId + facilityType，价格 / 能否购买由快照与服务端算。
   // 前端不乘单价、不猜收益，也不给服务端传价格/金额/工位号。
   import { onMount } from 'svelte';
   import { queryApp, appAction } from '../stores/apps';
@@ -22,6 +23,9 @@
   };
   type Facility = {
     built: boolean;
+    // 未建厂时服务端只给这三个字段（#427）；已建厂时 buildCost/buildBlocked 不存在。
+    buildCost?: number;
+    buildBlocked?: string | null;
     type: string;
     label: string;
     level: number;
@@ -83,6 +87,11 @@
   type HireResult = { cost?: number; workstations?: number };
   type StockUpgradeResult = { cost?: number; stock_level?: number; stock_cap?: number };
   type WithdrawResult = { amount?: number; net?: number; tax?: number };
+  type BuildResult = { cost?: number };
+
+  // 未建厂快照不携带设施类型（设施还不存在）；当前配置只有 mine 一种。
+  // 服务端会用 facilityType 再校验一次是否存在于 Config.Industry.Facilities。
+  const BUILD_FACILITY_TYPE = 'mine';
 
   // 与服务端错误码一一对应；未知码原样显示，不折叠成「失败」。
   const BLOCK_TEXT: Record<string, string> = {
@@ -98,6 +107,8 @@
     phase: '当前阶段不可购置',
     purchases_closed: '当前阶段不可购置',
     not_built: '尚未建设施',
+    already_built: '设施已存在',
+    bad_type: '设施类型无效',
     not_boss: '只有 Boss 能操作',
     not_member: '不是该组织成员',
     conflict: '工位状态已变化，请重试',
@@ -127,6 +138,7 @@
   let estimateFor = $state<number | null>(null);
   let estimating = $state(false);
   let selling = $state(false);
+  let building = $state(false);
   let hiring = $state(false);
   let upgrading = $state(false);
   let withdrawAmount = $state(1000);
@@ -139,6 +151,15 @@
   const maxQty = $derived(Math.max(0, snapshot?.sellable?.maxQty ?? 0));
   const sellBlocked = $derived(snapshot?.sellable?.blocked ?? null);
   const hireBlocked = $derived(facility?.hireBlocked ?? null);
+  // 未建厂快照的 buildBlocked 由服务端算（not_boss / purchases_closed / funds）；
+  // 前端只据此禁用按钮，不复制任何判定。
+  const canBuild = $derived(
+    facility !== null
+      && facility.built === false
+      && facility.buildCost != null
+      && !facility.buildBlocked
+      && !building,
+  );
   const canConfirm = $derived(
     estimate !== null && estimate.ok === true && estimateFor === sellQty && !selling,
   );
@@ -244,6 +265,28 @@
       feedback = `卖出失败：${blockText(res.error)}`;
     }
     selling = false;
+  }
+
+  async function buildFacility() {
+    if (!snapshot || !canBuild) return;
+    building = true;
+    feedback = '';
+    // 只发 orgId + facilityType：价格、购置窗口与 Boss 判定都由服务端复验。
+    const res = await appAction('industry', 'build', {
+      orgId: snapshot.orgId,
+      facilityType: BUILD_FACILITY_TYPE,
+    });
+    if (res.success) {
+      const built = res.data as BuildResult;
+      feedback = typeof built.cost === 'number'
+        ? `已建设施，花费 ${money(built.cost)}`
+        : '已建设施';
+      // 设施状态必须回服务端快照回读，不在本地拼接。
+      await load();
+    } else {
+      feedback = `建设失败：${blockText(res.error)}`;
+    }
+    building = false;
   }
 
   async function hire() {
@@ -379,8 +422,26 @@
       {/if}
     </section>
 
-    {#if !facility}
-      <p class="empty">尚未建设施 —— 先在 Boss 菜单里建厂</p>
+    {#if !facility || facility.built === false}
+      <section class="card action-card build-card">
+        <h3>建设施</h3>
+        <p class="note">尚未建设施。建成后即可生产、雇工位与销售。</p>
+        {#if !facility || facility.buildCost == null}
+          <p class="note">建设信息不可用（服务端未返回建设价格）</p>
+        {:else}
+          <div class="kv">
+            <span>建设价格</span><b>{money(facility.buildCost)}</b>
+          </div>
+          {#if facility.buildBlocked}
+            <p class="note">暂不可建设：{blockText(facility.buildBlocked)}</p>
+            <button class="primary build-btn" disabled>建设施</button>
+          {:else}
+            <button class="primary build-btn" onclick={buildFacility} disabled={!canBuild}>
+              {building ? '建设中…' : '建设施'}
+            </button>
+          {/if}
+        {/if}
+      </section>
     {:else}
       <section class="card">
         <h3>{facility.label} L{facility.level}/{facility.maxLevel}</h3>
@@ -519,7 +580,7 @@
   .primary { border: 0; border-radius: 9px; padding: 7px 14px; background: #2563eb; color: #fff; font-size: 12px; }
   .primary:disabled { opacity: 0.55; }
   .estimate-btn { margin-left: auto; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 9px; padding: 6px 12px; background: transparent; color: inherit; font-size: 12px; }
-  .estimate .primary, .hire-btn { margin-top: 8px; }
+  .estimate .primary, .hire-btn, .build-card .build-btn { margin-top: 8px; }
   .empty, .err { font-size: 12px; opacity: 0.7; }
   .err { color: #fca5a5; }
   .feedback { font-size: 11px; opacity: 0.85; margin: 6px 0 0; }
