@@ -778,7 +778,11 @@ def test_restart_resumes_season_clock_without_skipping_or_recalibrating():
 
 
 def test_initialize_upgrades_single_clock_state_to_two_clocks_once():
-    """迁移后首次启动：旧 phase 接上 season，已有 phase 边界原样保留。"""
+    """迁移后首次启动：旧 phase 接上 season，**首季按正常长度从升级时刻重算**（#418）。
+
+    旧实现把 `phase_ends_at` 直接当 `season_ends_at`：活库里一个 10 天的旧阶段窗口会让
+    首季长达 864,000 秒（convar 写的是 120 秒），玩家等 10 天才看到第一次季节滚动。
+    """
     out = run(TWO_CLOCK_HARNESS + """
         __reset()
         __seedState({
@@ -806,14 +810,16 @@ def test_initialize_upgrades_single_clock_state_to_two_clocks_once():
     assert out["OK"] == "true:nil", f"旧单时钟状态接不上两时钟：{out}"
     assert out["SEASON"] == "autumn", "maturity 应映射到 autumn"
     assert out["SEASON_NO"] == "3"
-    assert out["STARTED"] == "4000", "已有 phase 开始时间不能被重算"
-    assert out["ENDS"] == "5000", "已有 phase 结束时间不能被重算"
+    # #418：起点改成升级时刻（4500），首季长度 = SeasonSeconds(3, 3) = 1 秒，
+    # 不再继承旧 phase 的 4000→5000 窗口。
+    assert out["STARTED"] == "4500", f"首季应从升级时刻开始：{out}"
+    assert out["ENDS"] == "4501", f"首季长度必须等于一个正常季节：{out}"
     assert out["QUARTER"] == "1", "cycle_no=3 → 第 1 季度第 3 周"
     # 第 3 周剩 winter（1 秒）+ 第 4..13 周（40 秒）= 41 秒。
-    assert out["QUARTER_END"] == "5041"
+    assert out["QUARTER_END"] == "4542"
     assert out["SETTLED_RESET"] == "0", "旧 cycle 的 settled 水位带进了新季度"
     assert out["ANNOUNCED_RESET"] == "0", "旧 cycle 的公告水位带进了新季度"
-    assert out["ENDS_AGAIN"] == "5000", "第二次 Initialize 又重写了边界"
+    assert out["ENDS_AGAIN"] == "4501", "第二次 Initialize 又重写了边界"
     print({key: out[key] for key in (
         "OK", "SEASON", "SEASON_NO", "STARTED", "ENDS", "QUARTER",
         "QUARTER_END", "SETTLED_RESET", "ANNOUNCED_RESET", "ENDS_AGAIN")})
@@ -1114,3 +1120,32 @@ def test_unrepairable_conflict_still_reports_and_does_not_audit_repair():
     assert out["REPAIR_AUDIT"] == "0", f"修不动时不能写 cycle.repair：{out}"
     assert out["CONFLICT_AUDIT"] == "1", f"真冲突要留 tick_failed 审计：{out}"
     assert out["STORED_PHASE"] == "maturity", f"库里的值不该被改动：{out}"
+
+
+def test_first_season_after_upgrade_is_one_normal_season_not_the_old_phase_window():
+    """#418 的验收形：旧 phase_ends_at = now + 10 天时，升级后首季长度必须是一个正常季节。
+
+    活库实测过 864,000 秒（convar 写 120）：玩家要等 10 天才看到第一次季节滚动。
+    这里把「10 天窗口」做成显式前提，长度断言才抓得住这一类。
+    """
+    now = 1700000000
+    out = run(
+        TWO_CLOCK_HARNESS
+        + f"""
+        __reset()
+        __seedState({{
+            cycle_no = 3, phase = 'maturity',
+            started_epoch = {now} - 100, ends_epoch = {now} + 10 * 86400,
+        }})
+        IndustryCycle.Initialize({now})
+        local state = __stateRow()
+        __emit('LEN', tostring(state.season_ends_epoch - state.season_started_epoch))
+        __emit('STARTED', tostring(state.season_started_epoch))
+    """,
+        convars={"industry_season_seconds": "120"},
+    )
+
+    assert out["STARTED"] == str(now), f"首季应从升级时刻开始，而不是旧 phase 的开始时间：{out}"
+    assert out["LEN"] == "120", (
+        f"首季长度必须等于一个正常季节（旧 phase 窗口是 864,000 秒）：{out}"
+    )
