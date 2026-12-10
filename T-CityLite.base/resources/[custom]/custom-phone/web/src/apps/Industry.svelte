@@ -142,6 +142,8 @@
     resource_stopped: '资源已停止',
     action_failed: '服务端处理异常',
     action_rejected: '操作被拒绝',
+    // #451：四个写动作在服务端有冷却，被拒时给一句人话，不要让玩家看到裸错误码。
+    rate_limited: '操作太快，请稍后再试',
   };
 
   let snapshot = $state<Snapshot | null>(null);

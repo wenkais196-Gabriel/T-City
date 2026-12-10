@@ -40,6 +40,36 @@ local BLOCK_TEXT = {
     payout_failed = '发放失败，请稍后重试',
 }
 
+--- 四个写动作的限流窗口（毫秒）。取值的理由写在各自的注释里。
+---
+--- #451 的判据不是「多卖一件」（配额与库存都有服务端守卫），而是**成本**：一次 sell 要走
+--- 报价 → 扣库存 → 写卖单 → 入金库 → 两份流水，每秒几十次足以把连接池和 tick 一起拖住。
+local RATE_LIMITS = {
+    sell = 1000,          -- 最贵的一条：读 + 写 + 两条流水
+    hire = 5000,          -- 建工位/买设施会写配置与流水，人手点击不会更密
+    upgrade_stock = 5000, -- 同上，且与雇工位共用导出
+    withdraw = 2000,      -- 已有周额度，这里只与银行柜台的 2 秒冷却对齐
+}
+
+--- 是否被限流。用 core-framework 的 RateLimitCooldown（RATE-01 要求唯一实现），
+--- 不自建第二套；键形 industry:<src>:<action> 与 police:<src>:<action> 同形。
+--- core-framework 没起时不锁死玩家（fail open）：那是可用性问题，不是安全边界。
+local function rateLimited(source, action)
+    local ms = RATE_LIMITS[action]
+    if not ms or source == nil then return false end
+    local key = ('industry:%s:%s'):format(tostring(source), action)
+    local ok, allowed = pcall(function()
+        return exports['core-framework']:RateLimitCooldown(key, ms)
+    end)
+    if not ok then return false end
+    return allowed == false
+end
+
+--- 每次返回**新表**：注册表会把结果序列化给客户端，共享一张表迟早被某个调用方改掉。
+local function tooFast()
+    return { ok = false, error = 'rate_limited', detail = '操作太快，请稍后再试。' }
+end
+
 local function validOrgId(value)
     if type(value) ~= 'string' then return nil end
     if #value == 0 or #value > 64 then return nil end
@@ -225,6 +255,8 @@ PhoneApps.Register({
             return { ok = true, cost = cost }
         end,
         sell = function(source, params)
+            -- 限流在最前面：连点不应该连报价都打出去（报价本身要查配额与需求）。
+            if rateLimited(source, 'sell') then return tooFast() end
             local orgId = orgParam(params)
             local qty = type(params) == 'table' and params.qty or nil
 
@@ -255,6 +287,7 @@ PhoneApps.Register({
             }
         end,
         hire = function(source, params)
+            if rateLimited(source, 'hire') then return tooFast() end
             -- 只收 orgId：成本与工位号由服务端从配置/SQL 计算，客户端传了也不读。
             local orgId = orgParam(params)
             local hired, hireErr, cost, workstations = hireWorkstation(source, orgId)
@@ -268,6 +301,7 @@ PhoneApps.Register({
             return { ok = true, cost = cost, workstations = workstations }
         end,
         upgrade_stock = function(source, params)
+            if rateLimited(source, 'upgrade_stock') then return tooFast() end
             -- P3（#411）：只收 orgId；价格 / 等级 / 上限全部由 custom-industry 计算。
             local orgId = orgParam(params)
             local upgraded, upgradeErr, cost, stockLevel, stockCap =
@@ -287,6 +321,7 @@ PhoneApps.Register({
             }
         end,
         withdraw = function(source, params)
+            if rateLimited(source, 'withdraw') then return tooFast() end
             -- P5（#418）：只收 orgId + amount；Boss 判定 / 周额度 / 税 / 退款 / 审计
             -- 全部在 custom-industry 的 Treasury.WithdrawForPlayer 里复验。
             local orgId = orgParam(params)

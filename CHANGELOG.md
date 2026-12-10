@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `production.lua` 心跳把 `SettleAll` 也包 pcall，异常不再打死线程。
   - `commands_cycle.lua` 新增 `/orgcycle`（restricted + source==0 双闸），9 个字段读自 `IndustryCycle.Current()`。
 - **Added（#428）**：产业快照新增只读 `season` / `quarter`（两时钟状态；单时钟省略），手机产业 App 顶部季节条渲染季节名、距季末倒计时、产/价/配额倍率、季度进度与冬季提示。
+- fix(phone): 产业 App 四个写动作加限流（#451）
+  - `sell` 1s / `hire`、`upgrade_stock` 5s / `withdraw` 2s，复用 `core-framework` 的
+    `RateLimitCooldown`（RATE-01 唯一实现），键形 `industry:<src>:<action>`。
+  - 被限流返回 `error='rate_limited'` + 可读 `detail`，手机端映射为「操作太快，请稍后再试」；
+    限流在报价**之前**判定，连点不会再把报价与写路径打出去。
+  - 用例：连发第二次被拒且**不触达** custom-industry 导出；冷却过后放行；四动作键与毫秒数；
+    不同玩家互不影响；同一玩家 sell 不占用 hire 窗口；core-framework 缺导出时 fail open。
 - fix(phone): 市政厅 App 查询失败时不再给「1 号窗口」错误引导（冷审 #644 P1）
   - `CityHall.svelte`：`snapshot == null && error` 时只出错误条，不再同时渲染「暂未查到本人身份登记，请前往市政厅 1 号窗口核对」。
   - NUI：harness 新增 `cityhallFail`（success=false 模拟 no_response/timeout），补一条失败态场景；`目录编号` 断言改为「编号必须与自己的标签同键」。
