@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Added（#428）**：产业快照新增只读 `season` / `quarter`（两时钟状态；单时钟省略），手机产业 App 顶部季节条渲染季节名、距季末倒计时、产/价/配额倍率、季度进度与冬季提示。
 - fix(phone): 市政厅 App 查询失败时不再给「1 号窗口」错误引导（冷审 #644 P1）
   - `CityHall.svelte`：`snapshot == null && error` 时只出错误条，不再同时渲染「暂未查到本人身份登记，请前往市政厅 1 号窗口核对」。
   - NUI：harness 新增 `cityhallFail`（success=false 模拟 no_response/timeout），补一条失败态场景；`目录编号` 断言改为「编号必须与自己的标签同键」。

@@ -52,6 +52,20 @@
     orgRemaining: number;
   };
   type Sellable = { maxQty: number; blocked: string | null };
+  // P1 两时钟（#428）：全部由服务端投影，前端只渲染，不判季节、不重算倍率。
+  type Season = {
+    key: string;
+    label: string;
+    no: number;
+    weekIndex: number;
+    startedAt: number;
+    endsAt: number;
+    production: number;
+    price: number;
+    quota: number;
+    purchasable: boolean;
+  };
+  type Quarter = { no: number; endsAt: number; weeksPerQuarter: number };
   // 服务端快照的只读展示字段：额度/已提/税率都不参与前端判定（服务端复验）。
   type Treasury = { weeklyQuota: number; withdrawnThisWeek: number; taxRate: number };
   type Snapshot = {
@@ -62,6 +76,8 @@
     balance: number;
     producedUnits: number;
     phase?: Phase;
+    season?: Season;
+    quarter?: Quarter;
     facility?: Facility;
     demand?: Demand;
     sellable?: Sellable;
@@ -147,6 +163,16 @@
   const facility = $derived(snapshot?.facility ?? null);
   const demand = $derived(snapshot?.demand ?? null);
   const phase = $derived(snapshot?.phase ?? null);
+  const season = $derived(snapshot?.season ?? null);
+  const quarter = $derived(snapshot?.quarter ?? null);
+
+  // 倒计时只做展示：endsAt 是服务端给的 epoch 秒，前端每秒刷新，不据此判权威。
+  let nowSeconds = $state(Math.floor(Date.now() / 1000));
+  const seasonCountdown = $derived.by(() => {
+    if (!season) return '';
+    const total = Math.max(0, Math.floor(season.endsAt - nowSeconds));
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+  });
   const isBoss = $derived(snapshot?.isBoss === true);
   const maxQty = $derived(Math.max(0, snapshot?.sellable?.maxQty ?? 0));
   const sellBlocked = $derived(snapshot?.sellable?.blocked ?? null);
@@ -196,6 +222,12 @@
   function money(value: number | null | undefined): string {
     const amount = Number(value);
     return Number.isFinite(amount) ? `$${amount.toLocaleString('zh-CN')}` : '—';
+  }
+
+  // 倍率只做两位小数格式化；数值本身全部来自服务端快照。
+  function multiplier(value: number | null | undefined): string {
+    const amount = Number(value);
+    return Number.isFinite(amount) ? amount.toFixed(2) : '—';
   }
 
   function resetEstimate() {
@@ -346,7 +378,14 @@
     upgrading = false;
   }
 
-  onMount(load);
+  onMount(() => {
+    void load();
+    // 倒计时每秒重算一次；只是页面展示，服务端仍持有权威时间。
+    const timer = setInterval(() => {
+      nowSeconds = Math.floor(Date.now() / 1000);
+    }, 1000);
+    return () => clearInterval(timer);
+  });
 </script>
 
 <div class="industry-app app-transition">
@@ -373,6 +412,27 @@
   {:else if !snapshot}
     <p class="empty">暂时没有产业信息</p>
   {:else}
+    {#if season && quarter}
+      <!-- 季节条：季节名 + 距季末倒计时 + 三倍率 + 季度进度。全部来自服务端快照。 -->
+      <section class="season-bar {season.key === 'winter' ? 'season-winter' : ''}">
+        <div class="season-top">
+          <b class="season-label">{season.label}季</b>
+          <span class="season-clock">距季末 {seasonCountdown}</span>
+        </div>
+        <div class="season-meta">
+          第 {quarter.no} 季度 · 第 {season.weekIndex}/{quarter.weeksPerQuarter} 周
+        </div>
+        <div class="season-multipliers">
+          <span>产 ×{multiplier(season.production)}</span>
+          <span>价 ×{multiplier(season.price)}</span>
+          <span>配额 ×{multiplier(season.quota)}</span>
+        </div>
+        {#if season.key === 'winter'}
+          <p class="season-note">冬季：产不出、卖得掉、价高、不能建</p>
+        {/if}
+      </section>
+    {/if}
+
     <section class="card identity">
       <div class="kv"><span>组织</span><b>{snapshot.orgLabel}</b></div>
       <div class="kv"><span>职级</span><b>{snapshot.gradeName || '—'}</b></div>
@@ -563,6 +623,14 @@
   .industry-head h2 { font-size: 16px; margin: 0; }
   .industry-sub { margin: 2px 0 0; font-size: 11px; opacity: 0.65; }
   .refresh-btn { margin-left: auto; font-size: 11px; padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.2); background: rgba(255, 255, 255, 0.08); color: inherit; }
+  .season-bar { background: linear-gradient(135deg, rgba(37, 99, 235, 0.28), rgba(255, 255, 255, 0.06)); border: 1px solid rgba(147, 197, 253, 0.3); border-radius: 12px; padding: 9px 12px; margin-bottom: 10px; }
+  .season-winter { background: linear-gradient(135deg, rgba(59, 130, 246, 0.38), rgba(255, 255, 255, 0.05)); }
+  .season-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .season-label { font-size: 15px; }
+  .season-clock { font-size: 12px; opacity: 0.8; font-variant-numeric: tabular-nums; }
+  .season-meta { margin-top: 2px; font-size: 11px; opacity: 0.65; }
+  .season-multipliers { display: flex; gap: 12px; margin-top: 6px; font-size: 12px; }
+  .season-note { margin: 6px 0 0; font-size: 11px; color: #fbbf24; line-height: 1.4; }
   .card { background: rgba(255, 255, 255, 0.06); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
   .card h3 { font-size: 13px; margin: 0 0 8px; }
   .kv { display: flex; align-items: baseline; gap: 10px; padding: 3px 0; font-size: 12px; }
