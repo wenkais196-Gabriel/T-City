@@ -904,7 +904,7 @@ def write_jsonl(rows: list[dict], out_path: Path) -> None:
 
 
 def _safe_output_path(raw: Path) -> Path:
-    """把 CLI 传来的输出路径收敛到「工作目录或系统临时目录」之下。
+    """把 CLI 传来的路径（--out / --write-baseline / --baseline）收敛到「工作目录或系统临时目录」之下。
 
     仿真器虽是本地工具，但 `--out` / `--write-baseline` 直接 open() 会被 Sonar 的
     taint 分析判成 Path Traversal（参数可以带 ../ 或任意绝对路径）。白名单两个根：
@@ -1024,10 +1024,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[sim] 基线已写入 {baseline_out}")
 
     if args.baseline is not None:
-        if not args.baseline.is_file():
-            print(f"[sim] 基线不存在：{args.baseline}", file=sys.stderr)
+        baseline_path = _safe_output_path(args.baseline)
+        if not baseline_path.is_file():
+            print(f"[sim] 基线不存在：{baseline_path}", file=sys.stderr)
             return 1
-        baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
         problems = compare_to_baseline(summary, baseline, args.tolerance)
         if problems:
             print("BASELINE MISMATCH:")
