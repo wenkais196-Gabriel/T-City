@@ -47,7 +47,7 @@ review_by: 2026-12-26
 
 | 闸门 | 结果 |
 |---|---|
-| `python3 tools/dev/dor_check.py` | 本文件 7 行、七字段齐；注入「目标为空」→ `1 个问题 / exit 1`，撤回 → PASS |
+| `python3 tools/dev/dor_check.py` | 本文件 7 行、七字段齐；`--stdin` 注入「目标为空」→ `1 个问题 / exit 1`，原文件 → PASS |
 | `python3 tools/dev/verify.py --fast` | legacy / docs / launch / queue 四步全过（约 40s） |
 | `pytest tests/architecture`（快照日） | 870 passed / 15 skipped / 0 failed（6m42s） |
 
