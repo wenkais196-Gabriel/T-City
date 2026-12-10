@@ -806,12 +806,15 @@ def _lua_spec(spec: dict[str, object]) -> str:
     return "{ " + ", ".join(f"{key} = {_lua_value(value)}" for key, value in spec.items()) + " }"
 
 
-def _driver_body(policy: str, weeks: int) -> str:
+def _driver_body(policy: str, weeks: int, spec: dict[str, object] | None = None) -> str:
+    effective: dict[str, object] = dict(POLICIES.get(policy, {}))
+    if spec:
+        effective.update(spec)
     return (
         DRIVER_TEMPLATE.replace("@@ORG@@", ORG_ID)
         .replace("@@FACILITY@@", FACILITY_TYPE)
         .replace("@@POLICY@@", policy)
-        .replace("@@SPEC@@", _lua_spec(POLICIES[policy]))
+        .replace("@@SPEC@@", _lua_spec(effective))
         .replace("@@WEEKS@@", str(weeks))
         .replace("@@HOURS@@", str(START_HOURS))
     )
@@ -878,9 +881,14 @@ def run_simulation(
     policy: str,
     weeks: int = DEFAULT_WEEKS,
     sale_price: int | None = None,
+    spec: dict[str, object] | None = None,
 ) -> tuple[list[dict], dict]:
-    """跑一次 N 周仿真，返回 (weekly rows, summary)。不写文件。"""
-    if policy not in POLICIES:
+    """跑一次 N 周仿真，返回 (weekly rows, summary)。不写文件。
+
+    ``spec`` 用于**扫参**（``sweep.py``）：在 ``POLICIES[policy]`` 之上覆盖单项
+    （阈值、是否升级库存、建厂模式…），不必为每个组合新增一个具名策略。
+    """
+    if policy not in POLICIES and spec is None:
         raise ValueError(f"未知策略：{policy}")
     if weeks < 1:
         raise ValueError("weeks 必须 >= 1")
@@ -890,7 +898,7 @@ def run_simulation(
         convars["industry_sale_price"] = str(sale_price)
 
     stdout = industry_harness.run_sim_script(
-        _driver_body(policy, weeks), convars=convars, glue=SIM_DB_GLUE
+        _driver_body(policy, weeks, spec), convars=convars, glue=SIM_DB_GLUE
     )
     return _parse_stdout(stdout, policy, weeks)
 
