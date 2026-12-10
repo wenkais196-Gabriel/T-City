@@ -815,7 +815,8 @@ def test_all_server_scripts_wire_without_global_qbcore_and_debug_command_is_off(
     }
     assert out["QBCORE_COUNT"] == "7", f"QBCore 命令表被 S4 污染了：{out}"
     assert sorted(filter(None, out["QBCORE_NAMES"].split(","))) == sorted(expected)
-    assert out["NATIVE"] == "industry_setphase:true,industry_settle:true", (
+    # #426：/orgcycle 常驻且 restricted，命令面确实 +1。
+    assert out["NATIVE"] == "industry_setphase:true,industry_settle:true,orgcycle:true", (
         f"industry_sales_debug 默认关闭（orgsell 不该注册）；S6/S7 控制台命令常驻：{out}"
     )
     assert out["EVENTS"] == "1", "S4 不该新增事件处理器（只有 S3 的 PlayerLoaded）"
@@ -826,7 +827,7 @@ def test_all_server_scripts_wire_without_global_qbcore_and_debug_command_is_off(
 def test_debug_sale_command_registers_only_when_convar_is_on_and_is_console_only():
     out = run_wiring(debug=True)
     assert out["NATIVE"] == (
-        "orgsell:true,industry_setphase:true,industry_settle:true"
+        "orgsell:true,industry_setphase:true,industry_settle:true,orgcycle:true"
     ), f"后台入口必须是 restricted 原生命令（仅控制台）：{out}"
     assert out["QBCORE_COUNT"] == "7", "后台入口不该污染 QBCore 命令表"
     assert out["EVENTS"] == "1" and out["THREADS"] == "1"
