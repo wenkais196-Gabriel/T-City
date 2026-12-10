@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- docs(plan): Must 各项挂接 issue（#679–#687）+ 备份 manifest 缺陷另开 #688
+  - `2026-12-christmas-sprint.md`：Must 表格事项列写 issue 号；§2.1 加「Issue 挂接」说明（已满足的 #4/#5/#6 不建 issue，证据在表内与计划 plan-status）。
+  - 按 `docs/engineering/ISSUE_STANDARD.md` 建 10 个 issue：三件套标签（`type/priority/area`）+ 标题 `<type>(<scope>): …` + 五段正文（含「前序核验」作为第一项任务）。`tools/dev/issue_lint.py` 对本批 0 违规。
+
 - docs(plan): Must 逐条核查——#4/#5/#6 已满足，备份/恢复演练取证（2026-12-10）
   - `2026-12-christmas-sprint.md`：Must #4（S4 真机已跑通、#548–#551 全 CLOSED、X 降级为可选）、#5（身份 S1–S9 全 done，#648/#651）、#6（结案 → `PostCityBulletin` → CityFeed 已闭合）现状改为「已满足」并给出 `path:line`；#8 `bans` 表实测存在（0 行）；#9 写入实跑读数。
   - `15-career-completeness-plan.md`：`S4 | todo` → `done`（证据 `17-taxi-live-evidence.md`）。
