@@ -19,14 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-
 - fix(docs): 更正「库存 +900 打平」错误结论，阈值扫描脚本入库（#429）
-  - `docs/plan/industry-ops/10-plan.md` §7：用真 Lua 实测（13 周）卖光 2,571,061 vs 囤货 1,494,075，
+  - `docs/plan/industry-ops/10-plan.md` §8：用真 Lua 实测（13 周）卖光 2,571,061 vs 囤货 1,494,075，
     卖光支配囤货 72%；原结论来自**未建模「每季配额用完即弃」**的模型，已划掉并写明原因。
   - 新增 `tools/dev/industry_sim/sweep.py`：1 基线 + 4 阈值 × 2 档库存（9 次仿真 ≈15s），
     JSON 落盘、`--self-check` 逐字节比对、退出码 2 = 「卖光支配」不变量被打破。
   - `run_sim.run_simulation` 增加可选 `spec=` 参数（覆盖单项策略参数），供扫参复用同一驱动链。
   - 库存等级建议：**暂不建议调整**（现有 +900/级 在扫描下确实起缓冲作用；要调先给离线时段建模）。
+
+- fix(industry): phase 与 season 不一致时自动对齐并继续推进（#420）
+  - `cycle.lua` 新增 `repairDerivedPhase`：`RollSeason` 在 guarded UPDATE 匹配 0 行时先自愈——
+    只对齐派生的 `phase` 列（CAS `WHERE phase = 旧值`，不动时间与计数），记 `cycle.repair` 审计 +
+    一行日志，然后用同一句 UPDATE 重试一次。
+  - 自愈失败（并发/真冲突）保持原语义 `conflict`，由 #426 的 `recordTickFailure` 节流留痕。
+  - 用例三条：不一致 → 一次 repair + 同 tick 推进；一致 → 不写 repair（噪声控制）；
+    UPDATE 恒失配 → 仍报 conflict 且不写 repair（不许假装修好了）。
 - fix(tools): 产业仿真器跨季度重建设施（Q2 起不再恒零）+ 52 周回归用例（#425）
   - `tools/dev/industry_sim/run_sim.py`：`ctx` 增加 `has_facility`（以 `Facility.Get` 为准）与
     `facility_cost`；非 idle 策略在设施行被季度结算删掉后自动重建并补回首工位，
@@ -39,6 +46,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `production.lua` 心跳把 `SettleAll` 也包 pcall，异常不再打死线程。
   - `commands_cycle.lua` 新增 `/orgcycle`（restricted + source==0 双闸），9 个字段读自 `IndustryCycle.Current()`。
 - **Added（#428）**：产业快照新增只读 `season` / `quarter`（两时钟状态；单时钟省略），手机产业 App 顶部季节条渲染季节名、距季末倒计时、产/价/配额倍率、季度进度与冬季提示。
+- fix(phone): 产业 App 四个写动作加限流（#451）
+  - `sell` 1s / `hire`、`upgrade_stock` 5s / `withdraw` 2s，复用 `core-framework` 的
+    `RateLimitCooldown`（RATE-01 唯一实现），键形 `industry:<src>:<action>`。
+  - 被限流返回 `error='rate_limited'` + 可读 `detail`，手机端映射为「操作太快，请稍后再试」；
+    限流在报价**之前**判定，连点不会再把报价与写路径打出去。
+  - 用例：连发第二次被拒且**不触达** custom-industry 导出；冷却过后放行；四动作键与毫秒数；
+    不同玩家互不影响；同一玩家 sell 不占用 hire 窗口；core-framework 缺导出时 fail open。
 - fix(phone): 市政厅 App 查询失败时不再给「1 号窗口」错误引导（冷审 #644 P1）
   - `CityHall.svelte`：`snapshot == null && error` 时只出错误条，不再同时渲染「暂未查到本人身份登记，请前往市政厅 1 号窗口核对」。
   - NUI：harness 新增 `cityhallFail`（success=false 模拟 no_response/timeout），补一条失败态场景；`目录编号` 断言改为「编号必须与自己的标签同键」。

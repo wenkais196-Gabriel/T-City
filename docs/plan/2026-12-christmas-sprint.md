@@ -33,7 +33,7 @@ plan_status: 1
 | 5 | 热狗摊 **C / D1 / D2** | `jobs-content/13-hotdog-remaining-plan.md`：C、D1、D2 todo | Writer B | 新手可玩到的第一条完整职业线 |
 | 6 | `world_trace` **读侧接 CityFeed** | `PROJECT_PROGRESS.md`：写侧已落地、读侧 0 消费者 | Writer A | 手机 CityFeed 能读到城市事件 |
 | 7 | 新手 30 分钟链路 | 无单一计划，分散在 story-engine / quest | Lead 出任务书 | 5 人彩排无断点 |
-| 8 | 产业两时钟 **P0 收尾** | `industry-ops/12-plan.md`：P0 wip，P1–P4 done | Writer A | P0 done + 真机 |
+| 8 | 产业两时钟 **P0 收尾** | #424–#428 五条已收口（`industry-ops/15-plan.md`，12/10 五个 PR）；`12-plan.md` 的 P0（跨阶段卖单）真机取数**仍缺** | Writer A | P0 done + 真机 |
 | 9 | 统一账本验收记录 | `economy/03-delivery.md`：S1–S6 全 done | Lead | 验收记录 + 一致性审计 |
 | 10 | 安全七项审计 **P0 清零** | 本冲刺首次做 | Auditor | P0 = 0，报告入库 |
 | 11 | 开服就绪 **P0 清零 + 备份恢复演练** | `tools/dev/launch_check.py` 可跑 | Lead + 人 | `--json` 存证 + 恢复耗时记录 |

@@ -717,6 +717,45 @@ local function maybeResultAnnounce(state, now)
     IndustryAnnounce.Result(state.settled_cycle_no, { twoClock = state.two_clock == true })
 end
 
+--- #420：`phase` 是 `season` 的派生列（1:1 映射），但 `RollSeason` 的乐观守卫比的是**库里的**
+--- `phase` 列，而 `Current()` 返回的是 `PhaseForSeason(season)` 的派生值。两者一旦不一致
+--- （人工改库漏改 phase、崩溃落在两次写之间、补数据只改了一半），UPDATE 永远匹配 0 行 → 返回
+--- `conflict` → 心跳活着、`updated_at` 不动，对外就是「服务器卡住了」。
+---
+--- 这里只对齐这一个派生列，不动时间与计数；修完记一条 `cycle.repair` 审计，让「被修过」可查。
+--- 并发下用 `WHERE phase = 旧值` 做 CAS，别人先修好就返回 false（调用方会按正常冲突处理）。
+---@param state table IndustryCycle.Current() 的返回值
+---@return boolean repaired
+local function repairDerivedPhase(state)
+    if not state or not state.two_clock then return false end
+    local mapped = state.phase
+    if not mapped then return false end
+
+    local row = Db.Single('SELECT phase FROM industry_state WHERE id = 1', {})
+    if not row then return false end
+    local stored = tostring(row.phase or '')
+    if stored == '' or stored == mapped then return false end
+
+    local affected = Db.Update(
+        'UPDATE industry_state SET phase = ? WHERE id = 1 AND phase = ?',
+        { mapped, stored })
+    if tonumber(affected or 0) ~= 1 then return false end
+
+    local cycleNo = math.max(0, math.floor(tonumber(state.cycle_no) or 0))
+    local seasonName = tostring(state.season_name or 'unknown')
+    print(('[custom-industry] cycle repair derived phase %s -> %s season=%s cycle=%d'):format(
+        stored, mapped, seasonName, cycleNo))
+
+    if IndustryAudit and IndustryAudit.Write then
+        -- 值来自表里既有数据；仍按白名单收一遍再拼 JSON。
+        local safeFrom = stored:gsub('[^%w_%-]', '_')
+        local safeTo = mapped:gsub('[^%w_%-]', '_')
+        IndustryAudit.Write('*', nil, 'cycle.repair', ('{"from":"%s","to":"%s","cycle_no":%d}'):format(
+            safeFrom, safeTo, cycleNo))
+    end
+    return true
+end
+
 --- 推进**一个季节**。一次调用最多一格；停机跨多个季节由后续 tick 依次补推。
 --- 跨季度那一格必须先完成 `SettleQuarter`：guarded UPDATE 里的
 --- `settled_cycle_no >= ?` 是第二道闸，绕过 Tick 直接调用也推不过去。
@@ -782,7 +821,14 @@ function IndustryCycle.RollSeason(now)
 
     local affected, updateErr = Db.Update(sql, params)
     if updateErr then return false, 'db_error' end
-    if affected ~= 1 then return false, 'conflict' end
+    if affected ~= 1 then
+        -- 先试自愈：派生列不一致是唯一「修一下就能继续」的原因；其余情况保持原语义。
+        if not repairDerivedPhase(state) then return false, 'conflict' end
+        -- 自愈只改了 phase 那一列，next* 与时间都由 state 决定，所以同一句 UPDATE 可以直接重试。
+        affected, updateErr = Db.Update(sql, params)
+        if updateErr then return false, 'db_error' end
+        if affected ~= 1 then return false, 'conflict' end
+    end
 
     -- 新季度：公告重试节流清零，避免压缩验收里沿用上一季度的冷却。
     if quarterCrossed then

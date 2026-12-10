@@ -98,3 +98,24 @@ ALL | done | #388 | 2026-11-27
 
 单个资源重启即可：`restart custom-phone` + `restart custom-industry`。
 数据面无迁移 —— 两个动作都只写既有的 `industry_sales` / `org_ledger` / `industry_facility`。
+
+## 8. 后续变更（#451，2026-12-10）：四个写动作加限流
+
+W1 定契约时**只做了权限与配额判定，没有限流**（当时 RATE-01 只覆盖银行转账）。手机端的四个写动作
+后来都成了可连点的按钮，判据不是「多卖一件」（配额与库存都有服务端守卫），而是成本：一次 `sell` 要走
+报价 → 扣库存 → 写卖单 → 入金库 → 两份流水，每秒几十次足以把连接池与 tick 一起拖住。
+
+| 动作 | 冷却 | 理由 |
+|---|---|---|
+| `sell` | 1s | 最贵的一条：读 + 写 + 两条流水 |
+| `hire` / `upgrade_stock` | 5s | 写配置与流水，人手点击不会更密 |
+| `withdraw` | 2s | 已有周额度，这里只与银行柜台对齐 |
+
+- 复用 `core-framework` 的 `RateLimitCooldown`（RATE-01 的唯一实现），键形 `industry:<src>:<action>`，
+  与 `police:<src>:<action>` 同形；不自建第二套。
+- 被限流返回 `error='rate_limited'` + 可读 `detail`，手机端 `blockText` 映射为「操作太快，请稍后再试」。
+- 限流在**报价之前**判定：连点不会再把报价与写路径打出去。
+- `core-framework` 缺导出时 **fail open**（放行）：那是可用性问题，安全边界仍在产业侧的权限/配额判定。
+
+用例见 `T-CityLite.base/tests/unit/layer3_business/test_phone_industry_ratelimit.py`（7 条，真加载
+`industry.lua` 沙箱；三条注入各能顶红：删守卫 / 限流恒放行 / 键不含 action）。

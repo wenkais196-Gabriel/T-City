@@ -20,7 +20,7 @@ review_by: 2027-02-28
 # 模板已转正（#476）：不再需要 convar，加载即生效
 refresh                      # 改了 fxmanifest 才需要
 restart custom-quest         # 注意：restart 会连带停依赖，之后 exec configs/modules/quest.cfg
-curl -s 127.0.0.1:30120/info.json | head -c 200
+curl -s 127.0.0.1:30130/info.json | head -c 200   # 端口是 30130，不是 30120（见 AGENTS.md §5）
 ```
 
 数值是**正式值**（#476 定稿，来源 `docs/plan/jobs-content/13-hotdog-remaining-plan.md` 片 E）：

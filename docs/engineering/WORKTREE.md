@@ -18,11 +18,11 @@ review_by: 2027-04-30
 
 | 项 | 当前值 | 说明 |
 |---|---|---|
-| 仓库根（工作树 + 运行树） | `C:/tcity` | 2026-11-16 起；旧机 `E:/T-City` 已随机器退役 |
+| 仓库根（工作树 + 运行树） | `E:/T-City` | 本克隆即唯一工作树 + 运行树（2026-12 起）；旧机曾为 `C:/tcity`，本机不存在该目录 |
 | FXServer 数据目录 | 仓库根的 `T-CityLite.base` | FXServer 的 cwd 必须是这里 |
 | 起服入口 | Windows：仓库根 `.\start.cmd`（Docker 引擎 → MariaDB → 等 3307 → FXServer → 自检）；Linux：`./start.sh` | `start.cmd -Status / -Restart / -Stop` |
-| Lua 5.4（离线用例与语法检查） | 本机 `~/.local/bin`（`lua5.4` / `luac5.4`，同版本存于 `hermes/tools/lua-5.4.8`） | 约半数离线用例直接 `subprocess` 调 `lua5.4`；**文件名必须能被 `subprocess` 找到**（Windows 把 `.4` 当扩展名，只有 `lua5.4.exe` 反而找不到，需同时放无扩展名的 `lua5.4`）。缺了会看到大批"真红"其实全是 `FileNotFoundError` |
-| 服务器端口 | `30120/tcp+udp`（旧机为 30130） | 端口在 gitignored 的 `server.cfg` / `start-tcity.ps1` 里 |
+| Lua 5.4（离线用例与语法检查） | 本机 `C:/Users/swkgb/bin`（`lua5.4` / `luac5.4`） | 约半数离线用例直接 `subprocess` 调 `lua5.4`；**文件名必须能被 `subprocess` 找到**（Windows 把 `.4` 当扩展名，只有 `lua5.4.exe` 反而找不到，需同时放无扩展名的 `lua5.4`）。缺了会看到大批"真红"其实全是 `FileNotFoundError` |
+| 服务器端口 | `30130/tcp+udp` | `server.cfg` 的 `endpoint_add_tcp/udp`；**30120 被宿主 VMware NAT 的端口转发长期占用**（改端口前先 `Get-NetTCPConnection -LocalPort 30120`）。旧机记录为 30120 |
 | 旧工作树归档 | 旧机 `E:/archive/T-City-harness-20261101`（只读） | 本机不存在；历史事实，不回溯改写 |
 | 整仓备份 | 旧机 `C:/Users/swkgb/AppData/Local/hermes/cache/backup/T-City-20261101.bundle`（352 MB） | 旧机用户名，本机无此文件 |
 
