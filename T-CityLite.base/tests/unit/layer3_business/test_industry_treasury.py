@@ -452,9 +452,8 @@ def test_positive_control_second_distinct_ref_still_succeeds():
         __emit('BAL', tostring(__balance('mining_co')))
         __emit('LEDGER', tostring(__ledgerCount()))
     """)
-    assert out["OK1"] == "true" and out["OK2"] == "true", (
-        f"不同 ref 的第二次入账被误伤：{out}"
-    )
+    assert out["OK1"] == "true", f"第一次入账失败：{out}"
+    assert out["OK2"] == "true", f"不同 ref 的第二次入账被误伤：{out}"
     assert out["BAL"] == "2000", "两笔合法入账应累计到 2000"
     assert out["LEDGER"] == "2", "两笔合法入账应有两行流水"
 
@@ -621,7 +620,8 @@ def test_ensure_account_creates_missing_row_and_keeps_existing_balance():
     assert out["OK2"] == "true", "已存在的账户上再 Ensure 不应报错"
     assert out["CREATED2"] == "false", "已存在的账户被误报成新建 → 会重复写 fund.open"
     assert out["BAL2"] == "500", "EnsureAccount 不许重置已有余额"
-    assert out["OK3"] == "false" and out["ERR3"] == "bad_org", f"非法 orgId 必须 bad_org：{out}"
+    assert out["OK3"] == "false", f"非法 orgId 居然入账成功：{out}"
+    assert out["ERR3"] == "bad_org", f"非法 orgId 必须 bad_org：{out}"
 
 
 def test_orgfundgrant_opens_account_before_first_deposit():
