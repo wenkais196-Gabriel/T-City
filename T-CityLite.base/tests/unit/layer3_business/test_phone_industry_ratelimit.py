@@ -1,4 +1,4 @@
-"""custom-phone #451：产业 App 四个写动作的限流（sell / hire / upgrade_stock / withdraw）。
+"""custom-phone #451：产业 App 写动作的限流（sell / hire / upgrade_stock / deposit / withdraw）。
 
 被测单位是 ``server/apps/industry.lua`` 注册进 ``PhoneApps`` 的 ``actions`` 四张表。
 用例用 lua5.4 沙箱 **真加载** 该文件，只桩 FiveM / QBCore 边界（``exports`` /
@@ -38,7 +38,7 @@ local NOW = 0                       -- 假时钟（毫秒），用例自己推�
 local COOLDOWN = {}                 -- key -> 上次放行时间
 local LIMIT_CALLS = {}              -- key -> 被传入的冷却毫秒（最后一次）
 local INDUSTRY_CALLS = {
-    estimate = 0, sell = 0, hire = 0, withdraw = 0, snapshot = 0, access = 0,
+    estimate = 0, sell = 0, hire = 0, withdraw = 0, deposit = 0, snapshot = 0, access = 0,
 }
 local CORE_AVAILABLE = true
 local REGISTERED = nil
@@ -84,6 +84,11 @@ local INDUSTRY = {
         INDUSTRY_CALLS.withdraw = INDUSTRY_CALLS.withdraw + 1
         return true, nil, { amount = 100, net = 80, tax = 20 }
     end,
+    -- #430：存款动作同样走导出；限流用例只需要它能成功被调一次。
+    DepositIndustryFunds = function()
+        INDUSTRY_CALLS.deposit = INDUSTRY_CALLS.deposit + 1
+        return true, nil, { amount = 100, balance = 200, created = false }
+    end,
 }
 
 exports = setmetatable({}, {
@@ -111,7 +116,9 @@ local function reset()
     NOW = 0
     COOLDOWN = {}
     LIMIT_CALLS = {}
-    INDUSTRY_CALLS = { estimate = 0, sell = 0, hire = 0, withdraw = 0, snapshot = 0, access = 0 }
+    INDUSTRY_CALLS = {
+        estimate = 0, sell = 0, hire = 0, withdraw = 0, deposit = 0, snapshot = 0, access = 0,
+    }
     CORE_AVAILABLE = true
 end
 
@@ -166,11 +173,12 @@ end)
 
 -- ③ 四个动作各自独立的窗口：hire / upgrade_stock 5 秒，withdraw 2 秒
 check('四个动作的冷却毫秒数与键名', function()
-    local sell, hire, upgrade, withdraw =
-        action('sell'), action('hire'), action('upgrade_stock'), action('withdraw')
+    local sell, hire, upgrade, deposit, withdraw =
+        action('sell'), action('hire'), action('upgrade_stock'), action('deposit'), action('withdraw')
     sell(1, { orgId = 'org_a', qty = 2 })
     hire(1, { orgId = 'org_a' })
     upgrade(1, { orgId = 'org_a' })
+    deposit(1, { orgId = 'org_a', amount = 100 })
     withdraw(1, { orgId = 'org_a', amount = 100 })
 
     expect(LIMIT_CALLS['industry:1:sell'] == 1000,
@@ -181,12 +189,14 @@ check('四个动作的冷却毫秒数与键名', function()
         'upgrade_stock 冷却应为 5000ms，实际：' .. tostring(LIMIT_CALLS['industry:1:upgrade_stock']))
     expect(LIMIT_CALLS['industry:1:withdraw'] == 2000,
         'withdraw 冷却应为 2000ms，实际：' .. tostring(LIMIT_CALLS['industry:1:withdraw']))
+    expect(LIMIT_CALLS['industry:1:deposit'] == 2000,
+        'deposit 冷却应为 2000ms（#430 与提现对称），实际：' .. tostring(LIMIT_CALLS['industry:1:deposit']))
 end)
 
 -- ④ hire / upgrade_stock / withdraw 同样会被拒（不是只有 sell 接了限流）
 check('hire / upgrade_stock / withdraw 连发第二次都被拒', function()
-    local hire, upgrade, withdraw =
-        action('hire'), action('upgrade_stock'), action('withdraw')
+    local hire, upgrade, deposit, withdraw =
+        action('hire'), action('upgrade_stock'), action('deposit'), action('withdraw')
     expect(hire(2, { orgId = 'org_a' }).ok == true, 'hire 第一次应通过')
     expect(hire(2, { orgId = 'org_a' }).error == 'rate_limited', 'hire 第二次应被限流')
 
@@ -195,6 +205,9 @@ check('hire / upgrade_stock / withdraw 连发第二次都被拒', function()
 
     expect(withdraw(2, { orgId = 'org_a', amount = 100 }).ok == true, 'withdraw 第一次应通过')
     expect(withdraw(2, { orgId = 'org_a', amount = 100 }).error == 'rate_limited', 'withdraw 第二次应被限流')
+
+    expect(deposit(2, { orgId = 'org_a', amount = 100 }).ok == true, 'deposit 第一次应通过')
+    expect(deposit(2, { orgId = 'org_a', amount = 100 }).error == 'rate_limited', 'deposit 第二次应被限流')
 end)
 
 -- ⑤ 不同玩家互不影响（键里有 src）

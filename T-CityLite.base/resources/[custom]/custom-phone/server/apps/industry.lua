@@ -38,6 +38,8 @@ local BLOCK_TEXT = {
     config_error = '提现配置不可用',
     payout_failed_refunded = '发放失败，组织金库已回滚',
     payout_failed = '发放失败，请稍后重试',
+    deposit_failed_refunded = '入账失败，钱已退回银行',
+    deposit_failed = '入账失败，请联系管理员（钱可能卡在中间）',
 }
 
 --- 四个写动作的限流窗口（毫秒）。取值的理由写在各自的注释里。
@@ -48,6 +50,7 @@ local RATE_LIMITS = {
     sell = 1000,          -- 最贵的一条：读 + 写 + 两条流水
     hire = 5000,          -- 建工位/买设施会写配置与流水，人手点击不会更密
     upgrade_stock = 5000, -- 同上，且与雇工位共用导出
+    deposit = 2000,       -- 与提现对称：同样是「扣个人银行 + 写金库」的一次往返
     withdraw = 2000,      -- 已有周额度，这里只与银行柜台的 2 秒冷却对齐
 }
 
@@ -152,6 +155,16 @@ local function upgradeStock(source, orgId)
     end)
     if not ok then missingExport() return false, 'unavailable' end
     return upgraded, err, cost, stockLevel, stockCap
+end
+
+--- 手机存款（#430）：只转发 orgId + amount；Boss 判定 / 自助开户 / 扣款 / 退回
+--- 全部在 custom-industry 的 Treasury.DepositForPlayer 里复验，手机不复制规则。
+local function depositFunds(source, orgId, amount)
+    local ok, deposited, err, info = pcall(function()
+        return exports['custom-industry']:DepositIndustryFunds(source, orgId, amount)
+    end)
+    if not ok then missingExport() return false, 'unavailable' end
+    return deposited, err, info
 end
 
 local function withdrawFunds(source, orgId, amount)
@@ -318,6 +331,26 @@ PhoneApps.Register({
                 cost = cost,
                 stock_level = stockLevel,
                 stock_cap = stockCap,
+            }
+        end,
+        deposit = function(source, params)
+            if rateLimited(source, 'deposit') then return tooFast() end
+            local orgId = orgParam(params)
+            local amount = type(params) == 'table' and params['amount'] or nil
+            local deposited, depositErr, info = depositFunds(source, orgId, amount)
+            if not deposited then
+                return {
+                    ok = false,
+                    error = depositErr or 'rejected',
+                    detail = BLOCK_TEXT[depositErr] or '',
+                }
+            end
+            info = type(info) == 'table' and info or {}
+            return {
+                ok = true,
+                amount = info.amount,
+                balance = info.balance,
+                created = info.created == true,
             }
         end,
         withdraw = function(source, params)

@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+
+- feat(industry): 手机端存款与金库流水（#430）
+  - `custom-industry` 新增 `Treasury.DepositForPlayer` + 导出 `DepositIndustryFunds`：Boss 判定 →
+    EnsureAccount（自助开户）→ RemoveMoney('bank') → Deposit → 入账失败全额退回；与 `/orgfunddeposit` 共用同一实现。
+  - 快照新增 `treasury.hasAccount` 与 `treasury.ledger`（最近 10 行，只给 Boss）；读路径不建户。
+  - 手机 App 新增 `deposit` 动作（只带 orgId + amount，冷却 2s）与存款卡片 + 流水列表。
+  - 用例：treasury 新增 6 条；三条注入各只打红 1–2 条；NUI 新增存款场景；135 单测 + 预览全绿。
 - fix(tools): 产业仿真器跨季度重建设施（Q2 起不再恒零）+ 52 周回归用例（#425）
   - `tools/dev/industry_sim/run_sim.py`：`ctx` 增加 `has_facility`（以 `Facility.Get` 为准）与
     `facility_cost`；非 idle 策略在设施行被季度结算删掉后自动重建并补回首工位，

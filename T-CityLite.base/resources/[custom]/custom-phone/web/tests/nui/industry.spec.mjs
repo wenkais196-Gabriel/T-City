@@ -19,7 +19,7 @@ const INDUSTRY_APP = {
   label: '产业',
   icon: '⛏️',
   queries: ['snapshot', 'snapshot_estimate'],
-  actions: ['build', 'sell', 'hire', 'withdraw'],
+  actions: ['build', 'sell', 'hire', 'deposit', 'withdraw'],
 };
 
 // #428：两时钟快照的只读投影（字段名与 server/ui.lua 的 Snapshot 一致）。
@@ -79,7 +79,17 @@ const SNAPSHOT = {
   },
   sellable: { maxQty: 5, blocked: null },
   // 服务端快照的只读提现字段：本周已提 10,000 / 额度 25,000 / 税 20%。
-  treasury: { weeklyQuota: 25000, withdrawnThisWeek: 10000, taxRate: 0.2 },
+  // #430：金库是否已开户 + 最近流水（只给 Boss 下发）。
+  treasury: {
+    weeklyQuota: 25000,
+    withdrawnThisWeek: 10000,
+    taxRate: 0.2,
+    hasAccount: true,
+    ledger: [
+      { delta: 10000, balanceAfter: 10000, reason: 'deposit', at: '2026-01-05 12:00:00' },
+      { delta: -2000, balanceAfter: 8000, reason: 'withdraw', at: '2026-01-05 12:05:00' },
+    ],
+  },
 };
 
 function withIndustry(world, overrides = {}) {
@@ -389,6 +399,42 @@ export const industryScenarios = [
         '提现结果要显示在页面上',
       );
       checkIncludes('税后到账用服务端返回值', feedback, '$4,000');
+    },
+  },
+  {
+    surfaces: ['phone'],
+    name: '产业 App：存款只发 orgId/amount，流水按服务端下发展示',
+    async run({ page, world }) {
+      withIndustry(world);
+      await openIndustry(page, 'phone');
+
+      // 金库流水的 reason 必须被翻译成人话；余额跟随每行下发，前端不自己累加。
+      const text = (await page.locator('.industry-app').textContent()) ?? '';
+      checkIncludes('流水显示「存入」', text, '存入');
+      checkIncludes('流水显示金额', text, '+$10,000');
+      checkIncludes('流水显示行后余额', text, '余 $8,000');
+
+      await page.locator('#industry-deposit-amount').fill('3000');
+      checkEqual('存款按钮可点', await page.locator('.deposit-btn').isDisabled(), false);
+
+      await page.locator('.deposit-btn').click();
+      await waitFor(
+        () => world.calls.some(
+          (call) => call.callback === 'appAction' && call.payload?.action === 'deposit',
+        ),
+        5000,
+        '点存款必须发 appAction(deposit)',
+      );
+      const call = world.calls.find(
+        (item) => item.callback === 'appAction' && item.payload?.action === 'deposit',
+      );
+      checkEqual('deposit 必须带 app_id', call.payload.app_id, 'industry');
+      checkEqual(
+        'deposit 只带 amount/orgId（Boss 判定与开户都在服务端）',
+        Object.keys(call.payload.params ?? {}).sort().join(','),
+        'amount,orgId',
+      );
+      checkEqual('deposit 的 amount 来自输入框', call.payload.params?.amount, 3000);
     },
   },
   {

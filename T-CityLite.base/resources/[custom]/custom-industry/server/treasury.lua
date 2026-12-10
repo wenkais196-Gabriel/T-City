@@ -194,6 +194,90 @@ local function auditWithdraw(orgId, cid, amount, net, taxBurned, result, ref)
         withdrawPayload(amount, net, taxBurned, result, ref))
 end
 
+--- 存款的 ref：与 withdrawRef 同形（前缀不同），写进 org_ledger 的唯一键。
+local depositSeq = 0
+local function depositRef(orgId, cid, now)
+    depositSeq = depositSeq + 1
+    local actor = tostring(cid or 'player'):gsub('[^%w_%-%.]', '_')
+    return ('dp:%s:%s:%d:%d'):format(orgId, actor, math.floor(now), depositSeq)
+end
+
+--- 存款的唯一实现（#430）：与 /orgfunddeposit、手机 App 的 deposit 动作共用。
+---
+--- 顺序是「先扣个人银行 → 再入金库 → 失败原路退回」：反过来会让金库先多钱、扣款失败时再回滚，
+--- 玩家在金库流水里会看到一笔不存在的入账。四步：
+---   1. Boss 判定（与提现同一个 IsOrgBoss）；
+---   2. EnsureAccount（自助开户：新组织第一次存款就能建户，不必先敲控制台命令）；
+---   3. RemoveMoney('bank') 返回 false = 余额不足/账户冻结，直接拒，不动金库；
+---   4. Treasury.Deposit 失败 → AddMoney 全额退回，别让钱卡在中间。
+---@param Player table QBCore 玩家对象
+---@param orgId string
+---@param amount number|string 不可信输入
+---@param opts table|nil { ref = string|nil, now = number|nil }
+---@return boolean ok, string|nil errcode, table info
+function Treasury.DepositForPlayer(Player, orgId, amount, opts)
+    opts = opts or {}
+    local info = { amount = 0, balance = 0, created = false }
+
+    if type(Player) ~= 'table' or type(Player.PlayerData) ~= 'table' then
+        info.result = 'not_player'
+        return false, 'not_player', info
+    end
+    local cid = Player.PlayerData.citizenid
+
+    local value = tonumber(amount)
+    if not validAmount(value) or not validOrg(orgId) then
+        info.result = validOrg(orgId) and 'bad_amount' or 'bad_org'
+        return false, info.result, info
+    end
+    info.amount = value
+
+    if not IndustryAccess.IsOrgBoss(Player, orgId) then
+        info.result = 'not_boss'
+        return false, 'not_boss', info
+    end
+
+    local opened, openErr, created = Treasury.EnsureAccount(orgId)
+    if not opened then
+        info.result = openErr or 'db_error'
+        return false, info.result, info
+    end
+    info.created = created == true
+
+    local called, debited = pcall(function()
+        return Player.Functions.RemoveMoney('bank', value, 'orgfunddeposit')
+    end)
+    if not called or debited ~= true then
+        info.result = 'insufficient_funds'
+        return false, 'insufficient_funds', info
+    end
+
+    local ref = opts.ref
+    if type(ref) ~= 'string' or ref == '' then
+        ref = depositRef(orgId, cid, tonumber(opts.now) or Treasury.Now())
+    end
+    info.ref = ref
+
+    local ok, err = Treasury.Deposit(orgId, value, 'deposit', { actor = cid, ref = ref })
+    if ok then
+        info.balance = Treasury.GetBalance(orgId) or 0
+        info.result = 'ok'
+        return true, nil, info
+    end
+
+    -- 金库没入账：把钱退回个人银行。退不回去就是「钱在中间消失」，必须打 CRITICAL。
+    local refundCalled, refunded = pcall(function()
+        return Player.Functions.AddMoney('bank', value, 'orgfunddeposit-rollback')
+    end)
+    local result = (refundCalled and refunded == true) and 'deposit_failed_refunded' or 'deposit_failed'
+    info.result = result
+    if result == 'deposit_failed' then
+        print(('[custom-industry] CRITICAL deposit+rollback failed org=%s ref=%s err=%s'):format(
+            orgId, ref, tostring(err)))
+    end
+    return false, result, info
+end
+
 --- 提现的唯一实现。
 ---
 --- 返回的 info 只含展示/审计需要的事实（金额、净值、税、额度、结果、ref），

@@ -119,3 +119,28 @@ W1 定契约时**只做了权限与配额判定，没有限流**（当时 RATE-0
 
 用例见 `T-CityLite.base/tests/unit/layer3_business/test_phone_industry_ratelimit.py`（7 条，真加载
 `industry.lua` 沙箱；三条注入各能顶红：删守卫 / 限流恒放行 / 键不含 action）。
+
+## 9. 后续变更（#430，2026-12-10）：手机存款 + 金库流水
+
+W1 只给了 `sell` / `hire` 两个动作，P5 补了 `withdraw`；**存钱进金库仍然只能敲 `/orgfunddeposit`**，
+看流水只能敲 `/orgfund`，而新组织的 `org_treasury` 行往往还不存在（`EnsureAccount` 只在存款命令里被调），
+于是 Boss 第一次进产业页看到余额 0，却没有任何入口。
+
+| 面 | 内容 |
+|---|---|
+| 导出 | `DepositIndustryFunds(source, orgId, amount)` → **直接**转发 `Treasury.DepositForPlayer` |
+| 手机动作 | `deposit`，只带 `orgId + amount`；冷却 2s（与提现对称，见 §8） |
+| 快照 | `treasury.hasAccount`（新组织为 false）+ `treasury.ledger`（最近 10 行，**只给 Boss**） |
+| 前端 | 存款卡片（金额 + 按钮）+ 「最近金库流水」列表；未开户时提示「首次存款会自动开户」 |
+
+顺序固定为 **Boss 判定 → EnsureAccount → RemoveMoney('bank') → Deposit → 失败全额退回**：
+
+- 扣款放在入账之前：反过来会让金库先多钱，扣款失败时再回滚，玩家在流水里能看到一笔不存在的入账。
+- `RemoveMoney` 返回 false 就是「余额不足/账户冻结」，直接拒，不写金库。
+- `Deposit` 失败 → `AddMoney` 全额退回并返回 `deposit_failed_refunded`；退款也失败时打 CRITICAL 日志。
+- **读路径不建户**：`Snapshot` 只如实报告 `hasAccount=false`，不在 GET 里 `INSERT`。
+  （issue 原提议「Boss 首次打开产业页就开户」，这里改成「首次存款时开户」：GET 不该写库，
+  而 UI 已把「首次存款会自动开户」说清楚。）
+
+用例：`test_industry_treasury.py` 新增 6 条（成功 / 无账户自助开户 / 非 Boss 拒绝 / 余额不足不动金库 /
+入账失败全额退回 / 非法金额）；三条注入各只打红 1–2 条（去掉 Boss 判定 / 去掉退款 / 去掉 EnsureAccount）。

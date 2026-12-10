@@ -715,6 +715,7 @@ def test_ui_wiring_registers_callbacks_and_exports():
         "EstimateIndustrySale",
         "SellIndustryStock",
         "HireIndustryWorkstation",
+        "DepositIndustryFunds",   # #430：手机存款入口
         "WithdrawIndustryFunds",
         "BuildIndustryFacility",
     }, f"export 注册面变了：{sorted(exports)}"
@@ -784,8 +785,8 @@ def test_disabled_resource_still_answers_the_ui_probe():
     # 所以在关闭状态下调用只会拿到 disabled 错误码，不会真的读库或给钱。
     assert out["EXPORTS"] == (
         "CanAccessIndustry,GetIndustrySnapshot,EstimateIndustrySale,"
-        "SellIndustryStock,HireIndustryWorkstation,WithdrawIndustryFunds,"
-        "BuildIndustryFacility"
+        "SellIndustryStock,HireIndustryWorkstation,DepositIndustryFunds,"
+        "WithdrawIndustryFunds,BuildIndustryFacility"
     ), f"导出面变了：{out['EXPORTS']}"
     assert out["QBCORE_COUNT"] == "0", f"关闸时不该注册命令：{out}"
     assert out["NATIVE"] == "", f"关闸时不该注册原生命令：{out['NATIVE']}"
