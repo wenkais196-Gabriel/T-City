@@ -43,10 +43,11 @@
 
   type Tab = 'card' | 'quals' | 'records';
 
-  const TABS: Array<[Tab, string]> = [
-    ['card', '身份卡'],
-    ['quals', '执照与许可'],
-    ['records', '签发记录'],
+  // CH-B 档案优先：目录 01/02/03。
+  const TABS: Array<[Tab, string, string]> = [
+    ['card', '身份卡', '01'],
+    ['quals', '执照与许可', '02'],
+    ['records', '签发记录', '03'],
   ];
 
   const CLASS_LABELS: Record<string, string> = {
@@ -54,27 +55,17 @@
     public_office: '公职',
   };
 
+  // 状态一律用公务中文；原始状态码只作为映射键，不直出到界面。
   const STATUS_LABELS: Record<string, string> = {
     active: '有效',
-    suspended: '暂停',
-    revoked: '吊销',
-    expired: '过期',
-  };
-
-  // 与服务端错误码一一对应；未知码原样显示，不折叠成「失败」。
-  const ERROR_TEXT: Record<string, string> = {
-    load_failed: '加载失败',
-    identity_unavailable: '身份服务不可用，请稍后重试',
-    timeout: '请求超时',
-    query_failed: '查询失败',
-    no_response: '服务端未响应',
-    player_not_ready: '角色还在加载，稍等一下',
-    app_not_found: '应用未注册',
-    app_forbidden: '无权查看',
+    suspended: '暂停使用',
+    revoked: '已吊销',
+    expired: '已过期',
   };
 
   let snapshot = $state<Snapshot | null>(null);
   let loading = $state(false);
+  // 只保留原始错误码用于判断错误态；界面只出中文兜底，不出错误码。
   let error = $state('');
   let tab = $state<Tab>('card');
 
@@ -86,7 +77,7 @@
   const classLabel = $derived(CLASS_LABELS[profile?.class ?? ''] ?? profile?.class ?? '平民');
 
   function statusText(status: string | null | undefined): string {
-    return STATUS_LABELS[status ?? ''] ?? (status || '未知');
+    return STATUS_LABELS[status ?? ''] ?? '状态待核';
   }
 
   function statusClass(status: string | null | undefined): string {
@@ -96,13 +87,32 @@
     return 'unknown';
   }
 
-  function errorText(code: string): string {
-    return ERROR_TEXT[code] ?? code;
+  // 状态必须带下一步：每条执照都给出「去哪、带什么」。
+  function statusDesc(qual: Qualification): string {
+    switch (qual.status) {
+      case 'active':
+        return '可用于日常驾驶与常规核验。';
+      case 'suspended':
+        return '由签发机关作出，请联系作出机关复核。';
+      case 'revoked':
+        return '不可恢复，如需重新取得须全套重新申领。';
+      case 'expired': {
+        const date = dateText(qual.expires_at);
+        return date === '—' ? '须前往市政厅续期。' : `原到期日 ${date}，须前往市政厅续期。`;
+      }
+      default:
+        return '请前往市政厅 1 号窗口核对。';
+    }
   }
 
   function dateText(value: string | null | undefined): string {
     if (!value || value === '0000-00-00 00:00:00') return '—';
     return value;
+  }
+
+  function expiryText(value: string | null | undefined): string {
+    if (!value || value === '0000-00-00 00:00:00') return '长期有效';
+    return `至 ${dateText(value)}`;
   }
 
   async function load() {
@@ -129,14 +139,19 @@
     <div class="wordmark">
       <span class="wordmark-top">CITY OF LOS SANTOS</span>
       <span class="wordmark-sub">DEPARTMENT OF RECORDS · 市政厅</span>
+      <span class="dossier-line">市民档案卷宗</span>
     </div>
     <div class="seal" aria-hidden="true">LS</div>
   </header>
 
+  <p class="access-note">仅本人可查阅 · 需本人在场并出示身份证明。</p>
+
   <div class="toolbar">
-    <nav class="tabs" aria-label="市政厅页面">
-      {#each TABS as [key, label] (key)}
-        <button class:active={tab === key} onclick={() => (tab = key)}>{label}</button>
+    <nav class="tabs" aria-label="市政厅档案目录">
+      {#each TABS as [key, label, index] (key)}
+        <button class:active={tab === key} onclick={() => (tab = key)}>
+          <span class="tab-no">{index}</span>{label}
+        </button>
       {/each}
     </nav>
     <button class="refresh-btn" onclick={load} disabled={loading}>
@@ -145,7 +160,7 @@
   </div>
 
   {#if error}
-    <p class="error-bar" role="alert">加载失败：{errorText(error)}</p>
+    <p class="error-bar" role="alert">档案暂时无法调取 · 民政系统未响应，请稍后在市政厅终端重试。</p>
   {/if}
 
   {#if loading && !snapshot}
@@ -154,9 +169,9 @@
       <div class="skeleton-line"></div>
       <div class="skeleton-line short"></div>
     </div>
-    <p class="empty">加载中…</p>
+    <p class="empty">正在调取市政档案…</p>
   {:else if !snapshot}
-    <p class="empty">暂时没有身份信息</p>
+    <p class="empty">暂未查到本人身份登记，请前往市政厅 1 号窗口核对。</p>
   {:else if tab === 'card'}
     <section class="id-card" aria-label="洛圣都市民身份卡">
       <div class="id-head">
@@ -181,27 +196,37 @@
         <div class="id-field"><span>公职身份</span><b>{profile?.public_office ? '是' : '否'}</b></div>
       </div>
 
-      <p class="id-foot">本卡由洛圣都民政局签发</p>
+      <p class="id-foot">本卡由洛圣都民政局签发 · 编号 {profile?.citizenid ?? '—'}</p>
     </section>
   {:else if tab === 'quals'}
     {#if quals.length === 0}
-      <p class="empty">尚无执照记录，请前往市政厅申领</p>
+      <p class="empty">尚无执照记录。请携带身份证明与公民编号前往市政厅一楼 3 号窗口申领。</p>
     {:else}
-      <ul class="qual-list">
+      <p class="list-note">证照清单 · 共 {quals.length} 张 · 文号仅显示后 6 位</p>
+      <ul class="qual-list" aria-label="证照清单">
         {#each quals as qual (qual.qual_id)}
-          <li class="qual-card">
+          <li class="qual-row">
             <div class="qual-head">
-              <span class="qual-label">{qual.label ?? qual.qual_id}</span>
-              <span
-                class="status-chip {statusClass(qual.status)}"
-                title={statusText(qual.status)}
-              >{qual.status ?? 'unknown'}</span>
+              <div class="qual-title">
+                <span class="qual-label">{qual.label ?? qual.qual_id}</span>
+                <span class="qual-id">{qual.qual_id}</span>
+              </div>
+              <span class="status-chip {statusClass(qual.status)}">{statusText(qual.status)}</span>
             </div>
-            <p class="qual-id">{qual.qual_id}</p>
-            <div class="qual-meta">
-              <span>签发机关 <b>{qual.issuer || '—'}</b></span>
-              <span>签发日 <b>{dateText(qual.issued_at)}</b></span>
-              <span>到期日 <b>{qual.expires_at ? dateText(qual.expires_at) : '长期有效'}</b></span>
+            <p class="status-desc">{statusDesc(qual)}</p>
+            <div class="qual-fields">
+              <div class="qual-field">
+                <span>签发机关</span>
+                <b>{qual.issuer || '—'}</b>
+              </div>
+              <div class="qual-field">
+                <span>到期日</span>
+                <b>{expiryText(qual.expires_at)}</b>
+              </div>
+              <div class="qual-field">
+                <span>文号</span>
+                <b>···{qual.ref_tail || '—'}</b>
+              </div>
             </div>
             {#if qual.grandfathered}
               <span class="inherit-tag">继承资质</span>
@@ -212,8 +237,9 @@
     {/if}
   {:else}
     {#if records.length === 0}
-      <p class="empty">尚无执照记录，请前往市政厅申领</p>
+      <p class="empty">尚无执照记录。请携带身份证明与公民编号前往市政厅一楼 3 号窗口申领。</p>
     {:else}
+      <p class="list-note">签发记录 · 文号仅显示后 6 位</p>
       <ul class="record-list">
         {#each records as record, index (record.qual_id + ':' + index)}
           <li class="record-row">
@@ -221,12 +247,9 @@
             <div class="record-main">
               <span class="record-label">{record.label ?? record.qual_id}</span>
               <span class="record-meta">{dateText(record.issued_at)} · {record.issuer || '—'}</span>
+              <span class="record-ref">文号 ···{record.ref_tail || '—'}</span>
             </div>
-            <span
-              class="status-chip {statusClass(record.status)}"
-              title={statusText(record.status)}
-            >{record.status ?? 'unknown'}</span>
-            <span class="ref-tail" title="签发记录编号后 6 位">···{record.ref_tail || '—'}</span>
+            <span class="status-chip {statusClass(record.status)}">{statusText(record.status)}</span>
           </li>
         {/each}
       </ul>
@@ -274,6 +297,12 @@
     color: rgba(232, 237, 245, 0.62);
   }
 
+  .dossier-line {
+    font-size: 9px;
+    letter-spacing: 0.6px;
+    color: rgba(216, 181, 107, 0.78);
+  }
+
   .seal {
     margin-left: auto;
     width: 46px;
@@ -299,11 +328,22 @@
     font-size: 12px;
   }
 
+  .access-note {
+    margin: 9px 0 0;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(216, 181, 107, 0.22);
+    background: rgba(216, 181, 107, 0.07);
+    font-size: 10px;
+    line-height: 1.4;
+    color: #e8cf92;
+  }
+
   .toolbar {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 12px 0 10px;
+    margin: 10px 0;
   }
 
   .tabs {
@@ -327,6 +367,13 @@
     color: rgba(232, 237, 245, 0.66);
     font-size: 11.5px;
     cursor: pointer;
+  }
+
+  .tab-no {
+    margin-right: 4px;
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: 9px;
+    opacity: 0.72;
   }
 
   .tabs button.active {
@@ -457,6 +504,13 @@
     text-align: center;
   }
 
+  .list-note {
+    margin: 0 0 8px;
+    font-size: 9.5px;
+    letter-spacing: 0.3px;
+    color: rgba(232, 237, 245, 0.5);
+  }
+
   .qual-list,
   .record-list {
     list-style: none;
@@ -467,7 +521,7 @@
     gap: 8px;
   }
 
-  .qual-card {
+  .qual-row {
     padding: 11px 12px;
     border-radius: 12px;
     background: rgba(255, 255, 255, 0.06);
@@ -476,8 +530,16 @@
 
   .qual-head {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
+  }
+
+  .qual-title {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
   }
 
   .qual-label {
@@ -487,24 +549,45 @@
   }
 
   .qual-id {
-    margin: 2px 0 8px;
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
     font-size: 10px;
     color: rgba(232, 237, 245, 0.52);
   }
 
-  .qual-meta {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
+  .status-desc {
+    margin: 6px 0 0;
     font-size: 10.5px;
+    line-height: 1.45;
     color: rgba(232, 237, 245, 0.6);
   }
 
-  .qual-meta b {
+  .qual-fields {
+    display: grid;
+    grid-template-columns: 1fr 1.2fr 0.8fr;
+    gap: 6px 8px;
+    margin-top: 9px;
+    padding-top: 8px;
+    border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  }
+
+  .qual-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .qual-field span {
+    font-size: 9px;
+    letter-spacing: 0.4px;
+    color: rgba(232, 237, 245, 0.45);
+  }
+
+  .qual-field b {
+    font-size: 10px;
     font-weight: 600;
-    color: rgba(232, 237, 245, 0.88);
     word-break: break-word;
+    color: rgba(232, 237, 245, 0.86);
   }
 
   .status-chip {
@@ -596,15 +679,14 @@
     white-space: nowrap;
   }
 
-  .record-row .status-chip {
-    margin-left: 0;
-  }
-
-  .ref-tail {
-    flex: none;
+  .record-ref {
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
     font-size: 9.5px;
     color: rgba(232, 237, 245, 0.55);
+  }
+
+  .record-row .status-chip {
+    margin-left: 0;
   }
 
   .empty {
@@ -614,6 +696,7 @@
     border-radius: 12px;
     border: 1px dashed rgba(255, 255, 255, 0.13);
     font-size: 12px;
+    line-height: 1.6;
     color: rgba(232, 237, 245, 0.55);
   }
 
